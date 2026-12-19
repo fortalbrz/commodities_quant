@@ -100,6 +100,21 @@ def _parse_date(value: str | None, name: str) -> dt.date | None:
         _fail(f"{name} must be an ISO date (YYYY-MM-DD), got {value!r}")
 
 
+def _sessions(spec: ContractSpec, first: dt.date, last: dt.date) -> list[dt.date]:
+    """Trading sessions of ``spec`` in ``[first, last]``.
+
+    Args:
+        spec: The product (its calendar).
+        first: First day.
+        last: Last day.
+
+    Returns:
+        The session days, ascending (empty when ``first > last``).
+    """
+    days = (first + dt.timedelta(days=i) for i in range((last - first).days + 1))
+    return [d for d in days if spec.is_session(d)]
+
+
 def _months(spec: ContractSpec) -> str:
     return "".join(MONTH_CODES[m] for m in spec.months)
 
@@ -137,12 +152,13 @@ def fetch(
     last = _parse_date(end, "--end") or _today()
     first = _parse_date(start, "--start")
     stored = load_history(target)
+    incremental = first is None
     if first is None:
         if stored.empty:
             first = last - dt.timedelta(days=DEFAULT_SPAN_DAYS)
         else:
             first = stored["base_date"].max().date() + dt.timedelta(days=1)
-            if first > last:
+            if not _sessions(spec, first, last):
                 typer.echo(f"{spec.root}: already up to date ({target} ends on {first - dt.timedelta(days=1)})")
                 return
     if first > last:
@@ -157,6 +173,9 @@ def fetch(
     for line in result.errors:
         typer.echo(f"warning: provider error: {line}")
     if result.history.empty:
+        if incremental and _sessions(spec, first, last) == [_today()]:
+            typer.echo(f"{spec.root}: no settled data yet for {_today()}; {target} left unchanged (re-run later)")
+            return
         typer.echo(f"nothing fetched for {spec.root} {first}..{last}; {target} left unchanged")
         raise typer.Exit(1)
     merged = merge_history(stored, result.history)

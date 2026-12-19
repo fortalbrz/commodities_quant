@@ -113,6 +113,33 @@ def _data_dir(table: Mapping[str, Any], source: Path | None) -> Path:
     return (Path(home).expanduser() / "data").resolve() if home else Path("data").resolve()
 
 
+def _is_path_key(key: str) -> bool:
+    return key == "path" or key.endswith(("_path", "_dir"))
+
+
+def _provider_options(providers: Mapping[str, Mapping[str, Any]], source: Path | None) -> dict[str, dict[str, Any]]:
+    """Provider options, with relative path-like values (``path``, ``*_path``, ``*_dir``) resolved next to the file.
+
+    Args:
+        providers: ``[providers.<name>]`` tables.
+        source: The config file, or None.
+
+    Returns:
+        A copy with resolved paths (as strings).
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for name, options in providers.items():
+        resolved = dict(options)
+        for key, value in options.items():
+            if _is_path_key(key) and isinstance(value, str) and value:
+                path = Path(value).expanduser()
+                if not path.is_absolute() and source is not None:
+                    path = source.parent / path
+                resolved[key] = str(path.resolve())
+        out[name] = resolved
+    return out
+
+
 def _device(table: Mapping[str, Any]) -> str:
     device = os.environ.get(DEVICE_ENV) or table.get("device", "auto")
     if device not in DEVICES:
@@ -137,7 +164,8 @@ def load_settings(path: str | Path | None = None) -> Settings:
         path: Explicit config file; overrides ``$COMMODITIES_QUANT_CONFIG`` and ``./config.toml``.
 
     Returns:
-        The resolved settings. A relative ``data_dir`` is resolved next to the config file; without a ``data_dir``
+        The resolved settings. A relative ``data_dir`` (and relative path-like provider options: ``path``,
+        ``*_path``, ``*_dir``) is resolved next to the config file; without a ``data_dir``
         key it is ``$COMMODITIES_QUANT_HOME/data``, else ``./data``.
 
     Raises:
@@ -154,6 +182,8 @@ def load_settings(path: str | Path | None = None) -> Settings:
         data_dir=_data_dir(table, source),
         device=_device(table),
         instruments=load_instruments(_tables(table, "instruments")),
-        provider_options=MappingProxyType({k: MappingProxyType(dict(v)) for k, v in providers.items()}),
+        provider_options=MappingProxyType(
+            {k: MappingProxyType(v) for k, v in _provider_options(providers, source).items()}
+        ),
         source=source,
     )

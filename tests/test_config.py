@@ -93,7 +93,23 @@ def test_provider_options(tmp_path):
     cfg = _write(tmp_path / "c.toml", '[providers.yahoo]\ntimeout = 5.0\n[providers.csv]\npath = "drop.csv"\n')
     settings = load_settings(cfg)
     assert settings.provider_options["yahoo"] == {"timeout": 5.0}
-    assert settings.provider_options["csv"] == {"path": "drop.csv"}
+    assert settings.provider_options["csv"] == {"path": str((tmp_path / "drop.csv").resolve())}
+
+
+def test_relative_provider_paths_resolve_next_to_config(tmp_path, monkeypatch):  # final review, Focus 3 class
+    cfg = _write(
+        tmp_path / "cfgdir" / "config.toml",
+        '[providers.csv]\npath = "data/drop/curves.csv"\n[providers.other]\ncache_dir = "cache"\nlabel = "x"\n',
+    )
+    elsewhere = tmp_path / "other"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    settings = load_settings(cfg)
+    assert settings.provider_options["csv"]["path"] == str(
+        (tmp_path / "cfgdir" / "data" / "drop" / "curves.csv").resolve()
+    )
+    assert settings.provider_options["other"]["cache_dir"] == str((tmp_path / "cfgdir" / "cache").resolve())
+    assert settings.provider_options["other"]["label"] == "x"  # not path-like: untouched
 
 
 def test_relative_data_dir_resolves_next_to_config(tmp_path, monkeypatch):  # Review Focus 3

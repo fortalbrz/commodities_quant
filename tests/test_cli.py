@@ -172,6 +172,35 @@ def test_fetch_up_to_date_exits_zero(monkeypatch, cfg, data):  # Review Focus 2
     assert yahoo.ranges == []
 
 
+def test_fetch_rerun_on_a_weekend_is_up_to_date(monkeypatch, cfg, data):  # final review, Focus 2
+    monkeypatch.setattr(cli, "_today", lambda: dt.date(2026, 12, 12))  # Saturday
+    assert save_history(hist([("2026-12-11", "ZSF27", 1.0)]), data / "curves" / "zs_curve_history.parquet")
+    yahoo = FakeProvider()
+    _use(monkeypatch, yahoo=yahoo, b3_mirror=FakeProvider())
+    result = runner.invoke(app, ["fetch", "ZS", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert "up to date" in result.stdout
+    assert yahoo.ranges == []
+
+
+def test_fetch_same_day_before_settlement_exits_zero(monkeypatch, cfg, data):  # final review, Focus 2
+    path = data / "curves" / "zs_curve_history.parquet"
+    assert save_history(hist([("2026-12-07", "ZSF27", 1.0)]), path)  # TODAY is Tuesday 2026-12-08
+    _use(monkeypatch, yahoo=FakeProvider(), b3_mirror=FakeProvider())
+    result = runner.invoke(app, ["fetch", "ZS", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert "no settled data yet" in result.stdout
+    assert len(load_history(path)) == 1
+
+
+def test_fetch_missing_past_sessions_still_exits_1(monkeypatch, cfg, data):
+    assert save_history(hist([("2026-12-03", "ZSF27", 1.0)]), data / "curves" / "zs_curve_history.parquet")
+    _use(monkeypatch, yahoo=FakeProvider(), b3_mirror=FakeProvider())
+    result = runner.invoke(app, ["fetch", "ZS", "--config", str(cfg)])
+    assert result.exit_code == 1
+    assert "nothing fetched" in result.stdout
+
+
 def test_fetch_nothing_fetched_exits_1(monkeypatch, cfg, data):
     _use(monkeypatch, yahoo=FakeProvider(), b3_mirror=FakeProvider())
     result = runner.invoke(app, ["fetch", "ZS", "--config", str(cfg)])

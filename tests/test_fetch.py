@@ -117,3 +117,23 @@ def test_spec_without_providers_raises():
     settings, zs = _settings()
     with pytest.raises(ConfigError, match="no providers"):
         fetch_history(zs, START, END, settings, factories={})
+
+
+def test_malformed_frame_does_not_abort_the_fetch(instruments):  # final review, Focus 4 class
+    settings = load_settings(None)
+    spec = dataclasses.replace(instruments["ZS"], providers=("bad", "good"))
+    bad = Fake(pd.DataFrame({"date": [1], "px": [2.0]}))
+    good = Fake(_rows(("2026-12-07", "ZSF27", 1.0)))
+    result = fetch_history(spec, START, END, settings, {"bad": lambda **_: bad, "good": lambda **_: good})
+    assert list(result.history["last_price"]) == [1.0]
+    assert len(result.errors) == 1
+    assert result.errors[0].startswith("bad:")
+
+
+def test_rows_of_other_roots_are_dropped(instruments, caplog):
+    settings = load_settings(None)
+    spec = dataclasses.replace(instruments["ZS"], providers=("mixed",))
+    mixed = Fake(_rows(("2026-12-07", "ZSF27", 1.0), ("2026-12-07", "ZCH27", 4.0)))
+    result = fetch_history(spec, START, END, settings, {"mixed": lambda **_: mixed})
+    assert list(result.history["contract"]) == ["ZSF27"]
+    assert "other roots" in caplog.text

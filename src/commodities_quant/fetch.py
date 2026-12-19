@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from commodities_quant.errors import ConfigError
-from commodities_quant.models import empty_history
+from commodities_quant.contracts import parse_code
+from commodities_quant.errors import ConfigError, ContractError
+from commodities_quant.models import HISTORY_COLUMNS, empty_history
 from commodities_quant.providers import PROVIDERS, build_provider
 from commodities_quant.storage import merge_history
 
@@ -73,14 +74,47 @@ def fetch_history(
     errors: list[str] = []
     for name, provider in built:
         try:
-            frame = provider.curve_history(spec, start, end)
+            frame = _own_rows(provider.curve_history(spec, start, end), spec, name)
+            if not frame.empty:
+                logger.info("fetch: %s returned %d row(s) for %s", name, len(frame), spec.root)
+                merged = merge_history(merged, frame, prefer="old")
         except Exception as exc:
             logger.exception("fetch: provider %s failed for %s", name, spec.root)
             errors.append(f"{name}: {exc}")
-            continue
         finally:
             failed.update(getattr(provider, "failed_dates", []) or [])
-        if frame is not None and not frame.empty:
-            logger.info("fetch: %s returned %d row(s) for %s", name, len(frame), spec.root)
-            merged = merge_history(merged, frame, prefer="old")
     return FetchResult(history=merged, failed_dates=tuple(sorted(failed)), errors=tuple(errors))
+
+
+def _own_rows(frame: pd.DataFrame | None, spec: ContractSpec, name: str) -> pd.DataFrame:
+    """Check a provider's frame: the history columns must be present; rows of other roots are dropped (logged).
+
+    Args:
+        frame: What the provider returned.
+        spec: The product fetched.
+        name: Provider name, for the log.
+
+    Returns:
+        The rows of ``spec.root`` (possibly empty).
+
+    Raises:
+        ValueError: If columns of ``HISTORY_COLUMNS`` are missing (reported in ``errors`` by the caller).
+    """
+    if frame is None or frame.empty:
+        return empty_history()
+    missing = [c for c in HISTORY_COLUMNS if c not in frame.columns]
+    if missing:
+        raise ValueError(f"returned a frame without column(s) {missing}")
+    own = frame["contract"].astype(str).str.upper().map(_root_of) == spec.root
+    if not own.all():
+        logger.warning(
+            "fetch: %s returned %d row(s) of other roots for %s; dropped", name, int((~own).sum()), spec.root
+        )
+    return frame.loc[own.to_numpy()]
+
+
+def _root_of(code: str) -> str | None:
+    try:
+        return parse_code(code).root
+    except ContractError:
+        return None

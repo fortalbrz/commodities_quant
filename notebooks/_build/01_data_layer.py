@@ -367,6 +367,10 @@ CELLS = [
     The same call works for any product whose spec has `backfill = true`; `SOY` (no regular listing) is refused with a
     `ContractError`, and rows of other roots are dropped with a warning.
 
+    **Look-ahead.** A backfilled price at date `s` is scaled at the anchor `t0 > s`. Its day-to-day *returns* are the
+    proxy's own (no look-ahead), but backfilled *levels* and level spreads (e.g. `SB18 - SB11`) embed the `t0` price
+    ratio. Point-in-time signals must use returns, or rows with `source == "actual"`.
+
     **Takeaway.** Positions come from the listing in the spec, so a missing contract in the input never shifts the
     ranking.
     """),

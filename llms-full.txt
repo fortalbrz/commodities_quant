@@ -117,7 +117,8 @@ Env vars (.env.example):
   COMMODITIES_QUANT_HOME = path                 default data_dir is $COMMODITIES_QUANT_HOME/data (else ./data)
 Config file (config.toml, template config.example.toml): keys data_dir, device, [providers.<name>] (constructor
   options), [instruments.<ROOT>] (add a product or override keys of a built-in one). Search order: argument >
-  $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults. Relative data_dir resolves next to the file.
+  $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults. Relative data_dir and path-like provider
+  options (path, *_path, *_dir) resolve next to the file.
 </config>
 
 <errors>

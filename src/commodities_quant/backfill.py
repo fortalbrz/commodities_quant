@@ -31,6 +31,14 @@ Algorithm
    trusted. Products without a regular listing (``spec.backfill = false``, e.g. B3 ``SOY``) are refused.
 7. Prices dated after their contract's expiry are dropped on input, so they never serve as a proxy.
 
+Look-ahead (read before building signals)
+-----------------------------------------
+A backfilled price at ``s`` is scaled by ``P[t0, C] / P[t0, Cp]`` with the anchor ``t0 > s``: it uses information
+from after ``s``. Day-to-day **returns** of a backfilled cell are the proxy's own returns and carry no look-ahead,
+but backfilled **levels** and level-based curve quantities (spreads between positions, curve slope, carry, z-scores of
+levels) at ``s`` embed the ``t0`` price ratio. Point-in-time work must use returns only, or restrict itself to rows
+with ``source == "actual"``.
+
 Pure and vectorised: no network, no file IO in :func:`backfill_history`, no loops over dates. Only
 :func:`backfill_files` touches files (atomic write through :func:`commodities_quant.storage.save_frame`).
 """
