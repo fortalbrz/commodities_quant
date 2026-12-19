@@ -1,7 +1,8 @@
 # commodities-quant
 
 > Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-> Runs heavy array work on an NVIDIA GPU (CuPy) whenever one is usable, NumPy otherwise. Alpha: milestone M0 (skeleton).
+> Runs heavy array work on an NVIDIA GPU (CuPy) whenever one is usable, NumPy otherwise. Alpha: milestone M1a (free data layer: any product
+> from metadata, Yahoo/B3 providers, curves, constant-position backfill, CLI).
 
 Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"`
 (Python >= 3.10); extras `cli`, `all`, `gpu`.
@@ -18,6 +19,12 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 
 - [src/commodities_quant/](src/commodities_quant): the package
 - [src/commodities_quant/backend.py](src/commodities_quant/backend.py): CPU/GPU array backend selection
+- [src/commodities_quant/instruments.toml](src/commodities_quant/instruments.toml): built-in product metadata
+- [src/commodities_quant/contracts.py](src/commodities_quant/contracts.py): ContractSpec, expiry rules, listing
+- [src/commodities_quant/providers/](src/commodities_quant/providers): Yahoo, B3, B3 mirror, CSV providers
+- [src/commodities_quant/fetch.py](src/commodities_quant/fetch.py): priority fetch across providers
+- [src/commodities_quant/backfill.py](src/commodities_quant/backfill.py): proxy backfill into constant positions
+- [notebooks/01_data_layer.ipynb](notebooks/01_data_layer.ipynb): runnable walkthrough
 
 ## Optional
 
