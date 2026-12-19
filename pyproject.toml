@@ -30,6 +30,7 @@ classifiers = [
 # Heavy or optional libraries are extras imported lazily where used.
 dependencies = [
     "numpy>=2.2.6",
+    "pandas>=2.3.3",
 ]
 
 [project.optional-dependencies]
