@@ -1,26 +1,254 @@
-"""Command line ``commodities-quant`` (extra ``cli``): a thin shell, no business logic. The library never imports it."""
+"""Command line ``commodities-quant`` (extra ``cli``): a thin shell, no business logic. The library never imports it.
+
+Every command is a non-stop batch: data problems are logged and reported through the exit code (``0`` success,
+``1`` nothing fetched / file missing / save failed, ``2`` bad arguments or configuration), never as a traceback.
+Any root defined in ``instruments.toml`` or in the ``[instruments]`` table of ``config.toml`` works.
+"""
 
 from __future__ import annotations
 
-from typing import Annotated
+import datetime as dt
+import logging
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Annotated, Any, NoReturn
 
+import pandas as pd
 import typer
 
 from commodities_quant import __version__
+from commodities_quant.backfill import backfill_files
+from commodities_quant.config import Settings, load_settings
+from commodities_quant.contracts import MONTH_CODES, ContractSpec
+from commodities_quant.errors import ConfigError, ContractError
+from commodities_quant.fetch import fetch_history
+from commodities_quant.providers import PROVIDERS
+from commodities_quant.storage import load_frame, load_history, merge_history, save_history
+
+#: Calendar days fetched back from ``--end`` when no history is stored yet and ``--start`` is omitted.
+DEFAULT_SPAN_DAYS = 30
+#: Default number of constant positions kept by ``backfill``.
+DEFAULT_N_POSITIONS = 18
 
 app = typer.Typer(add_completion=False, help="Commodity futures research toolkit.")
+
+Root = Annotated[str, typer.Argument(help="Product root, e.g. ZS, KC, CL (case-insensitive).")]
+Config = Annotated[Path | None, typer.Option("--config", help="config.toml (default: discovery, see the docs).")]
+
+
+def _today() -> dt.date:
+    """Today's date (the only clock of the CLI; tests monkeypatch it).
+
+    Returns:
+        The local calendar date.
+    """
+    return dt.date.today()
+
+
+def _factories() -> Mapping[str, Callable[..., Any]]:
+    """Provider factories (tests monkeypatch it).
+
+    Returns:
+        The provider registry.
+    """
+    return PROVIDERS
+
+
+def _fail(message: str, code: int = 2) -> NoReturn:
+    typer.echo(f"error: {message}", err=True)
+    raise typer.Exit(code)
+
+
+def _settings(config: Path | None) -> Settings:
+    """Load the settings; a configuration problem exits with code 2.
+
+    Args:
+        config: ``--config`` as given.
+
+    Returns:
+        The settings.
+    """
+    try:
+        return load_settings(config)
+    except ConfigError as exc:
+        _fail(str(exc))
+
+
+def _load(config: Path | None, root: str) -> tuple[Settings, ContractSpec]:
+    """Settings and the spec of ``root``; an unknown root or bad configuration exits with code 2.
+
+    Args:
+        config: ``--config`` as given.
+        root: Product root.
+
+    Returns:
+        ``(settings, spec)``.
+    """
+    settings = _settings(config)
+    try:
+        return settings, settings.spec(root)
+    except ContractError as exc:
+        _fail(str(exc))
+
+
+def _parse_date(value: str | None, name: str) -> dt.date | None:
+    if value is None:
+        return None
+    try:
+        return dt.date.fromisoformat(value)
+    except ValueError:
+        _fail(f"{name} must be an ISO date (YYYY-MM-DD), got {value!r}")
+
+
+def _months(spec: ContractSpec) -> str:
+    return "".join(MONTH_CODES[m] for m in spec.months)
 
 
 @app.callback(invoke_without_command=True)
 def root(
     ctx: typer.Context,
     version: Annotated[bool, typer.Option("--version", help="Show the version and exit.")] = False,
+    verbose: Annotated[bool, typer.Option("-v", "--verbose", help="Debug logging.")] = False,
 ) -> None:
-    """Commodity futures research toolkit."""
+    """Commodity futures research toolkit: fetch curves, backfill constant positions, show curves."""
     if version:
         typer.echo(f"commodities-quant {__version__}")
-    elif ctx.invoked_subcommand is None:
+        raise typer.Exit
+    if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
+        return
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+
+@app.command()
+def fetch(
+    product: Root,
+    start: Annotated[str | None, typer.Option(help="First date (default: day after the last stored date).")] = None,
+    end: Annotated[str | None, typer.Option(help="Last date (default: today).")] = None,
+    config: Config = None,
+    out: Annotated[Path | None, typer.Option(help="History parquet (default: <data_dir>/curves/...).")] = None,
+) -> None:
+    """Fetch a curve history from the root's providers (first provider wins) and merge it into the parquet."""
+    settings, spec = _load(config, product)
+    target = out if out is not None else settings.history_path(spec.root)
+    last = _parse_date(end, "--end") or _today()
+    first = _parse_date(start, "--start")
+    stored = load_history(target)
+    if first is None:
+        if stored.empty:
+            first = last - dt.timedelta(days=DEFAULT_SPAN_DAYS)
+        else:
+            first = stored["base_date"].max().date() + dt.timedelta(days=1)
+            if first > last:
+                typer.echo(f"{spec.root}: already up to date ({target} ends on {first - dt.timedelta(days=1)})")
+                return
+    if first > last:
+        _fail(f"--start {first} is after --end {last}")
+    try:
+        result = fetch_history(spec, first, last, settings, _factories())
+    except ConfigError as exc:
+        _fail(str(exc))
+    if result.failed_dates:
+        days = ", ".join(d.isoformat() for d in result.failed_dates)
+        typer.echo(f"warning: {len(result.failed_dates)} session(s) failed and should be re-fetched: {days}")
+    for line in result.errors:
+        typer.echo(f"warning: provider error: {line}")
+    if result.history.empty:
+        typer.echo(f"nothing fetched for {spec.root} {first}..{last}; {target} left unchanged")
+        raise typer.Exit(1)
+    merged = merge_history(stored, result.history)
+    if not save_history(merged, target):
+        typer.echo(f"could not save {target} (see the log); file left unchanged")
+        raise typer.Exit(1)
+    typer.echo(f"fetched {len(result.history)} rows; saved {len(merged)} rows to {target}")
+
+
+@app.command()
+def backfill(
+    product: Root,
+    n_positions: Annotated[int, typer.Option("--n-positions", help="Keep positions 01..n.")] = DEFAULT_N_POSITIONS,
+    config: Config = None,
+    input_path: Annotated[Path | None, typer.Option("--input", help="History parquet.")] = None,
+    output: Annotated[Path | None, typer.Option(help="Backfilled parquet.")] = None,
+) -> None:
+    """Proxy backfill of a stored history into constant positions (<prefix>01..<prefix>nn)."""
+    settings, spec = _load(config, product)
+    source = input_path if input_path is not None else settings.history_path(spec.root)
+    target = output if output is not None else settings.backfill_path(spec.root)
+    try:
+        result = backfill_files(source, target, spec, n_positions=n_positions)
+    except ContractError as exc:
+        _fail(str(exc))
+    if result.empty:
+        typer.echo(f"nothing written: no usable {spec.root} history in {source} (see the log)")
+        raise typer.Exit(1)
+    counts = result["source"].value_counts()
+    typer.echo(
+        f"wrote {len(result)} rows to {target}: {counts.get('actual', 0)} actual, "
+        f"{counts.get('backfilled', 0)} backfilled; positions {result['position'].min()}..{result['position'].max()}, "
+        f"{result['base_date'].min().date()}..{result['base_date'].max().date()}"
+    )
+    typer.echo(f"proxy rule: same delivery month one year earlier, {len(spec.months)} positions closer")
+
+
+@app.command()
+def show(
+    product: Root,
+    date: Annotated[str | None, typer.Option(help="Curve date (default: the latest).")] = None,
+    backfilled: Annotated[bool, typer.Option("--backfilled", help="Show the backfilled positions.")] = False,
+    config: Config = None,
+    input_path: Annotated[Path | None, typer.Option("--input", help="Parquet to read instead of the default.")] = None,
+) -> None:
+    """Print the curve of one date from the stored history (or backfill) of a root."""
+    settings, spec = _load(config, product)
+    default = settings.backfill_path(spec.root) if backfilled else settings.history_path(spec.root)
+    source = input_path if input_path is not None else default
+    frame = load_frame(source)
+    if frame.empty or "base_date" not in frame.columns:
+        typer.echo(f"no data in {source} (missing or unreadable file)")
+        raise typer.Exit(1)
+    day = _parse_date(date, "--date")
+    stamp = pd.Timestamp(day) if day is not None else frame["base_date"].max()
+    rows = frame.loc[frame["base_date"] == stamp]
+    if rows.empty:
+        typer.echo(f"no rows on {stamp.date()} in {source}")
+        raise typer.Exit(1)
+    if "position" in rows.columns:
+        cols = ["position", "contract", "maturity", "price", "source"]
+        rows = rows.sort_values("position")
+    else:
+        cols = ["contract", "maturity", "last_price"]
+        rows = rows.sort_values(["maturity", "contract"])
+    table = rows.loc[:, cols].assign(maturity=lambda df: pd.to_datetime(df["maturity"]).dt.date)
+    typer.echo(
+        f"{spec.root} ({spec.name}, {spec.exchange}) on {stamp.date()}, prices in {spec.unit} [{spec.currency}]:"
+    )
+    typer.echo(table.to_string(index=False))
+
+
+@app.command()
+def instruments(config: Config = None) -> None:
+    """List the configured instruments (built-ins plus config.toml)."""
+    settings = _settings(config)
+    table = pd.DataFrame(
+        [
+            {
+                "root": s.root,
+                "name": s.name,
+                "exchange": s.exchange,
+                "months": _months(s),
+                "unit": s.unit,
+                "currency": s.currency,
+                "providers": ", ".join(s.providers),
+                "backfill": s.backfill,
+            }
+            for s in sorted(settings.instruments.values(), key=lambda s: s.root)
+        ]
+    )
+    typer.echo(table.to_string(index=False))
 
 
 def main() -> None:
