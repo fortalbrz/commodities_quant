@@ -37,8 +37,12 @@ commodities-quant --version    # prints "commodities-quant <version>"; no argume
 
 <config>
 Env vars (.env.example):
-  COMMODITIES_QUANT_DEVICE = auto | cpu | gpu   compute device for array_module(); default auto
-Config file: no keys yet (Settings arrives in M1). Precedence: argument > env > file > built-in.
+  COMMODITIES_QUANT_DEVICE = auto | cpu | gpu   compute device; overrides config.toml `device`; default auto
+  COMMODITIES_QUANT_CONFIG = path               config file when no --config / path argument is given
+  COMMODITIES_QUANT_HOME = path                 default data_dir is $COMMODITIES_QUANT_HOME/data (else ./data)
+Config file (config.toml, template config.example.toml): keys data_dir, device, [providers.<name>] (constructor
+  options), [instruments.<ROOT>] (add a product or override keys of a built-in one). Search order: argument >
+  $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults. Relative data_dir resolves next to the file.
 </config>
 
 <errors>
