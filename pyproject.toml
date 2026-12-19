@@ -1,0 +1,72 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "commodities-quant"
+version = "0.0.1"
+description = "Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "Jorge Albuquerque" }]
+keywords = [
+    "commodities", "futures", "quantitative-finance", "term-structure", "roll-yield", "spreads", "seasonality",
+    "backtesting", "black-76", "risk",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
+# Only what the code imports today; a dependency is added in the change that first uses it (`uv add`).
+# Heavy or optional libraries are extras imported lazily where used.
+dependencies = [
+    "numpy>=2.2.6",
+]
+
+[project.optional-dependencies]
+cli = ["typer>=0.12"]
+all = ["commodities-quant[cli]"]
+# NVIDIA GPU (CUDA 13, driver >= 580). Not in `all`; skipped on macOS (no CuPy wheels). `[ctk]` bundles the CUDA runtime libraries.
+gpu = ["cupy-cuda13x[ctk]>=14.2; sys_platform != 'darwin'"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.5.0",
+    "pyrefly>=0.1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/fortalbrz/commodities_quant"
+Issues = "https://github.com/fortalbrz/commodities_quant/issues"
+
+[project.scripts]
+commodities-quant = "commodities_quant.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/commodities_quant"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+markers = ["live: talks to a real external service (opt in with: pytest -m live)"]
+addopts = "-m 'not live' -v --cov=commodities_quant --cov-report=term-missing --cov-fail-under=90"
+strict_markers = true
+
+[tool.coverage.run]
+branch = true
+source = ["commodities_quant"]
+
+[tool.pyrefly]
+project-includes = ["src/**/*.py", "tests/**/*.py"]
+search-path = ["src", "."]

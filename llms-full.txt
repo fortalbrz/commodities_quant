@@ -1,0 +1,53 @@
+# commodities-quant - full reference for LLMs and agents
+
+<summary>
+Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
+Status: alpha, milestone M0 (skeleton). Implemented today: the CPU/GPU compute backend, the error hierarchy and the CLI
+shell. Planned modules and milestones: docs/architecture.md, docs/roadmap.md.
+Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
+</summary>
+
+<install>
+pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # PyPI on release (M5)
+core: numpy.  extras: cli (typer), all (cli), gpu (cupy-cuda13x[ctk]; NVIDIA GPU, CUDA 13, driver >= 580; not in `all`;
+skipped on macOS). Dependencies are added only when code uses them.
+</install>
+
+<python_api>
+import commodities_quant as cq
+
+cq.array_module(device: str | None = None) -> module
+  Array namespace to compute with: `cupy` on GPU, `numpy` on CPU.
+  device: "auto" (GPU if usable, else CPU) | "cpu" | "gpu" (GPU or raise); case-insensitive.
+  None -> env COMMODITIES_QUANT_DEVICE -> "auto". Precedence: argument > env > "auto".
+  Raises BackendError: unknown device name, or "gpu" requested while no GPU is usable.
+
+cq.gpu_available() -> bool
+  True when CuPy imports and sees >= 1 CUDA device. Never raises (missing extra / driver / device -> False).
+
+cq.to_numpy(array) -> numpy.ndarray
+  CuPy array -> host copy (one device-to-host transfer); anything else -> numpy.asarray(array) (no copy for ndarray).
+
+cq.__version__ -> str
+</python_api>
+
+<cli>
+commodities-quant --version    # prints "commodities-quant <version>"; no arguments prints help (extra `cli`)
+</cli>
+
+<config>
+Env vars (.env.example):
+  COMMODITIES_QUANT_DEVICE = auto | cpu | gpu   compute device for array_module(); default auto
+Config file: no keys yet (Settings arrives in M1). Precedence: argument > env > file > built-in.
+</config>
+
+<errors>
+CommoditiesQuantError: base of everything raised by the package.
+  BackendError: invalid device choice, or "gpu" required but no usable CUDA device.
+</errors>
+
+<concurrency>
+Functions are pure; no module-level mutable state. Kernels written against `xp` run unchanged on NumPy or CuPy.
+Keep data on one device per batch: xp.asarray once, compute, to_numpy once. GPU results match CPU within each
+function's stated tolerance (summation order differs); seeded random streams differ between devices.
+</concurrency>

@@ -1,0 +1,24 @@
+# commodities-quant
+
+> Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
+> Runs heavy array work on an NVIDIA GPU (CuPy) whenever one is usable, NumPy otherwise. Alpha: milestone M0 (skeleton).
+
+Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"`
+(Python >= 3.10); extras `cli`, `all`, `gpu`.
+
+## Docs
+
+- [README](README.md): install, quick start
+- [Full machine-oriented reference](llms-full.txt): every public symbol, env var, error type in one file
+- [Environment variable template](.env.example)
+- [Agent / contributor rules](AGENTS.md): layout, hard rules, quality gates
+- [Architecture](docs/architecture.md) · [Vision](docs/vision.md) · [Roadmap](docs/roadmap.md)
+
+## Code
+
+- [src/commodities_quant/](src/commodities_quant): the package
+- [src/commodities_quant/backend.py](src/commodities_quant/backend.py): CPU/GPU array backend selection
+
+## Optional
+
+- [Tests](tests/): offline; GPU parity tests run when a CUDA device is usable; `pytest -m live` for real services

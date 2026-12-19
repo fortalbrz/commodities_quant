@@ -1,0 +1,3 @@
+# Copy to ./commodities_quant.toml or ~/.commodities_quant/config.toml. NO secrets here: they are environment variables.
+# Precedence: argument > environment > file > built-in default.
+# No keys are read yet: config loading (data_dir, device) arrives with Settings in milestone M1.
