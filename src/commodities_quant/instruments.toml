@@ -69,3 +69,81 @@ expiry = { rule = "day_of_month", day = 16, month_offset = -1 }
 symbols = { b3 = "{code}" }
 providers = ["b3"]
 backfill = false
+
+# --- Other starter instruments -------------------------------------------------------------------------------------
+# Listed months confirmed on 2026-12-19 by probing Yahoo for every 2027 month (absent months return HTTP 404).
+# Rules quoted from the sources below; check them against the current exchange rulebook before relying on expiries.
+# "us" is the CBOT grain holiday calendar; NYMEX and ICE US closures are approximated by it.
+
+[ZC]
+name = "Corn"
+exchange = "CBOT"
+calendar = "us"
+months = "HKNUZ"
+unit = "USc/bu"
+# CBOT: "No trades in corn, wheat, and soybean futures deliverable in the current month shall be made after the
+# business day preceding the 15th calendar day of that month." (CBOT filing, 2007-03-29:
+# https://www.cftc.gov/sites/default/files/files/submissions/filings/CBOTWheatAmendments.pdf)
+expiry = { rule = "business_days_before", day = 15, n = 1 }
+symbols = { yahoo = "{root}{month}{yy}.CBT" }
+providers = ["yahoo"]
+
+[ZW]
+name = "Chicago SRW wheat"
+exchange = "CBOT"
+calendar = "us"
+months = "HKNUZ"
+unit = "USc/bu"
+# Same CBOT rule as corn and soybeans (source above).
+expiry = { rule = "business_days_before", day = 15, n = 1 }
+symbols = { yahoo = "{root}{month}{yy}.CBT" }
+providers = ["yahoo"]
+
+[KC]
+name = "Coffee C"
+exchange = "ICE US"
+calendar = "us"
+months = "HKNUZ"
+unit = "USc/lb"
+# ICE: last trading day "One business day prior to last notice day"; last notice day "Seven business days prior to
+# the last business day of the delivery month" (https://www.ice.com/products/15/Coffee-C-Futures).
+expiry = { rule = "business_days_before_month_end", n = 8 }
+symbols = { yahoo = "{root}{month}{yy}.NYB" }
+providers = ["yahoo"]
+
+[SB]
+name = "Sugar No. 11"
+exchange = "ICE US"
+calendar = "us"
+months = "HKNV"
+unit = "USc/lb"
+# ICE: "Last business day of the month preceding the delivery month"
+# (https://www.ice.com/products/23/Sugar-No-11-Futures).
+expiry = { rule = "business_days_before_month_end", n = 0, month_offset = -1 }
+symbols = { yahoo = "{root}{month}{yy}.NYB" }
+providers = ["yahoo"]
+
+[CL]
+name = "WTI crude oil"
+exchange = "NYMEX"
+calendar = "us"
+months = "FGHJKMNQUVXZ"
+unit = "US$/bbl"
+# NYMEX 200102.F: trading ends "the third business day prior to the twenty-fifth calendar day of the month preceding
+# the delivery month"; if the 25th is not a business day, "the third business day prior to the last business day
+# preceding the twenty-fifth calendar day" (i.e. four sessions before the 25th). (NYMEX filing, 2012-11-14:
+# https://www.cftc.gov/sites/default/files/stellent/groups/public/@rulesandproducts/documents/ifdocs/rul111412nymex001.pdf)
+expiry = { rule = "business_days_before", day = 25, n = 3, month_offset = -1, n_if_holiday = 4 }
+symbols = { yahoo = "{root}{month}{yy}.NYM" }
+providers = ["yahoo"]
+
+[NG]
+name = "Henry Hub natural gas"
+exchange = "NYMEX"
+calendar = "us"
+months = "FGHJKMNQUVXZ"
+unit = "US$/MMBtu"
+# NYMEX 220102.F: trading ends "the third business day prior to the first day of the delivery month" (source above).
+expiry = { rule = "business_days_before", day = 1, n = 3 }
+symbols = { yahoo = "{root}{month}{yy}.NYM" }
+providers = ["yahoo"]

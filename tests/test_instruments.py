@@ -172,3 +172,57 @@ def test_valid_mirror_on_new_root():
     assert spec.mirror is not None
     assert spec.mirror.tick is None
     assert spec.mirror.factor == 2.0
+
+
+# --- starter set beyond soybeans -----------------------------------------------------------------------------------
+
+
+def test_starter_set(instruments):
+    assert {"ZC", "ZW", "KC", "SB", "CL", "NG"} <= set(instruments)
+    expected_yahoo = {"ZC": "ZCH27.CBT", "ZW": "ZWH27.CBT", "KC": "KCH27.NYB", "SB": "SBH27.NYB", "CL": "CLH27.NYM"}
+    for root, symbol in expected_yahoo.items():
+        assert instruments[root].symbol("yahoo", f"{root}H27") == symbol
+    assert instruments["NG"].symbol("yahoo", "NGF27") == "NGF27.NYM"
+    # listings confirmed on 2026-12-19 by probing Yahoo for every 2027 month
+    assert instruments["ZC"].months == instruments["ZW"].months == instruments["KC"].months == (3, 5, 7, 9, 12)
+    assert instruments["SB"].months == (3, 5, 7, 10)
+    assert instruments["CL"].months == instruments["NG"].months == tuple(range(1, 13))
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        # source: https://www.ice.com/products/15/Coffee-C-Futures/expiry (LTD column, read 2026-12-19)
+        ("KCH27", D(2027, 3, 18)),  # needs Good Friday 2027-03-26 as a holiday
+        ("KCK27", D(2027, 5, 18)),
+        ("KCN27", D(2027, 7, 20)),
+        ("KCU27", D(2027, 9, 20)),
+        ("KCZ27", D(2027, 12, 20)),
+        # source: https://www.ice.com/products/23/Sugar-No-11-Futures/expiry (LTD column, read 2026-12-19)
+        ("SBH27", D(2027, 2, 26)),
+        ("SBK27", D(2027, 4, 30)),
+        ("SBN27", D(2027, 6, 30)),
+        ("SBV27", D(2027, 9, 30)),
+    ],
+)
+def test_published_expiry_dates(instruments, code, expected):
+    root = code[:-3]
+    assert instruments[root].maturity(code) == expected
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        # CBOT rule: business day preceding the 15th calendar day of the contract month
+        ("ZCH27", D(2027, 3, 12)),  # 15th is a Monday
+        ("ZWZ26", D(2026, 12, 14)),
+        # NYMEX 200102.F: 3rd business day before the 25th of the previous month (4th if the 25th is closed)
+        ("CLF27", D(2026, 12, 21)),  # Dec 25 closed -> 24, 23, 22, 21
+        ("CLH27", D(2027, 2, 22)),  # Feb 25 2027 is a Thursday -> 24, 23, 22
+        # NYMEX 220102.F: 3rd business day before the first day of the delivery month
+        ("NGF27", D(2026, 12, 29)),
+    ],
+)
+def test_cme_rules_from_rule_text(instruments, code, expected):
+    root = code[:-3]
+    assert instruments[root].maturity(code) == expected
