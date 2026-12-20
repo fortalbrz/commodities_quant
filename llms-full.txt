@@ -2,17 +2,19 @@
 
 <summary>
 Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-Status: alpha, milestone M1b part 1 (rolls). Implemented today: the CPU/GPU compute backend, the error hierarchy,
-metadata-driven products (any root from instruments.toml / config.toml), free providers (Yahoo, B3, B3 mirror, CSV),
-Parquet storage, the curve service, the generic proxy backfill, roll schedules, tradable continuous series, roll
-yield and the CLI. Planned: docs/architecture.md, docs/roadmap.md. Walkthroughs: notebooks/01_data_layer.ipynb,
-notebooks/02_rolls_and_carry.ipynb.
+Status: alpha, milestone M2 (spreads and seasonality). Implemented today: the CPU/GPU compute backend, the error
+hierarchy, metadata-driven products (any root from instruments.toml / config.toml), free providers (Yahoo, B3, B3
+mirror, CSV), Parquet storage, the curve service, the generic proxy backfill, roll schedules, tradable continuous
+series, roll yield, units, spreads (metadata-driven, tradable pnl), seasonality, half-life / ADF / Engle-Granger and
+the CLI. Planned: docs/architecture.md, docs/roadmap.md. Walkthroughs: notebooks/01_data_layer.ipynb,
+notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb.
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
 </summary>
 
 <install>
 pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # PyPI on release (M5)
-core: numpy, pandas, pyarrow, requests (+ tomli on Python 3.10).  extras: cli (typer), all (cli), gpu (cupy-cuda13x[ctk]; NVIDIA GPU, CUDA 13, driver >= 580; not in `all`;
+core: numpy, pandas, pyarrow, requests (+ tomli on Python 3.10).  extras: cli (typer), stats (statsmodels>=0.15),
+all (cli, stats), gpu (cupy-cuda13x[ctk]; NVIDIA GPU, CUDA 13, driver >= 580; not in `all`;
 skipped on macOS). Dependencies are added only when code uses them.
 </install>
 
@@ -72,6 +74,8 @@ Settings(data_dir, device, instruments, provider_options, source)   frozen
   .backfill_path(root) -> data_dir/backfill/<root>_backfilled.parquet
   .continuous_path(root, depth) -> data_dir/continuous/<root>_c<depth>.parquet
   .carry_path(root) -> data_dir/carry/<root>_carry.parquet
+  .spreads {name: SpreadSpec}   .spread(name) -> SpreadSpec (ConfigError "unknown spread")
+  .spread_path(name, depth) -> data_dir/spreads/<name>_c<depth>.parquet
 
 # --- storage and models (storage.py, models.py) ---
 HISTORY_COLUMNS = (base_date datetime64[ns], contract str, maturity datetime64[ns], last_price float64)
@@ -130,6 +134,46 @@ roll_yield(history, spec, near=1, far=2) -> DataFrame CARRY_COLUMNS
   (base_date, near, far, near_price, far_price, days, roll_yield) with
   roll_yield = ln(near_price / far_price) * 365.25 / days (positive = backwardation); near/far follow the held cycle;
   a missing price gives a NaN row (logged). ContractError unless 1 <= near < far.
+
+# --- units (units.py) ---
+PriceUnit(currency, scale, quantity) frozen;  parse_price_unit("USc/lb") -> PriceUnit("USD", 0.01, "lb") (UnitError)
+CURRENCIES US$ (USD 1), USc (USD 0.01), R$ (BRL 1).  QUANTITIES: mass lb kg t st cwt ozt bag (alias sc), volume gal bbl,
+  energy MMBtu, bu (own dimension).  quantity_factor(from_q, to_q) (UnitError across dimensions)
+price_factor(leg_unit, qty_unit, out_unit) = quantity_factor(qty_unit, leg.quantity) * leg.scale / out.scale
+  (UnitError when currencies differ: no FX).
+
+# --- spreads (spreads.py, spreads.toml) ---
+load_spreads(overrides=None, instruments=None) -> {name: SpreadSpec}   built-ins merged with config.toml [spreads]
+  (ConfigError / UnitError at load time for config tables; a built-in made invalid by an instrument override is logged
+  and dropped). Two legs resolving to the same contract, or `months` on a driver-root leg, are ConfigErrors.  get_spread(spreads, name).  Built-ins: crush (-1 bu ZS + 44 lb ZM + 11 lb ZL,
+  US$/bu), crack321 (-1 bbl CL + 28 gal RB + 14 gal HO, US$/bbl), fob_premium (+1 t SOY - 36.7437 bu ZS, US$/t, HKX).
+SpreadLeg(root, qty, unit, months=(), offset=0);  SpreadSpec(name, title, unit, legs, roll_months, specs, driver,
+  coefficients)  .package(driver_code) -> one code per leg.  Leg 1 = driver (roll cycle/dates); other legs: first
+  listed month >= the driver's delivery month; `offset` steps same-root legs along the cycle. A leg rolling before
+  the driver (2020-2035) -> ConfigError.  build_spread(name, title, unit, legs, roll_months, instruments).
+SPREAD_BASE_COLUMNS = (base_date, value, pnl, rolled, difference_adjusted) + contract_i, price_i per leg.
+spread_contracts(spread, day, depth=1) -> package held after the close of `day`.
+spread_series(histories {root: frame}, spread, depth=1, contracts=None) -> DataFrame
+  Rows = dates common to every leg. Row t books package(t_prev): value = sum(c_i P_i,t), pnl = sum(c_i dP_i) of the
+  SAME contracts (tradable); rolled marks the switch at t's close. Missing booked price -> NaN (logged, never filled);
+  a leg without data -> empty frame (logged). contracts=(...) books a fixed package (ContractError on wrong length/root).
+calendar_spread(history, spec, near=1, far=2) -> spread_series of near minus far (ContractError unless 1 <= near < far).
+
+# --- seasonality (seasonality.py) ---
+BUCKETS = (month, week (ISO), dayofyear).  ConfigError for another `by` or a non-datetime index.
+seasonal_profile(increments, by="month") -> per-(year, bucket) sums described across years:
+  years, mean, median, std, q25, q75, hit_rate (share of positive years). NaNs skipped.
+seasonal_paths(level, by="dayofyear") -> bucket x year, each year rebased to its first observation.
+expanding_seasonal(increments, by="month", min_years=3) -> Series: mean bucket sum over STRICTLY EARLIER years
+  (no look-ahead); NaN before min_years.
+
+# --- statistics (stats.py) ---
+half_life(x, device=None) -> float | Series (per column) | ndarray: OLS dx_t = a + b x_{t-1} over consecutive finite
+  pairs, -ln2 / ln(1+b); inf when b >= 0; NaN with < 10 pairs, a constant series or b <= -1. Runs on xp (GPU if usable).
+adf(x, regression="c", autolag="AIC") -> AdfResult(stat, pvalue, lags, nobs, critical)
+engle_granger(y, x) -> CointResult(stat, pvalue, critical, beta, alpha, residual, half_life)   hedge y = alpha + beta x
+  Degenerate input (< 10 finite/common values, a constant series) -> NaN result (empty residual), logged, never raised.
+  adf / engle_granger need the `stats` extra; without it DependencyError (also ImportError) naming commodities-quant[stats].
 </python_api>
 
 <cli>
@@ -143,6 +187,10 @@ commodities-quant continuous ROOT [--depth 1] [--config F] [--input F] [--output
 commodities-quant carry ROOT [--near 1] [--far 2] [--config F] [--input F] [--output F]   -> carry_path
   (input defaults to the stored history; 1 when it is missing or has no usable prices, 2 for a bad depth/near/far)
 commodities-quant instruments [--config F]
+commodities-quant spreads [--config F]   name, title, unit, legs, driver cycle
+commodities-quant spread NAME [--depth 1] [--config F] [--output F]   -> spread_path (1 when a leg has no stored history)
+commodities-quant seasonal TARGET [--by month|week|dayofyear] [--depth 1] [--config F] [--input F]
+  TARGET = a spread name (its pnl) or a root (front continuous log returns); prints the profile
 Exit codes: 0 ok, 1 nothing fetched / file missing / save failed, 2 bad arguments or configuration.
 </cli>
 
@@ -152,7 +200,8 @@ Env vars (.env.example):
   COMMODITIES_QUANT_CONFIG = path               config file when no --config / path argument is given
   COMMODITIES_QUANT_HOME = path                 default data_dir is $COMMODITIES_QUANT_HOME/data (else ./data)
 Config file (config.toml, template config.example.toml): keys data_dir, device, [providers.<name>] (constructor
-  options), [instruments.<ROOT>] (add a product or override keys of a built-in one). Search order: argument >
+  options), [instruments.<ROOT>] (add a product or override keys of a built-in one), [spreads.<name>] (add a spread
+  or override keys of a built-in one). Search order: argument >
   $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults. Relative data_dir and path-like provider
   options (path, *_path, *_dir) resolve next to the file.
 </config>
@@ -161,8 +210,10 @@ Config file (config.toml, template config.example.toml): keys data_dir, device, 
 CommoditiesQuantError: base of everything raised by the package.
   BackendError: invalid device choice, or "gpu" required but no usable CUDA device.
   ConfigError: invalid config.toml / instrument table, unknown provider or provider options, no providers for a root.
+    UnitError: unknown unit, conversion across dimensions or currencies.
   ContractError (also ValueError): malformed contract code, unknown root, code of another root, backfill disabled,
-    depth < 1, near/far out of order.
+    depth < 1, near/far out of order, a fixed spread package of the wrong length or root.
+  DependencyError (also ImportError): an optional extra (e.g. stats) is not installed.
 Data problems (HTTP errors, missing files, bad rows) are never raised: they are logged and returned as empty frames,
 failed_dates or errors entries.
 </errors>

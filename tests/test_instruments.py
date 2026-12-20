@@ -256,3 +256,28 @@ def test_zm_zl_gc_rule_dates(instruments, code, expected):
     assert spec.maturity(code) == expected
     assert spec.roll_date(code) < expected
     assert spec.roll_date(code).month != expected.month  # rolled out before the delivery month
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        # NYMEX 191102.F / 150102.F: last business day of the month preceding the delivery month.
+        # Published dates: TradingView NYMEX RB/HO contract lists (2026-12-19), matching ICE look-alike expiries.
+        ("RBF27", D(2026, 12, 31)),
+        ("HOF27", D(2026, 12, 31)),
+        ("RBH27", D(2027, 2, 26)),
+        ("HOM27", D(2027, 5, 28)),  # May 31 2027 is Memorial Day
+        ("RBJ29", D(2029, 3, 29)),  # Mar 30 2029 is Good Friday
+    ],
+)
+def test_rb_ho_published_dates(instruments, code, expected):
+    assert instruments[code[:2]].maturity(code) == expected
+
+
+def test_rb_ho_listed(instruments):
+    for root in ("RB", "HO"):
+        spec = instruments[root]
+        assert spec.months == tuple(range(1, 13))
+        assert spec.unit == "US$/gal"
+        assert spec.exchange == "NYMEX"
+        assert spec.symbol("yahoo", f"{root}F27") == f"{root}F27.NYM"

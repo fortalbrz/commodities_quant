@@ -20,7 +20,7 @@ def test_live_zs_history(instruments):
     assert set(history["contract"].str[:2]) == {"ZS"}
 
 
-@pytest.mark.parametrize("root", ["ZS", "ZC", "ZW", "ZM", "ZL", "KC", "SB", "CL", "NG", "GC"])
+@pytest.mark.parametrize("root", ["ZS", "ZC", "ZW", "ZM", "ZL", "KC", "SB", "CL", "NG", "GC", "RB", "HO"])
 def test_live_latest_curve_per_instrument(instruments, root):
     if root not in instruments:
         pytest.skip(f"{root} not in the starter set")

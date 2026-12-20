@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
+import numpy as np
 import pandas as pd
 import typer
 
@@ -25,6 +26,8 @@ from commodities_quant.contracts import MONTH_CODES, ContractSpec
 from commodities_quant.errors import ConfigError, ContractError
 from commodities_quant.fetch import fetch_history
 from commodities_quant.providers import PROVIDERS
+from commodities_quant.seasonality import BUCKETS, seasonal_profile
+from commodities_quant.spreads import SpreadSpec, spread_series
 from commodities_quant.storage import load_frame, load_history, merge_history, save_frame, save_history
 
 #: Calendar days fetched back from ``--end`` when no history is stored yet and ``--start`` is omitted.
@@ -229,9 +232,9 @@ def _actual_input(source: Path) -> pd.DataFrame:
     return frame
 
 
-def _write(frame: pd.DataFrame, target: Path, spec: ContractSpec, source: Path, value: str) -> None:
+def _write(frame: pd.DataFrame, target: Path, label: str, source: Path | str, value: str) -> None:
     if frame.empty or frame[value].isna().all():
-        typer.echo(f"nothing written: no usable {spec.root} {value} from {source} (see the log)")
+        typer.echo(f"nothing written: no usable {label} {value} from {source} (see the log)")
         raise typer.Exit(1)
     if not save_frame(frame, target):
         typer.echo(f"could not save {target} (see the log)")
@@ -255,7 +258,7 @@ def continuous(
         result = continuous_series(frame, spec, depth=depth)
     except ContractError as exc:
         _fail(str(exc))
-    _write(result, target, spec, source, "price")
+    _write(result, target, spec.root, source, "price")
     last = result.iloc[-1]
     gaps = int(result["ret"].iloc[1:].isna().sum())
     typer.echo(
@@ -285,7 +288,7 @@ def carry(
         result = roll_yield(frame, spec, near=near, far=far)
     except ContractError as exc:
         _fail(str(exc))
-    _write(result, target, spec, source, "roll_yield")
+    _write(result, target, spec.root, source, "roll_yield")
     last = result.iloc[-1]
     typer.echo(
         f"wrote {len(result)} rows to {target}: {_span(result)}, {int(result['roll_yield'].isna().sum())} NaN row(s)"
@@ -293,6 +296,111 @@ def carry(
     typer.echo(
         f"last: {last['near']}/{last['far']} roll yield {last['roll_yield']:+.2%} a year on {last['base_date'].date()}"
     )
+
+
+def _spread_inputs(settings: Settings, spread: SpreadSpec) -> dict[str, pd.DataFrame]:
+    histories = {}
+    for root in dict.fromkeys(leg.root for leg in spread.legs):
+        path = settings.history_path(root)
+        frame = load_history(path)
+        if frame.empty:
+            typer.echo(f"no data in {path} (missing or unreadable file; fetch {root} first)")
+            raise typer.Exit(1)
+        histories[root] = frame
+    return histories
+
+
+def _get_spread(settings: Settings, name: str) -> SpreadSpec:
+    try:
+        return settings.spread(name)
+    except ConfigError as exc:
+        _fail(str(exc))
+
+
+@app.command()
+def spread(
+    name: Annotated[str, typer.Argument(help="Spread name (see `spreads`), e.g. crush.")],
+    depth: Annotated[int, typer.Option(help="Driver roll-cycle depth: 1 = front, 2 = next, ...")] = 1,
+    config: Config = None,
+    output: Output = None,
+) -> None:
+    """Spread series: booked package per date, value in the spread's unit, tradable pnl (legs' stored histories)."""
+    settings = _settings(config)
+    spec = _get_spread(settings, name)
+    if depth < 1:
+        _fail(f"depth must be >= 1 (1 = front of the roll cycle), got {depth}")
+    target = output if output is not None else settings.spread_path(spec.name, depth)
+    result = spread_series(_spread_inputs(settings, spec), spec, depth=depth)
+    _write(result, target, spec.name, "the legs' histories", "value")
+    last = result.iloc[-1]
+    package = "/".join(str(last[f"contract_{i + 1}"]) for i in range(len(spec.legs)))
+    typer.echo(
+        f"wrote {len(result)} rows to {target}: {_span(result)}, {int(result['rolled'].sum())} roll(s), "
+        f"{int(result['pnl'].iloc[1:].isna().sum())} NaN pnl row(s)"
+    )
+    typer.echo(f"last: {package} = {last['value']:.4g} {spec.unit} on {last['base_date'].date()}")
+
+
+@app.command()
+def spreads(config: Config = None) -> None:
+    """List the configured spreads (built-ins plus config.toml)."""
+    settings = _settings(config)
+
+    def legs(s: SpreadSpec) -> str:
+        return ", ".join(
+            f"{leg.qty:+g} {leg.unit} {leg.root}" + (f" (+{leg.offset})" if leg.offset else "") for leg in s.legs
+        )
+
+    table = pd.DataFrame(
+        [
+            {
+                "name": s.name,
+                "title": s.title,
+                "unit": s.unit,
+                "legs": legs(s),
+                "driver cycle": "".join(MONTH_CODES[m] for m in s.driver.roll_cycle),
+            }
+            for s in sorted(settings.spreads.values(), key=lambda s: s.name)
+        ]
+    )
+    with pd.option_context("display.max_colwidth", None):
+        typer.echo(table.to_string(index=False))
+
+
+@app.command()
+def seasonal(
+    target: Annotated[str, typer.Argument(help="A spread name (its pnl) or a root (front log returns).")],
+    by: Annotated[str, typer.Option(help="month | week | dayofyear")] = "month",
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth of the series.")] = 1,
+    config: Config = None,
+    input_path: Input = None,
+) -> None:
+    """Seasonal profile of a spread's pnl or of a root's front continuous log returns."""
+    settings = _settings(config)
+    if by not in BUCKETS:
+        _fail(f"--by must be one of {', '.join(BUCKETS)}, got {by!r}")
+    if depth < 1:
+        _fail(f"depth must be >= 1, got {depth}")
+    if target.strip().lower() in settings.spreads:
+        spec = settings.spread(target)
+        frame = spread_series(_spread_inputs(settings, spec), spec, depth=depth)
+        series, what, unit = frame.set_index("base_date")["pnl"], f"spread {spec.name} pnl", spec.unit
+    else:
+        _, root_spec = _load(config, target)
+        source = input_path if input_path is not None else settings.history_path(root_spec.root)
+        frame = continuous_series(_actual_input(source), root_spec, depth=depth)
+        rets = frame.set_index("base_date")["ret"]
+        series, what, unit = (
+            pd.Series(np.log1p(rets.to_numpy(dtype=float)), index=rets.index),
+            f"{root_spec.root} log returns",
+            "log",
+        )
+    if frame.empty or series.isna().all():
+        typer.echo(f"nothing to profile for {target} (see the log)")
+        raise typer.Exit(1)
+    profile = seasonal_profile(series, by=by)
+    typer.echo(f"{what} by {by} ({unit}; per-year sums, then across years):")
+    typer.echo(profile.to_string(float_format=lambda v: f"{v:.4g}"))
 
 
 @app.command()

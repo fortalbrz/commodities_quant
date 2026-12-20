@@ -1,13 +1,22 @@
 """Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk."""
 
 from commodities_quant.backend import array_module, gpu_available, to_numpy
-from commodities_quant.errors import BackendError, CommoditiesQuantError, ConfigError, ContractError
+from commodities_quant.errors import (
+    BackendError,
+    CommoditiesQuantError,
+    ConfigError,
+    ContractError,
+    DependencyError,
+    UnitError,
+)
 
 __all__ = [
     "BackendError",
     "CommoditiesQuantError",
     "ConfigError",
     "ContractError",
+    "DependencyError",
+    "UnitError",
     "array_module",
     "gpu_available",
     "to_numpy",

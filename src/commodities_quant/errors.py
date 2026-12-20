@@ -15,3 +15,11 @@ class ContractError(CommoditiesQuantError, ValueError):
 
 class ConfigError(CommoditiesQuantError):
     """Invalid configuration or instrument metadata (``config.toml``, ``instruments.toml``)."""
+
+
+class UnitError(ConfigError):
+    """Unknown price or quantity unit, or a conversion across dimensions or currencies."""
+
+
+class DependencyError(CommoditiesQuantError, ImportError):
+    """An optional dependency (an extra such as ``stats``) is not installed."""

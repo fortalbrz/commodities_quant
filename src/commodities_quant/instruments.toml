@@ -211,3 +211,35 @@ symbols = { yahoo = "{root}{month}{yy}.CMX" }
 providers = ["yahoo"]
 # Delivery "on any business day beginning on the first business day of the delivery month": roll in the month before.
 roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }
+
+# --- RBOB gasoline and NY Harbor ULSD (added 2026-12-19, M2: legs of the 3:2:1 crack) --------------------------------
+# Rule text from NYMEX Submission #12-387 (CFTC-hosted, effective 2012-11-30; termination wording unchanged in the
+# 2013 ULSD rename, Submission 13-248):
+# https://www.cftc.gov/sites/default/files/stellent/groups/public/@rulesandproducts/documents/ifdocs/rul111412nymex001.pdf
+# Delivery runs inside the delivery month, so the default roll (5 sessions before expiry) leaves in the month before.
+
+[RB]
+name = "RBOB gasoline"
+exchange = "NYMEX"
+calendar = "us"
+# 191102: "regularly conducted in all calendar months"
+months = "FGHJKMNQUVXZ"
+unit = "US$/gal"  # 42,000 U.S. gallons; "Prices shall be quoted in dollars and cents per gallon."
+# 191102.F: "No trades in RBOB Gasoline futures in the expiring contract month shall be made after the last business
+# day of the month preceding the delivery month for such expiring contract."
+expiry = { rule = "business_days_before_month_end", n = 0, month_offset = -1 }
+symbols = { yahoo = "{root}{month}{yy}.NYM" }
+providers = ["yahoo"]
+
+[HO]
+name = "NY Harbor ULSD"
+exchange = "NYMEX"
+calendar = "us"
+# 150102: "regularly conducted in all calendar months"
+months = "FGHJKMNQUVXZ"
+unit = "US$/gal"  # 42,000 U.S. gallons; "Prices shall be quoted in dollars and cents per gallon."
+# 150102.F: "No trades in [NY Harbor ULSD] futures in the expiring contract month shall be made after the last business
+# day of the month preceding the delivery month for such expiring contract."
+expiry = { rule = "business_days_before_month_end", n = 0, month_offset = -1 }
+symbols = { yahoo = "{root}{month}{yy}.NYM" }
+providers = ["yahoo"]

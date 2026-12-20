@@ -2,11 +2,11 @@
 
 > Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
 > Runs heavy array work on an NVIDIA GPU (CuPy) whenever one is usable, NumPy otherwise. Alpha: milestones M1a (free data layer: any product
-> from metadata, Yahoo/B3 providers, curves, constant-position backfill, CLI) and M1b part 1 (roll schedules, tradable
-> continuous series, roll yield).
+> from metadata, Yahoo/B3 providers, curves, constant-position backfill, CLI) M1b part 1 (roll schedules, tradable
+> continuous series, roll yield) and M2 (spreads with unit conversion, seasonality, ADF / Engle-Granger / half-life).
 
 Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"`
-(Python >= 3.10); extras `cli`, `all`, `gpu`.
+(Python >= 3.10); extras `cli`, `stats`, `all`, `gpu`.
 
 ## Docs
 
@@ -29,7 +29,13 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/continuous.py](src/commodities_quant/continuous.py): tradable continuous series
 - [src/commodities_quant/carry.py](src/commodities_quant/carry.py): annualised roll yield
 - [notebooks/01_data_layer.ipynb](notebooks/01_data_layer.ipynb): runnable walkthrough of the data layer
+- [src/commodities_quant/units.py](src/commodities_quant/units.py): price units and conversion factors
+- [src/commodities_quant/spreads.py](src/commodities_quant/spreads.py): spread metadata, spread series, calendar spreads
+- [src/commodities_quant/spreads.toml](src/commodities_quant/spreads.toml): built-in spreads (crush, crack321, fob_premium)
+- [src/commodities_quant/seasonality.py](src/commodities_quant/seasonality.py): seasonal profiles, expanding seasonal mean
+- [src/commodities_quant/stats.py](src/commodities_quant/stats.py): half-life, ADF, Engle-Granger
 - [notebooks/02_rolls_and_carry.ipynb](notebooks/02_rolls_and_carry.ipynb): rolls, continuous series, roll yield
+- [notebooks/03_spreads_and_seasonality.ipynb](notebooks/03_spreads_and_seasonality.ipynb): spreads, seasonality, statistics
 
 ## Optional
 

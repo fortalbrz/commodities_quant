@@ -5,10 +5,12 @@
 > Machine-readable docs for LLMs and agents: [`llms.txt`](llms.txt), [`llms-full.txt`](llms-full.txt),
 > [`AGENTS.md`](AGENTS.md).
 
-Status: **alpha, M1b part 1 (rolls)**. Futures curves for any listed product from free sources (Yahoo, B3), a
-generic constant-position backfill, roll schedules, tradable continuous series, roll yield and a CLI; the research
+Status: **alpha, M2 (spreads and seasonality)**. Futures curves for any listed product from free sources (Yahoo,
+B3), a generic constant-position backfill, roll schedules, tradable continuous series, roll yield, spreads with unit
+conversion (crush, crack, FOB premium, calendar), seasonal profiles, mean-reversion statistics and a CLI; the research
 features arrive milestone by milestone ([roadmap](docs/roadmap.md)). Walkthroughs:
-[`01_data_layer`](notebooks/01_data_layer.ipynb), [`02_rolls_and_carry`](notebooks/02_rolls_and_carry.ipynb).
+[`01_data_layer`](notebooks/01_data_layer.ipynb), [`02_rolls_and_carry`](notebooks/02_rolls_and_carry.ipynb),
+[`03_spreads_and_seasonality`](notebooks/03_spreads_and_seasonality.ipynb).
 
 ## Contents
 
@@ -31,12 +33,13 @@ features arrive milestone by milestone ([roadmap](docs/roadmap.md)). Walkthrough
 # Not on PyPI yet (published when the roadmap is complete): install from GitHub.
 uv add "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # core (numpy) + CLI
 uv add "commodities-quant[gpu] @ git+https://github.com/fortalbrz/commodities_quant"   # + CuPy (CUDA 13, driver >= 580)
+# extras: cli (typer), stats (statsmodels: ADF, Engle-Granger), all (cli + stats), gpu
 ```
 
 ## Quick start
 
-Products are metadata: corn, wheat, soybeans, soybean meal and oil, coffee, sugar, WTI, natural gas and gold ship
-built in, and any other root is a table in `config.toml` (see [development guide](docs/development.md#adding-an-instrument)).
+Products are metadata: corn, wheat, soybeans, soybean meal and oil, coffee, sugar, WTI, RBOB gasoline, NY Harbor
+ULSD, natural gas and gold ship built in, and any other root is a table in `config.toml` (see [development guide](docs/development.md#adding-an-instrument)).
 
 ```bash
 commodities-quant instruments                 # the configured products
@@ -45,6 +48,9 @@ commodities-quant show KC                     # the latest curve, with its unit
 commodities-quant backfill ZS --n-positions 18  # constant positions SB01..SB18 into data/backfill/
 commodities-quant continuous ZS               # front continuous series (held contract, its return) into data/continuous/
 commodities-quant carry ZS                    # annualised roll yield front vs second into data/carry/
+commodities-quant spreads                     # crush, crack321, fob_premium and any config.toml spread
+commodities-quant spread crush --depth 2      # package, value (US$/bu), tradable pnl into data/spreads/
+commodities-quant seasonal crush --by month   # seasonal profile of a spread's pnl (or of a root's log returns)
 ```
 
 ```python
@@ -74,6 +80,20 @@ from commodities_quant.rolls import held_contract
 print(held_contract(zs, dt.date(2027, 6, 24)))  # ZSQ27: ZSN27 is left at that close (before first notice)
 front = continuous_series(history, zs)  # contract, price, ret (tradable), rolled, adjusted levels (charts)
 carry = roll_yield(history, zs)  # ln(F1/F2) * 365.25 / days, positive in backwardation
+```
+
+Spreads are metadata too (`spreads.toml`, `config.toml [spreads]`): legs with signed quantities and units, converted
+into the spread's unit; the first leg drives the rolls.
+
+```python
+from commodities_quant.seasonality import seasonal_profile
+from commodities_quant.spreads import load_spreads, spread_series
+from commodities_quant.stats import half_life
+
+crush = load_spreads()["crush"]  # -1 bu ZS + 44 lb ZM + 11 lb ZL, in US$/bu
+series = spread_series({"ZS": zs_hist, "ZM": zm_hist, "ZL": zl_hist}, crush)  # value, pnl, booked package
+profile = seasonal_profile(series.set_index("base_date")["pnl"], by="month")  # per-year sums across years
+print(half_life(series["value"]))  # rows; vectorised over columns, on the GPU when usable
 ```
 
 GPU backend:
