@@ -187,3 +187,6 @@ data/vendor/
 data/drop/
 # Per-machine configuration (config.example.toml is the committed template)
 /config.toml
+
+# local knowledge graph (graphify update src / docs)
+graphify-out/

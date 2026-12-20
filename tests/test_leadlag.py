@@ -293,10 +293,11 @@ def test_pvalues_robust_to_shared_volatility() -> None:
     assert granger_rejects / runs <= 0.09
 
 
-def test_matrix_skips_constant_column(caplog) -> None:
+@pytest.mark.parametrize("prewhiten", [False, True])
+def test_matrix_skips_constant_column(caplog, prewhiten: bool) -> None:
     frame = _frame()[["a", "b"]].assign(c=1.0)
     with caplog.at_level(logging.WARNING):
-        mat = leadlag.lead_lag_matrix(frame, max_lag=6, prewhiten=False)
+        mat = leadlag.lead_lag_matrix(frame, max_lag=6, prewhiten=prewhiten)
     assert mat.best_lag.loc["a", "b"] == 2
     assert mat.best_lag["c"].isna().all()
     assert mat.best_lag.loc["c"].isna().all()

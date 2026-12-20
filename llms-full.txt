@@ -406,7 +406,8 @@ POST /v1/risk       {portfolio: [{underlying, kind, strike?, expiry?, quantity, 
 POST /v1/leadlag    {x, y, max_lag=10 (1..60), depth} -> {assets, n, ccf, hy, granger | null}
 POST /v1/cointegration  {assets (2..12), det_order=0|1, k_ar_diff? (0..24), bootstrap=399 (0..9999), seed=0,
                      hedge=dols|fmols|ccr|ols|johansen, depth, device} -> {assets, n, johansen (beta / alpha as
-                     records with "asset"), hedge (beta / se by asset; no spread series), eg | null, po | null}
+                     records with "asset"; rank null on a NaN result), hedge (beta / se by asset, alpha, trend (det_order
+                     1: per row); no spread series), eg | null, po | null}
 POST /v1/unitroot   {asset, on=levels|returns, trend=c|ct, depth} -> {asset, on, n, verdict, tests: records}
 Responses: frames as records, dates ISO, NaN / inf -> null (NaN accepted in request bodies).
 Errors {error: <type>, detail}: 400 ConfigError / UnitError / ContractError / BackendError; 404 DataNotFoundError;

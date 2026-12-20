@@ -421,11 +421,10 @@ def johansen(
 
     Raises:
         ConfigError: Fewer than 2 or more than 12 series, an unknown ``det_order`` or ``level``, a negative
-            ``bootstrap``.
+            ``bootstrap`` or ``k_ar_diff``.
     """
-    cols = [str(c) for c in levels.columns]
-    if not 2 <= len(cols) <= JOHANSEN_MAX_SERIES:
-        raise ConfigError(f"johansen needs 2..{JOHANSEN_MAX_SERIES} series, got {len(cols)}")
+    if not 2 <= len(levels.columns) <= JOHANSEN_MAX_SERIES:
+        raise ConfigError(f"johansen needs 2..{JOHANSEN_MAX_SERIES} series, got {len(levels.columns)}")
     if det_order not in {-1, 0, 1}:
         raise ConfigError(f"det_order must be -1, 0 or 1, got {det_order}")
     if bootstrap < 0:
@@ -434,6 +433,27 @@ def johansen(
         raise ConfigError(f"k_ar_diff must be >= 0, got {k_ar_diff}")
     if level not in _LEVELS:
         raise ConfigError(f"level must be one of {sorted(_LEVELS)}, got {level}")
+    res = _johansen_fit(levels, det_order, k_ar_diff, bootstrap, seed, level, device)
+    if res.rank is not None and not res.bootstrap:
+        logger.warning(
+            "johansen: rank %d from the asymptotic critical values, which reject a true rank too often (also in long "
+            "samples when the levels have no drift, and far more with det_order=1); use the bootstrap p-values",
+            res.rank,
+        )
+    return res
+
+
+def _johansen_fit(
+    levels: pd.DataFrame,
+    det_order: int = 0,
+    k_ar_diff: int | None = None,
+    bootstrap: int = 399,
+    seed: int = 0,
+    level: float = 0.05,
+    device: str | None = None,
+) -> JohansenResult:
+    """:func:`johansen` without the warning on an asymptotic rank (for callers that use only the vectors)."""
+    cols = [str(c) for c in levels.columns]
     tables = _module("statsmodels.tsa.coint_tables")
     data = levels.astype(float)
     data = data[np.isfinite(data.to_numpy()).all(axis=1)].to_numpy()
@@ -460,12 +480,6 @@ def johansen(
         xp = array_module(device if device is not None else ("auto" if JOHANSEN_GPU_PAYS else "cpu"))
         pvalues, rank = _bootstrap_rank(_detrend(data, det_order), vectors, trace, det_order, k, bootstrap, seed,
                                         level, xp)  # fmt: skip
-    if rank is None:
-        logger.warning(
-            "johansen: rank %d from the asymptotic critical values, which reject a true rank too often (also in long "
-            "samples when the levels have no drift, and far more with det_order=1); use the bootstrap p-values",
-            rank_asymptotic,
-        )
     beta = vectors / vectors[0]
     alpha = sk0.T @ beta @ np.linalg.inv(beta.T @ skk @ beta)
     names = [f"ci{i + 1}" for i in range(m)]
@@ -623,7 +637,7 @@ def _bootstrap_trace(
 
 def _johansen_hedge(yv: pd.Series, xf: pd.DataFrame, trend: str) -> Fit:
     det_order = {"n": -1, "c": 0, "ct": 1}[trend]
-    res = johansen(pd.concat([yv.rename("__y__"), xf], axis=1), det_order=det_order, bootstrap=0)
+    res = _johansen_fit(pd.concat([yv.rename("__y__"), xf], axis=1), det_order, None, 0, 0, 0.05, None)
     if not np.isfinite(res.eigenvalues).all():
         raise ValueError("the Johansen system could not be estimated")
     beta = -res.beta.iloc[1:, 0].rename(None)

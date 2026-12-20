@@ -387,3 +387,10 @@ def test_asymptotic_rank_is_warned(caplog) -> None:
     assert res.rank == res.rank_asymptotic
     assert "asymptotic" in caplog.text
     assert "bootstrap" in caplog.text
+
+
+def test_johansen_hedge_does_not_warn_asymptotic(caplog) -> None:
+    levels = _system()
+    with caplog.at_level(logging.WARNING):
+        cointegration.hedge_ratio(levels["a"], levels["b"], method="johansen")
+    assert "asymptotic" not in caplog.text  # the hedge uses only the vector, never the rank
