@@ -151,8 +151,8 @@ Formulas (the contract the tests pin):
   intervals at `level`. Returns the point values, the bounds and the bootstrap samples.
 - **Splits**: `Split(train, test)` frozen with sorted `int64` index arrays. A label at row `i` spans rows `i .. i + horizon`
   (Lopez de Prado 2018, ch. 7). For a test block `a .. b` the training set excludes every row whose label overlaps the
-  test labels' span `a .. b + horizon`, and the embargo, so the excluded rows are `a - horizon .. b + max(horizon,
-  embargo)`. Walk-forward: a train window then a test window, rolled by `step` (default `test_size`), expanding if asked;
+  test labels' span `a .. b + horizon`, and the embargo, so the excluded rows are `a - horizon .. b + horizon +
+  embargo`. Walk-forward: a train window then a test window, rolled by `step` (default `test_size`), expanding if asked;
   the train rows within `horizon` rows before the test start are purged; there is no embargo (nothing trains after a
   test block). Both raise `ConfigError` on impossible sizes.
 - **`validate_trials`** returns `ValidationReport(table, best, dsr, pbo, spa, ci, n_trials, n_obs, verdict)`:
@@ -211,7 +211,7 @@ reproducibility of the verdicts the text states.
   number of combinations is `C(S, S/2)`; scale invariance.
 - Bootstrap: indices in range, mean block length near `mean_block`, same seed same result, CI covers the truth at
   about the nominal rate, CPU/GPU parity within tolerance when a GPU exists (the project's marker pattern).
-- Splits: no overlap, the excluded rows exactly `a - horizon .. b + max(horizon, embargo)`, coverage of the test blocks,
+- Splits: no overlap, the excluded rows exactly `a - horizon .. b + horizon + embargo`, coverage of the test blocks,
   walk-forward ordering and its purge.
 - `sweep_returns`: equals `momentum_sweep` rows through `performance`; grid order; NaN before the first held row.
 - Services, CLI and API: as the sweep's (temporary store, `CliRunner`, `TestClient`), including the empty-data path.
@@ -242,7 +242,7 @@ All eight points were accepted; the first four were statistical errors in the fi
 2. Haircut has its own two-sided HLZ scale; the table keeps the one-sided PSR p-values for `p_holm` / `p_bhy`.
 3. `hlz_hurdle` is Bonferroni only (the step-wise methods have no single hurdle).
 4. One common sample for all trials (intersection of finite rows, all-NaN columns dropped first); `n_obs` reported.
-5. Purge both sides (`a - h .. b + max(h, embargo)`); walk-forward has no embargo.
+5. Purge both sides (`a - h .. b + h + embargo`); walk-forward has no embargo.
 6. `omega_k` is Hansen's fixed bootstrap standard error (so the count-matrix product still works); parity with `arch` is
    approximate by design, exactness comes from a loop reference with the same indices.
 7. The DSR Monte Carlo test asserts a conservative bound (<= 0.10), not the nominal 0.05.
@@ -252,3 +252,18 @@ All eight points were accepted; the first four were statistical errors in the fi
 
 Internal layout of `validation.py` (helpers, chunking); exact tolerances of the parity tests (stated in each test);
 colours and layout of the figures within the `cq` template and the gallery conventions; the wording of CLI output.
+
+## Changes after the whole-branch review (2026-12-20)
+
+- **SPA at T = 0.** The p-value counts `T* >= T` (was `>`). When every trial loses, the floored statistic is 0 and the
+  bootstrap maximum is 0 almost always; with `>` the p-value collapsed to 0 (a grid of losers looked significant), with
+  `>=` it is large, as `arch` gives. This corrects the spec's strict inequality.
+- **Embargo.** Rows excluded after a test fold are `b + horizon + embargo` (López de Prado: the embargo starts where the
+  last test label ends), not `b + max(horizon, embargo)`, under which an embargo below the horizon did nothing.
+- **Block length.** A requested `mean_block` above half the sample is clamped (and logged): a block as long as the
+  sample makes every replicate a rotation and the bootstrap spread collapses.
+- **Constant columns** (non-zero) have no Sharpe ratio (range test, not a standard-deviation test); `n_trials < 1` and a
+  negative `seed` are `ConfigError`; `/v1/validate` refuses more than 2e7 replicate x combination cells.
+- Deferred (minor): duplicate column labels are not rejected; the table drops flat / all-NaN trials instead of showing
+  NaN rows and has no `n_obs` column; an odd `n_blocks` is checked only inside `pbo`; PBO with a NaN out-of-sample
+  Sharpe of the winner is counted as worst.

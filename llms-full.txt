@@ -343,7 +343,7 @@ pbo(returns, n_blocks=16, device=None) -> PBOResult(pbo, prob_loss, logits, is_s
   n_blocks, n_trials): CSCV, ranks ascending, omega = rank / (K + 1), PBO = share(logit <= 0); n_blocks even, 4..20.
 purged_kfold(n_obs, n_splits=5, horizon=0, embargo=0) / walk_forward(n_obs, train_size, test_size, step=None,
   horizon=0, expanding=False) -> list[Split(train, test)] (sorted int64): K-fold excludes rows a - horizon ..
-  b + max(horizon, embargo) around each test fold a..b; walk-forward purges the last `horizon` train rows.
+  b + horizon + embargo around each test fold a..b; walk-forward purges the last `horizon` train rows.
 validate_trials(returns, n_trials=None, n_boot=1000, mean_block=None, n_blocks=16, seed=0, periods=252, device=None)
   -> ValidationReport(table, best, dsr, pbo, spa, ci, n_trials, n_obs, first_row, verdict): all on the COMMON SAMPLE
   (all-NaN and flat columns dropped, then rows with any non-finite value). table columns annual_sharpe, psr, pvalue,

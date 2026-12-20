@@ -370,7 +370,8 @@ CELLS = [
     **Question.** If a label looks `h` rows ahead, which training rows are contaminated by the test fold?
 
     **Reading the figures.** A row `i`'s label spans `i .. i + h`, so a training row within `h` rows before a test
-    fold, or within `max(h, embargo)` rows after it, shares information with it. `purged_kfold` removes those rows;
+    fold, or within `h + embargo` rows after it (the embargo starts where the last test label ends), shares
+    information with it. `purged_kfold` removes those rows;
     `walk_forward` always trains on the past and purges the last `h` rows before each test window. Orange is test,
     blue is train, white is excluded or outside the window.
     """),
@@ -418,7 +419,7 @@ CELLS = [
     """),
     md("""
     **What to see.** Without purging, training rows touch the test fold on both sides. With a horizon of 10 and an
-    embargo of 15, a gap of 10 rows (the horizon) opens before each fold and one of 15 (the embargo) after it, so no
+    embargo of 15, a gap of 10 rows (the horizon) opens before each fold and one of 25 (horizon plus embargo) after it, so no
     training label overlaps a test label.
     Walk-forward never trains on the future, so it needs no embargo; it only purges the horizon before the test window.
     """),

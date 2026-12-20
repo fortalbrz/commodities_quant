@@ -76,6 +76,8 @@ Rows = Annotated[int, Field(ge=1, le=MAX_WINDOW)]
 MAX_ELEMENTS = 10**6
 MAX_PATHS = 10**7
 MAX_COMBINATIONS = 10**4
+#: Replicates x combinations of one ``/v1/validate`` request (each such array is 8 bytes a cell).
+MAX_BOOT_CELLS = 2 * 10**7
 MAX_PORTFOLIO_ROWS = 10**4
 
 HOST = "127.0.0.1"
@@ -197,6 +199,13 @@ class ValidateBody(SweepBody):
     mean_block: float | None = Field(None, gt=0, le=MAX_WINDOW)
     n_blocks: int = Field(16, ge=4, le=MAX_BLOCKS)
     seed: int = Field(0, ge=0)
+
+    @model_validator(mode="after")
+    def _bootstrap_work(self) -> ValidateBody:
+        cells = len(self.lookbacks) * len(self.skips) * len(self.vol_windows) * self.n_boot
+        if cells > MAX_BOOT_CELLS:
+            raise ValueError(f"{cells} replicate x combination cells; at most {MAX_BOOT_CELLS} per request")
+        return self
 
 
 class PriceBody(BaseModel):

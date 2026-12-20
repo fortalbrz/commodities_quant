@@ -144,13 +144,13 @@ def test_kfold_without_purge_partitions() -> None:
 def _excluded(n: int, k: int, horizon: int, embargo: int, fold: int) -> tuple[np.ndarray, np.ndarray]:
     sp = purged_kfold(n, k, horizon, embargo)[fold]
     a, b = int(sp.test[0]), int(sp.test[-1])
-    gone = np.arange(max(a - horizon, 0), min(b + max(horizon, embargo), n - 1) + 1)
+    gone = np.arange(max(a - horizon, 0), min(b + horizon + embargo, n - 1) + 1)
     return sp.train, gone
 
 
 @pytest.mark.parametrize(
     ("horizon", "embargo", "fold", "first_cut", "last_cut"),
-    [(3, 5, 2, 37, 64), (6, 2, 2, 34, 65), (3, 5, 0, 0, 24), (3, 5, 4, 77, 99), (0, 0, 2, 40, 59)],
+    [(3, 5, 2, 37, 67), (6, 2, 2, 34, 67), (3, 5, 0, 0, 27), (3, 5, 4, 77, 99), (0, 0, 2, 40, 59)],
 )
 def test_kfold_excluded_rows_exact(horizon, embargo, fold, first_cut, last_cut) -> None:
     train, gone = _excluded(100, 5, horizon, embargo, fold)
@@ -170,7 +170,7 @@ def test_kfold_no_label_overlap_for_random_settings() -> None:
                 assert i + h < a or i > b + h
             assert not np.intersect1d(sp.train, sp.test).size
             after = sp.train[sp.train > b]
-            assert after.size == 0 or after.min() > b + max(h, e)
+            assert after.size == 0 or after.min() > b + h + e
 
 
 def test_walk_forward_rolling_order_and_purge() -> None:
@@ -214,3 +214,11 @@ def test_splits_invalid_arguments() -> None:
     ):
         with pytest.raises(ConfigError):
             walk_forward(100, train, test, step=step, horizon=horizon)
+
+
+def test_embargo_starts_after_the_test_labels_end() -> None:
+    """Lopez de Prado: the embargo follows the last test label (b + horizon), it does not overlap the purge."""
+    base = purged_kfold(100, 5, horizon=10)
+    more = purged_kfold(100, 5, horizon=10, embargo=5)
+    assert len(more[1].train) == len(base[1].train) - 5
+    assert int(more[1].train[more[1].train > 39].min()) == 39 + 10 + 5 + 1  # fold 2 is rows 20..39

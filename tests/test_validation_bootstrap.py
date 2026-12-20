@@ -285,3 +285,39 @@ def test_bootstrap_ci_device_parity() -> None:
     gpu = bootstrap_ci(r, n_boot=400, seed=2, device="gpu")
     np.testing.assert_allclose(gpu.sharpe_samples, cpu.sharpe_samples, rtol=1e-8)
     np.testing.assert_allclose(gpu.dd_samples, cpu.dd_samples, rtol=1e-8, atol=1e-12)
+
+
+# --- review fixes: losers, block length, seed --------------------------------------------------------------------------
+
+
+def test_spa_all_losers_is_not_significant() -> None:
+    """Every trial loses: no evidence against H0, p must be large (arch gives about 0.8), never 0."""
+    x = np.random.default_rng(0).normal(-0.002, 0.01, size=(500, 5))
+    res = reality_check(pd.DataFrame(x), n_boot=2000, mean_block=8, seed=1, device="cpu")
+    assert res.statistic_spa == 0.0
+    assert res.p_lower > 0.5
+    assert res.p_consistent > 0.5
+    assert res.p_upper > 0.5
+
+
+def test_block_longer_than_the_sample_is_clamped() -> None:
+    x = pd.DataFrame(np.random.default_rng(1).normal(0.0, 0.01, size=(50, 3)))
+    res = reality_check(x, n_boot=500, mean_block=10_000, seed=1, device="cpu")
+    assert res.mean_block <= 25
+    assert res.p_consistent > 0.05  # noise: the huge block must not manufacture significance
+    ci = bootstrap_ci(x[0], n_boot=500, mean_block=10_000, seed=1, device="cpu")
+    assert ci.mean_block <= 25
+    assert ci.sharpe_hi > ci.sharpe_lo
+
+
+def test_negative_seed_is_a_config_error() -> None:
+    x = pd.DataFrame(np.random.default_rng(2).normal(0.0, 0.01, size=(300, 4)))
+    with pytest.raises(ConfigError, match="seed"):
+        reality_check(x, n_boot=50, seed=-1, device="cpu")
+    with pytest.raises(ConfigError, match="seed"):
+        bootstrap_ci(x[0], n_boot=50, seed=-1, device="cpu")
+
+
+def test_constant_nonzero_series_has_no_ci() -> None:
+    ci = bootstrap_ci(np.full(600, 0.003), n_boot=50, device="cpu")
+    assert math.isnan(ci.sharpe)

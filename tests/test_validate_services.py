@@ -101,3 +101,32 @@ def test_validate_route_nan_is_null_and_limits(client, seeded) -> None:
     none = client.post("/v1/validate", json=body)
     assert none.status_code == 200
     assert none.json()["verdict"] is None
+
+
+def test_validate_route_caps_the_bootstrap_work(client) -> None:
+    grid = {
+        "assets": ["ZS"],
+        "lookbacks": list(range(2, 102)),
+        "skips": list(range(100)),
+        "vol_windows": [20],
+        "n_boot": 9999,
+    }
+    assert client.post("/v1/validate", json=grid).status_code == 422  # 10 000 combinations x 9 999 replicates
+
+
+def test_validate_command_negative_seed_exit_2(cfg, seeded) -> None:
+    args = [
+        "validate",
+        "momentum",
+        "ZS",
+        "ZC",
+        "--lookbacks",
+        "21,42",
+        "--skips",
+        "0",
+        "--seed",
+        "-1",
+        "--device",
+        "cpu",
+    ]
+    assert runner.invoke(app, [*args, "--config", str(cfg)]).exit_code == 2

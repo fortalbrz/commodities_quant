@@ -276,3 +276,24 @@ def test_hlz_hurdle() -> None:
         hlz_hurdle(0)
     with pytest.raises(ConfigError, match="level"):
         hlz_hurdle(10, level=1.5)
+
+
+# --- review fixes: constant columns, n_trials ----------------------------------------------------------------------------
+
+
+def test_constant_nonzero_column_has_no_sharpe() -> None:
+    assert math.isnan(_moments(np.full(600, 0.003))[0])  # the float mean of a constant is inexact: std ~ 1e-19
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame(
+        {"flat": np.full(600, 0.003), "a": rng.normal(0.001, 0.01, 600), "b": rng.normal(0, 0.01, 600)}
+    )
+    res = deflated_sharpe(frame)
+    assert res.column in {"a", "b"}
+    assert res.n_trials == 2
+
+
+def test_deflated_sharpe_rejects_n_trials_below_one() -> None:
+    frame = pd.DataFrame(np.random.default_rng(1).normal(0, 0.01, size=(300, 3)))
+    for bad in (0, -5):
+        with pytest.raises(ConfigError, match="n_trials"):
+            deflated_sharpe(frame, n_trials=bad)

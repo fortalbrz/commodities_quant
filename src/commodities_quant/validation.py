@@ -36,8 +36,9 @@ logger = logging.getLogger(__name__)
 #: Euler-Mascheroni constant (expected maximum of normal trials).
 EULER_GAMMA = 0.5772156649015329
 
-#: Whether the GPU beat the CPU end to end for the bootstrap in the recorded benchmark
-#: (``scripts/bench_validation.py``). ``device=None`` runs on ``"auto"`` when True, on ``"cpu"`` otherwise.
+#: Whether the GPU beats the CPU end to end for the bootstrap. NOT YET MEASURED: ``scripts/bench_validation.py`` has to
+#: be run on an idle machine and this set from its result, with a dated note as in ``sweep.py``. ``device=None`` runs on
+#: ``"auto"`` when True, on ``"cpu"`` otherwise.
 VALIDATION_GPU_PAYS = False
 
 #: Memory budget (bytes) of one chunk of bootstrap replicates; results do not depend on it.
@@ -70,7 +71,7 @@ def _moments(x: np.ndarray) -> tuple[float, int, float, float]:
     dev = v - mean
     std = float(np.sqrt((dev**2).sum() / (n - 1)))
     m2 = float((dev**2).mean())
-    if not std > 0 or not m2 > 0:
+    if not np.ptp(v) > 0 or not std > 0 or not m2 > 0:  # ptp: the float mean of a constant is inexact, std ~ 1e-19
         return math.nan, n, math.nan, math.nan
     return mean / std, n, float((dev**3).mean() / m2**1.5), float((dev**4).mean() / m2**2)
 
@@ -229,6 +230,8 @@ def deflated_sharpe(
         nan = math.nan
         return DeflatedSharpe(None, nan, nan, nan, nan, nan, nan, 0, 0, nan, nan, nan)
     best = max(valid, key=lambda s: s[1])
+    if n_trials is not None and n_trials < 1:
+        raise ConfigError(f"n_trials must be >= 1, got {n_trials}")
     count = int(n_trials) if n_trials is not None else len(valid)
     variance = float(np.var([s[1] for s in valid], ddof=1)) if len(valid) > 1 else math.nan
     sr0 = expected_max_sharpe(count, variance) if count >= 2 else 0.0
@@ -358,6 +361,25 @@ def _resolve(device: str | None) -> ModuleType:
     if device is None:
         return array_module("auto" if VALIDATION_GPU_PAYS else "cpu")
     return array_module(device)
+
+
+def _check_seed(seed: int) -> None:
+    if seed < 0:
+        raise ConfigError(f"seed must be >= 0, got {seed}")
+
+
+def _block_length(mean_block: float | None, n_obs: int) -> float:
+    """The mean block length to use: the default rule, or the request clamped to half the sample.
+
+    A block as long as the sample turns every replicate into a rotation of the series: the bootstrap spread collapses to
+    zero and any mean looks significant. A longer request is clamped and logged.
+    """
+    block = float(mean_block) if mean_block is not None else float(_default_block(max(n_obs, 1)))
+    limit = max(1.0, n_obs / 2.0)
+    if block > limit:
+        logger.warning("mean_block %g exceeds half the sample (%d rows); using %g", block, n_obs, limit)
+        return limit
+    return block
 
 
 def _default_block(n_obs: int) -> int:
@@ -529,6 +551,7 @@ def reality_check(
         raise ConfigError(f"n_boot must be >= 2, got {n_boot}")
     if mean_block is not None and not mean_block >= 1:
         raise ConfigError(f"mean_block must be >= 1, got {mean_block}")
+    _check_seed(seed)
     frame = returns.to_frame() if isinstance(returns, pd.Series) else returns
     if benchmark is not None:
         bench = np.asarray(benchmark, dtype=float).ravel()
@@ -537,7 +560,7 @@ def reality_check(
         frame = frame.sub(bench, axis=0)
     sample = _common_sample(frame)
     n, k = sample.values.shape
-    block = float(mean_block) if mean_block is not None else float(_default_block(max(n, 1)))
+    block = _block_length(mean_block, n)
     if n < 3 or k < 1:
         logger.warning("reality_check: %d row(s) and %d usable trial(s); statistics are NaN", n, k)
         return _nan_spa(n_boot, block, n, k)
@@ -555,7 +578,7 @@ def reality_check(
     cut = math.sqrt(2.0 * math.log(math.log(n)))
     g = {"p_lower": np.maximum(dbar, 0.0), "p_consistent": np.where(stud >= -cut, dbar, 0.0), "p_upper": dbar}
     p = {
-        name: float(np.mean(np.maximum(((z + root * (dbar - gk)) / omega).max(axis=1), 0.0) > t_spa))
+        name: float(np.mean(np.maximum(((z + root * (dbar - gk)) / omega).max(axis=1), 0.0) >= t_spa))
         for name, gk in g.items()
     }
     return SPAResult(
@@ -660,14 +683,15 @@ def bootstrap_ci(
         raise ConfigError(f"mean_block must be >= 1, got {mean_block}")
     if not 0 < level < 1:
         raise ConfigError(f"level must be in (0, 1), got {level}")
+    _check_seed(seed)
     r = np.asarray(returns, dtype=float).ravel()
     finite = np.isfinite(r)
     if not finite.all():
         logger.info("bootstrap_ci: %d non-finite return(s) dropped", int((~finite).sum()))
     r = r[finite]
     n = int(r.size)
-    block = float(mean_block) if mean_block is not None else float(_default_block(max(n, 1)))
-    if n < 3 or not r.std(ddof=1) > 0:
+    block = _block_length(mean_block, n)
+    if n < 3 or not np.ptp(r) > 0:
         logger.warning("bootstrap_ci: %d return(s) or no variance; the intervals are NaN", n)
         return _nan_ci(level, n_boot, block, n)
     root = math.sqrt(periods)
@@ -841,8 +865,8 @@ def purged_kfold(n_obs: int, n_splits: int = 5, horizon: int = 0, embargo: int =
     """Contiguous K-fold with purging and an embargo (Lopez de Prado 2018, ch. 7).
 
     The label of row ``i`` spans rows ``i .. i + horizon``. For a test fold ``a .. b`` the training set excludes every
-    row whose label overlaps the test labels' span ``a .. b + horizon`` and the ``embargo`` rows after the fold, that is
-    the rows ``a - horizon .. b + max(horizon, embargo)``.
+    row whose label overlaps the test labels' span ``a .. b + horizon`` and the ``embargo`` rows after those labels,
+    that is the rows ``a - horizon .. b + horizon + embargo``: the embargo starts where the last test label ends.
 
     Args:
         n_obs: Rows (>= ``n_splits``).
@@ -864,7 +888,7 @@ def purged_kfold(n_obs: int, n_splits: int = 5, horizon: int = 0, embargo: int =
     out = []
     for fold in np.array_split(rows, n_splits):
         a, b = int(fold[0]), int(fold[-1])
-        cut = (rows >= a - horizon) & (rows <= b + max(horizon, embargo))
+        cut = (rows >= a - horizon) & (rows <= b + horizon + embargo)
         out.append(Split(rows[~cut], fold))
     return out
 
@@ -999,6 +1023,7 @@ def validate_trials(
     Returns:
         The report.
     """
+    _check_seed(seed)
     frame = returns.to_frame() if isinstance(returns, pd.Series) else returns
     sample = _common_sample(frame)
     n, k = sample.values.shape
@@ -1007,7 +1032,7 @@ def validate_trials(
     if k < 2 or n < 2 * n_blocks:
         logger.warning("validate_trials: %d usable trial(s) and %d row(s); the report is NaN", k, n)
         nan = math.nan
-        block = float(mean_block) if mean_block is not None else float(_default_block(max(n, 1)))
+        block = _block_length(mean_block, n)
         return ValidationReport(
             table=pd.DataFrame(np.nan, index=sample.columns, columns=_TABLE_COLUMNS),
             best=None,
