@@ -1,0 +1,59 @@
+"""Momentum sweep: batched on xp, equal to looping the pandas path."""
+
+from __future__ import annotations
+
+import itertools
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from commodities_quant import ConfigError, gpu_available
+from commodities_quant.backtest import backtest
+from commodities_quant.panel import asset_panel
+from commodities_quant.performance import STAT_FIELDS, performance
+from commodities_quant.signals import momentum, ts_sign, vol_target
+from commodities_quant.sweep import SWEEP_COLUMNS, momentum_sweep
+from tests.helpers import synthetic_frames
+
+PANEL = asset_panel(synthetic_frames(6, 1500, seed=8, drift=0.0002))
+COSTS = dict.fromkeys(PANEL.pnl.columns, 2e-4)
+GRID = {"lookbacks": (21, 63), "skips": (0, 5), "vol_windows": (20, 60)}
+
+
+def reference() -> pd.DataFrame:
+    rows = []
+    for lb, sk, vw in itertools.product(GRID["lookbacks"], GRID["skips"], GRID["vol_windows"]):
+        pos = vol_target(ts_sign(momentum(PANEL, lb, sk)), PANEL, target=0.1, window=vw)
+        st = performance(backtest(pos, PANEL, COSTS))
+        rows.append({"lookback": lb, "skip": sk, "vol_window": vw, **st.__dict__})
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_sweep_matches_pandas_loop(device) -> None:
+    if device == "gpu" and not gpu_available():
+        pytest.skip("no usable CUDA device")
+    got = momentum_sweep(PANEL, **GRID, target=0.1, costs=COSTS, device=device)
+    assert list(got.columns) == list(SWEEP_COLUMNS)
+    ref = reference()
+    assert got[["lookback", "skip", "vol_window", "n_days"]].equals(ref[["lookback", "skip", "vol_window", "n_days"]])
+    for col in STAT_FIELDS[1:]:
+        np.testing.assert_allclose(got[col], ref[col], rtol=1e-9, atol=1e-12, err_msg=col)
+
+
+def test_sweep_chunking_invariant() -> None:  # Review Focus 4
+    one = momentum_sweep(PANEL, **GRID, costs=COSTS, device="cpu")
+    many = momentum_sweep(PANEL, **GRID, costs=COSTS, device="cpu", max_bytes=50_000)
+    pd.testing.assert_frame_equal(one, many)
+
+
+def test_invalid_combinations_skipped(caplog) -> None:
+    got = momentum_sweep(PANEL, lookbacks=(5, 21), skips=(5, 10), vol_windows=(20,), device="cpu")
+    assert got[["lookback", "skip"]].values.tolist() == [[21, 5], [21, 10]]
+    assert "skip" in caplog.text
+    none = momentum_sweep(PANEL, lookbacks=(5,), skips=(5,), vol_windows=(20,), device="cpu")
+    assert none.empty
+    assert list(none.columns) == list(SWEEP_COLUMNS)
+    with pytest.raises(ConfigError, match="vol_window"):
+        momentum_sweep(PANEL, lookbacks=(21,), vol_windows=(1,), device="cpu")
