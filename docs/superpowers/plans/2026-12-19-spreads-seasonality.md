@@ -171,7 +171,7 @@ on/after the driver's (same or later year).
 ### Task 6: Seed data and CLI
 
 **Files:** Create `data/curves/zm_curve_history.parquet`, `data/curves/zl_curve_history.parquet` (CL/RB/HO seed: Task 7)
-Task 7 adds the crack); Modify `src/commodities_quant/cli.py`; Test `tests/test_cli.py`
+Modify `src/commodities_quant/cli.py`; Test `tests/test_cli.py`
 
 **Interfaces:**
 - Consumes: Tasks 2–5; `Settings.spread_path`.
