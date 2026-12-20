@@ -25,24 +25,32 @@ series, roll yield, spreads with unit conversion (crush, crack, FOB premium, cal
 
 ![SB futures curve at several base dates](docs/img/zs-futures-curve-at-several-base-dates.png)
 
+<div align="center">
+
 ![SB futures term structure](docs/img/zs-term-structure-surface-stored-history.png)
+
+</div>
 
 ![walkthrough](docs/img/walkthrough_diagram.jpeg)
 
 Walkthroughs:
- - [`01_data_layer`](notebooks/01_data_layer.ipynb)
- - [`02_rolls_and_carry`](notebooks/02_rolls_and_carry.ipynb)
- - [`03_spreads_and_seasonality`](notebooks/03_spreads_and_seasonality.ipynb)
- - [`04_signals_and_backtest`](notebooks/04_signals_and_backtest.ipynb)
- - [`05_options_and_risk`](notebooks/05_options_and_risk.ipynb) 
- - [`06_http_api`](notebooks/06_http_api.ipynb)
- - [`07_relationships`](notebooks/07_relationships.ipynb)
- - [`08_deseasonalization`](notebooks/08_deseasonalization.ipynb)
- - [`09_gallery`](notebooks/09_gallery.ipynb): fourteen finished charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
+ - [01 - data layer](notebooks/01_data_layer.ipynb)
+ - [02 - rolls and carry](notebooks/02_rolls_and_carry.ipynb)
+ - [03 - spreads_and_seasonality](notebooks/03_spreads_and_seasonality.ipynb)
+ - [04 - signals_and_backtest](notebooks/04_signals_and_backtest.ipynb)
+ - [05 - options_and_risk](notebooks/05_options_and_risk.ipynb) 
+ - [06 - http_api](notebooks/06_http_api.ipynb)
+ - [07 - relationships](notebooks/07_relationships.ipynb)
+ - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb)
+ - [09 - gallery](notebooks/09_gallery.ipynb): sample charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
 
+ 
 ## Gallery
 
-Four of the fourteen figures of [`09_gallery`](notebooks/09_gallery.ipynb). Each is a small analysis built from
+
+
+
+Four of the fourteen figures of [gallery](notebooks/09_gallery.ipynb). Each is a small analysis built from
 public SDK calls; the notebook runs offline (`make nb-09`) and every figure says in its title whether it uses the
 shipped seed data or a seeded synthetic series with a planted answer, so the result can be checked against the truth.
 
