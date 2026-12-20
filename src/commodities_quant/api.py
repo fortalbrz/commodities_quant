@@ -35,6 +35,7 @@ from commodities_quant.errors import (
 )
 from commodities_quant.rolls import MAX_DEPTH
 from commodities_quant.services import MAX_BOOTSTRAP, MAX_K_AR_DIFF, MAX_LAG
+from commodities_quant.validation import MAX_BLOCKS
 
 try:
     import uvicorn
@@ -187,6 +188,15 @@ class SweepBody(BaseModel):
         if n > MAX_COMBINATIONS:
             raise ValueError(f"{n} combinations; at most {MAX_COMBINATIONS} per request")
         return self
+
+
+class ValidateBody(SweepBody):
+    """``POST /v1/validate``: :func:`~commodities_quant.services.validate_run` arguments (the sweep's grid and more)."""
+
+    n_boot: int = Field(1000, ge=2, le=MAX_BOOTSTRAP)
+    mean_block: float | None = Field(None, gt=0, le=MAX_WINDOW)
+    n_blocks: int = Field(16, ge=4, le=MAX_BLOCKS)
+    seed: int = Field(0, ge=0)
 
 
 class PriceBody(BaseModel):
@@ -459,6 +469,26 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
         run = services.sweep_run(cfg, body.assets, body.lookbacks, body.skips, body.vol_windows, target=body.target,
                                  cost_bps=body.cost_bps, device=body.device, depth=body.depth)  # fmt: skip
         return {"assets": run.assets, "skipped": run.skipped, "rows": to_records(run.table)}
+
+    @app.post("/v1/validate")
+    def validate(body: ValidateBody) -> dict[str, Any]:
+        run = services.validate_run(cfg, body.assets, body.lookbacks, body.skips, body.vol_windows, target=body.target,
+                                    cost_bps=body.cost_bps, depth=body.depth, n_boot=body.n_boot,
+                                    mean_block=body.mean_block, n_blocks=body.n_blocks, seed=body.seed,
+                                    device=body.device)  # fmt: skip
+        out: dict[str, Any] = {"assets": run.assets, "skipped": run.skipped, "verdict": None}
+        if run.report is not None:
+            r = run.report
+            out |= {
+                "verdict": r.verdict, "best": r.best, "n_trials": r.n_trials, "n_obs": r.n_obs,
+                "first_row": r.first_row, "dsr": asdict(r.dsr),
+                "pbo": {k: v for k, v in asdict(r.pbo).items() if not isinstance(v, np.ndarray)},
+                "spa": asdict(r.spa),
+                "ci": {k: v for k, v in asdict(r.ci).items() if not isinstance(v, np.ndarray)},
+                "table": to_records(r.table.reset_index()),
+            }  # fmt: skip
+            out = jsonable(out)
+        return out
 
     @app.post("/v1/options/price")
     def price(body: PriceBody) -> dict[str, Any]:

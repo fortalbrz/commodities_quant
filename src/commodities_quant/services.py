@@ -62,8 +62,9 @@ from commodities_quant.spreads import SpreadSpec, spread_series
 from commodities_quant.stats import CointResult, engle_granger
 from commodities_quant.storage import load_frame, load_history
 from commodities_quant.surface import VolSurface, vol_surface
-from commodities_quant.sweep import momentum_sweep
+from commodities_quant.sweep import momentum_sweep, sweep_returns
 from commodities_quant.unitroot import unit_root, verdict
+from commodities_quant.validation import ValidationReport, validate_trials
 
 
 @dataclass(frozen=True)
@@ -558,6 +559,67 @@ def sweep_run(
     costs = _costs(panel, data.spread_names, cost_bps)
     table = momentum_sweep(panel, lookbacks, skips, vol_windows, target=target, costs=costs, device=device)
     return SweepRun(table, list(map(str, panel.pnl.columns)), data.skipped)
+
+
+@dataclass(frozen=True)
+class ValidationRun:
+    """The validation of a momentum grid over stored data.
+
+    Attributes:
+        report: :func:`~commodities_quant.validation.validate_trials` of the grid's net returns (None when no asset has
+            data).
+        assets: Assets in the panel.
+        skipped: Asset -> why it was left out.
+    """
+
+    report: ValidationReport | None
+    assets: list[str]
+    skipped: dict[str, str]
+
+
+def validate_run(
+    settings: Settings,
+    assets: list[str],
+    lookbacks: list[int],
+    skips: list[int],
+    vol_windows: list[int],
+    target: float = 0.10,
+    cost_bps: float = 2.0,
+    depth: int = 1,
+    n_boot: int = 1000,
+    mean_block: float | None = None,
+    n_blocks: int = 16,
+    seed: int = 0,
+    device: str | None = None,
+) -> ValidationRun:
+    """Is the best momentum combination of the grid more than luck? The sweep's trials, validated.
+
+    Args:
+        settings: Configuration.
+        assets: Roots and/or spread names.
+        lookbacks: Lookbacks.
+        skips: Skips.
+        vol_windows: Volatility windows.
+        target: Annual volatility per asset.
+        cost_bps: Cost per unit of notional traded, roots (bp).
+        depth: Roll-cycle depth of every series.
+        n_boot: Bootstrap replicates.
+        mean_block: Mean block length of the stationary bootstrap (default from the sample size).
+        n_blocks: Blocks of the PBO cross-validation.
+        seed: Seed of the bootstrap.
+        device: As in :func:`~commodities_quant.validation.validate_trials`.
+
+    Returns:
+        The run (``report`` None when no asset has data).
+    """
+    data = asset_frames(settings, assets, depth)
+    if not data.frames:
+        return ValidationRun(None, [], data.skipped)
+    panel = asset_panel(data.frames)
+    costs = _costs(panel, data.spread_names, cost_bps)
+    rets = sweep_returns(panel, lookbacks, skips, vol_windows, target=target, costs=costs, device=device)
+    report = validate_trials(rets, None, n_boot, mean_block, n_blocks, seed, device=device)
+    return ValidationRun(report, list(map(str, panel.pnl.columns)), data.skipped)
 
 
 # --- options and risk ------------------------------------------------------------------------------------------------

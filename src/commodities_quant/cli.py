@@ -481,6 +481,74 @@ def sweep(
     _ui.show(_ui.table(table.sort_values("sharpe", ascending=False), title="Sorted by Sharpe"))
 
 
+@app.command(rich_help_panel=RESEARCH)
+def validate(
+    family: Annotated[str, typer.Argument(help="Signal family: momentum.")],
+    assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names.")],
+    lookbacks: Annotated[str, typer.Option(help="Comma-separated lookbacks.")] = "63,126,252",
+    skips: Annotated[str, typer.Option(help="Comma-separated skips.")] = "21",
+    vol_windows: Annotated[str, typer.Option(help="Comma-separated volatility windows.")] = "60",
+    target: Annotated[float, typer.Option(help="Annual volatility per asset.")] = 0.10,
+    cost_bps: Annotated[float, typer.Option(help="Cost per unit of notional traded, roots (bp).")] = 2.0,
+    n_boot: Annotated[int, typer.Option(help="Bootstrap replicates (Reality Check / SPA and the interval).")] = 1000,
+    block: Annotated[
+        float | None, typer.Option(help="Mean block length of the bootstrap (default: from the size).")
+    ] = None,
+    blocks: Annotated[int, typer.Option(help="Blocks of the cross-validation of the PBO (even, 4 to 20).")] = 16,
+    seed: Annotated[int, typer.Option(help="Seed of the bootstrap.")] = 0,
+    device: Annotated[str | None, typer.Option(help="cpu | gpu | auto (default: the benchmarked choice).")] = None,
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth of every series.")] = 1,
+    config: Config = None,
+    output: Output = None,
+) -> None:
+    """Is the best momentum combination more than luck? Deflated Sharpe, PBO, SPA, adjusted p-values, bootstrap CI."""
+    if family.strip().lower() != "momentum":
+        _fail(f"only the momentum family can be validated, got {family!r}")
+    grid = (_ints(lookbacks, "--lookbacks"), _ints(skips, "--skips"), _ints(vol_windows, "--vol-windows"))
+    if not any(0 <= s < lb for lb in grid[0] for s in grid[1]):
+        _fail("no valid combination: every skip must be < its lookback")
+    if n_boot < 2 or (block is not None and block <= 0):
+        _fail(f"--n-boot must be >= 2 and --block > 0, got {n_boot} and {block}")
+    settings = _settings(config)
+    try:
+        with _ui.status("validating the grid"):
+            run = services.validate_run(
+                settings, assets, *grid, target=target, cost_bps=cost_bps, depth=depth, n_boot=n_boot,
+                mean_block=block, n_blocks=blocks, seed=seed, device=device,
+            )  # fmt: skip
+    except ContractError as exc:
+        _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
+    except (ConfigError, BackendError) as exc:
+        _fail(str(exc))
+    _report_skipped(run.skipped)
+    report = run.report
+    if report is None:
+        _ui.problem("no data for any asset (fetch the roots first)")
+        raise typer.Exit(1)
+    target_path = output if output is not None else settings.backtest_path("validation")
+    if not save_frame(report.table.reset_index(), target_path):
+        _ui.problem(f"could not save {target_path} (see the log)")
+        raise typer.Exit(1)
+    best = report.table.sort_values("annual_sharpe", ascending=False).head(10).reset_index()
+    _ui.show(_ui.table(best, title=f"Top 10 of {report.n_trials} combinations (common sample, {report.n_obs} rows)"))
+    _ui.show(
+        _ui.kv_table(
+            {
+                "best": report.best,
+                "annual Sharpe": report.dsr.annual_sharpe,
+                "deflated Sharpe (prob.)": report.dsr.dsr,
+                "PBO": report.pbo.pbo,
+                "SPA p-value": report.spa.p_consistent,
+                "Sharpe 95% CI": f"[{_num(report.ci.sharpe_lo)}, {_num(report.ci.sharpe_hi)}]",
+                "max drawdown 95% CI": f"[{_num(report.ci.dd_lo)}, {_num(report.ci.dd_hi)}]",
+            },
+            title="Best combination",
+        )
+    )
+    say = {"robust": _ui.ok, "overfit": _ui.problem, "inconclusive": _ui.warn}[report.verdict]
+    say(f"verdict: {report.verdict} -> {target_path}")
+
+
 @app.command(rich_help_panel=DATA)
 def show(
     product: Root,
