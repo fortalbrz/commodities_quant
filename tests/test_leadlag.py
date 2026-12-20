@@ -144,3 +144,56 @@ def test_short_inputs_give_nan(caplog) -> None:
     assert math.isnan(res.pvalue)
     assert mat.best_corr.isna().all().all()
     assert "lead-lag" in caplog.text
+
+
+# --- Hayashi-Yoshida ----------------------------------------------------------------------------------------------
+
+
+def _levels(seed: int, n: int, lag: int) -> tuple[pd.Series, pd.Series]:
+    rng = np.random.default_rng(seed)
+    latent = np.cumsum(rng.standard_normal(n + lag))
+    idx = pd.bdate_range("2020-01-01", periods=n)
+    x = pd.Series(latent[lag:], index=idx)
+    y = pd.Series(latent[:-lag] + 0.3 * rng.standard_normal(n), index=idx)
+    return x, y
+
+
+def test_hy_same_calendar_matches_ccf() -> None:
+    x, y = _levels(4, 400, 2)
+    res = leadlag.hayashi_yoshida(x, y, max_lag=5)
+    rx, ry = np.diff(x.to_numpy()), np.diff(y.to_numpy())
+    norm = math.sqrt(np.sum(rx**2) * np.sum(ry**2))
+    for k, value in zip(res.lags, res.corr, strict=True):
+        expected = np.sum(rx[: len(rx) - k] * ry[k:]) if k >= 0 else np.sum(rx[-k:] * ry[: len(ry) + k])
+        assert value == pytest.approx(expected / norm, rel=1e-10, abs=1e-14)
+    assert res.best_lag == 2
+    assert res.n_x == res.n_y == 399
+
+
+def test_hy_two_calendars() -> None:
+    x, y = _levels(5, 800, 2)
+    rng = np.random.default_rng(6)
+    days = rng.permutation(np.arange(1, 799))
+    x = x.drop(x.index[days[:80]])  # each series misses its own 10 % of the days
+    y = y.drop(y.index[days[80:160]])
+    res = leadlag.hayashi_yoshida(x, y, max_lag=6)
+    assert res.best_lag == 2
+    assert res.best_corr > 0.5
+    assert (res.n_x, res.n_y) == (len(x) - 1, len(y) - 1)  # own observations, nothing filled
+    assert leadlag.hayashi_yoshida(y, x, max_lag=6).best_lag == -2
+
+
+def test_hy_short_gives_nan(caplog) -> None:
+    x, y = _levels(7, 6, 1)
+    with caplog.at_level(logging.WARNING):
+        res = leadlag.hayashi_yoshida(x, y)
+    assert math.isnan(res.best_corr)
+    assert "lead-lag" in caplog.text
+
+
+@pytest.mark.skipif(not gpu_available(), reason="no usable GPU")
+def test_hy_gpu_equals_cpu() -> None:
+    x, y = _levels(8, 500, 3)
+    cpu = leadlag.hayashi_yoshida(x, y, device="cpu")
+    gpu = leadlag.hayashi_yoshida(x, y, device="gpu")
+    np.testing.assert_allclose(cpu.corr, gpu.corr, rtol=1e-9)

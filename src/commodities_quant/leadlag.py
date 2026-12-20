@@ -235,3 +235,73 @@ def lead_lag_matrix(
         return pd.DataFrame(values, index=cols, columns=cols)
 
     return LeadLagMatrix(frame_of(best_lag), frame_of(best_corr), frame_of(pvalue), frame_of(llr), n)
+
+
+@dataclass(frozen=True)
+class HyResult:
+    """Hayashi-Yoshida lead-lag of two series observed on their own dates.
+
+    Attributes:
+        lags: ``-L..L``, in positions of the union of both calendars (positive: x leads).
+        corr: Hayashi-Yoshida correlation at each lag (not demeaned).
+        best_lag: Lag of the largest absolute correlation.
+        best_corr: That correlation.
+        n_x: Returns of x used (its observations minus one; nothing is filled).
+        n_y: Returns of y used.
+    """
+
+    lags: np.ndarray
+    corr: np.ndarray
+    best_lag: int
+    best_corr: float
+    n_x: int
+    n_y: int
+
+
+def hayashi_yoshida(x: pd.Series, y: pd.Series, max_lag: int = 10, device: str | None = None) -> HyResult:
+    """Lead-lag of two **level** series on different calendars (Hoffmann, Rosenbaum and Yoshida 2013).
+
+    Each series keeps its own observation dates; nothing is forward-filled. Time is the position on the union of both
+    calendars, and each return covers its own interval ``(s[i-1], s[i]]``. For a lag k the Hayashi-Yoshida covariance
+    sums ``r_x(I) r_y(J)`` over every x interval ``I`` and y interval ``J`` shifted back by k that overlap; it is
+    normalised by ``sqrt(Σ r_x² Σ r_y²)``. Every lag is computed at once with sorted searches and cumulative sums.
+    Daily settlements taken at different clock times (CBOT vs B3) can show as a one-day lead that is only the closing
+    time.
+
+    Args:
+        x: Levels of the candidate leader (log prices or spread values), on its own dates.
+        y: Levels of the other series.
+        max_lag: Lags ``-max_lag..max_lag`` (capped at a quarter of the union calendar, logged).
+        device: As :func:`cross_correlation`.
+
+    Returns:
+        The result; NaN correlations with fewer than :data:`MIN_PAIRS` returns in either series (logged).
+    """
+    xs, ys = _clean(x).sort_index(), _clean(y).sort_index()
+    union = xs.index.union(ys.index)
+    n_x, n_y = max(len(xs) - 1, 0), max(len(ys) - 1, 0)
+    limit = max(len(union) // 4, 1)
+    lag = max_lag
+    if max_lag > limit and min(n_x, n_y) >= MIN_PAIRS:
+        logger.warning("lead-lag: max_lag %d clipped to %d (a quarter of %d dates)", max_lag, limit, len(union))
+        lag = limit
+    lags = np.arange(-lag, lag + 1)
+    rx, ry = np.diff(xs.to_numpy()), np.diff(ys.to_numpy())
+    norm = math.sqrt(float(np.sum(rx**2) * np.sum(ry**2))) if n_x and n_y else 0.0
+    if min(n_x, n_y) < MIN_PAIRS or max_lag < 1 or norm == 0:
+        logger.warning("lead-lag: %d and %d return(s) or a constant series; NaN result", n_x, n_y)
+        return HyResult(lags, np.full(len(lags), np.nan), 0, math.nan, n_x, n_y)
+    xp = array_module(_device(device))
+    sx = xp.asarray(union.get_indexer(xs.index))  # positions on the union calendar
+    sy = xp.asarray(union.get_indexer(ys.index))
+    start_x, end_x = sx[:-1], sx[1:]
+    start_y, end_y = sy[:-1], sy[1:]
+    shift = xp.asarray(lags)[:, None]
+    # y interval j shifted back by k overlaps x interval i iff end_y[j] - k > start_x[i] and start_y[j] - k < end_x[i]
+    lo = xp.searchsorted(end_y, (start_x[None, :] + shift).ravel(), side="right").reshape(len(lags), -1)
+    hi = xp.searchsorted(start_y, (end_x[None, :] + shift).ravel(), side="left").reshape(len(lags), -1)
+    csum = xp.concatenate([xp.zeros(1), xp.cumsum(xp.asarray(ry))])
+    covered = xp.where(hi > lo, csum[hi] - csum[lo], 0.0)
+    corr = to_numpy(covered @ xp.asarray(rx)) / norm
+    i = int(np.argmax(np.abs(corr)))
+    return HyResult(lags, corr, int(lags[i]), float(corr[i]), n_x, n_y)
