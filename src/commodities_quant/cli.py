@@ -26,9 +26,11 @@ from commodities_quant.continuous import continuous_series
 from commodities_quant.contracts import MONTH_CODES, ContractSpec
 from commodities_quant.errors import BackendError, ConfigError, ContractError
 from commodities_quant.fetch import fetch_history
+from commodities_quant.options import attach_forwards, implied_vols, load_option_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
 from commodities_quant.performance import performance
 from commodities_quant.providers import PROVIDERS
+from commodities_quant.risk import book, historical_var, load_portfolio, monte_carlo_var, parametric_var, risk_returns
 from commodities_quant.seasonality import BUCKETS, seasonal_profile
 from commodities_quant.signals import carry_signal, momentum, seasonal_signal, ts_sign, value, vol_target
 from commodities_quant.spreads import SpreadSpec, spread_series
@@ -604,6 +606,134 @@ def instruments(config: Config = None) -> None:
         ]
     )
     typer.echo(table.to_string(index=False))
+
+
+@app.command("iv")
+def iv_command(
+    quotes: Annotated[Path, typer.Argument(help="Option quotes, CSV or Parquet (see the docs for the columns).")],
+    rate: Annotated[float, typer.Option(help="Continuously compounded rate where the quotes have none.")] = 0.0,
+    config: Config = None,
+    output: Output = None,
+) -> None:
+    """Implied vols of option quotes (Black-76); prints the ATM vol of each expiry."""
+    settings = _settings(config)
+    try:
+        frame = load_option_quotes(quotes)
+    except ConfigError as exc:
+        _fail(str(exc))
+    if frame.empty:
+        typer.echo(f"no usable quote in {quotes} (see the log)")
+        raise typer.Exit(1)
+    if frame["forward"].isna().any():
+        roots = sorted(set(frame.loc[frame["forward"].isna(), "underlying"]))
+        frame = attach_forwards(frame, {r: load_history(settings.history_path(r)) for r in roots})
+    out = implied_vols(frame, rate=rate)
+    if out["iv"].isna().all():
+        typer.echo("no implied vol could be computed (prices outside the no-arbitrage bounds? see the log)")
+        raise typer.Exit(1)
+    target = output if output is not None else settings.options_path(quotes.stem)
+    if not save_frame(out, target):
+        typer.echo(f"could not save {target} (see the log)")
+        raise typer.Exit(1)
+    typer.echo(f"{len(out)} quote(s), {int(out['iv'].isna().sum())} without a vol -> {target}")
+    for (date, root, expiry), group in out.groupby(["base_date", "underlying", "expiry"], sort=True):
+        usable = group[group["iv"].notna()]
+        if usable.empty:
+            typer.echo(f"  {pd.Timestamp(date).date()} {root} {pd.Timestamp(expiry).date()}: no vol")
+            continue
+        atm = usable.loc[usable["k"].abs().idxmin()]
+        typer.echo(
+            f"  {pd.Timestamp(date).date()} {root} {pd.Timestamp(expiry).date()}: ATM vol {atm['iv']:.4f} "
+            f"(k {atm['k']:+.3f}), {len(group)} quote(s)"
+        )
+
+
+RISK_METHODS: dict[str, tuple[str, ...]] = {
+    "all": ("historical", "parametric", "mc"),
+    "historical": ("historical",),
+    "parametric": ("parametric",),
+    "mc": ("mc",),
+}
+
+
+def _risk_inputs(settings: Settings, roots: list[str]) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
+    """Front continuous series and price unit of each root; exit 2 on an unknown root, 1 on a missing history."""
+    frames, units = {}, {}
+    for root in roots:
+        try:
+            spec = settings.spec(root)
+        except ContractError:
+            _fail(f"unknown root {root!r} in the portfolio (see `instruments`)")
+        history = load_history(settings.history_path(spec.root))
+        if history.empty:
+            typer.echo(f"{root}: no stored history in {settings.history_path(spec.root)} (fetch it first)")
+            raise typer.Exit(1)
+        frames[root] = continuous_series(history, spec)
+        units[root] = spec.unit
+    return frames, units
+
+
+def _risk_date(frames: dict[str, pd.DataFrame], parsed: dt.date | None) -> pd.Timestamp:
+    """``--as-of``, or the last date on which every root has a return (exit 1 if there is none)."""
+    if parsed is not None:
+        return pd.Timestamp(parsed)
+    common = risk_returns(frames, pd.Timestamp.max.normalize(), window=10**9)
+    if common.empty:
+        typer.echo("no date on which every root has a return")
+        raise typer.Exit(1)
+    return pd.Timestamp(common.index.max())
+
+
+@app.command("risk")
+def risk_command(
+    portfolio: Annotated[Path, typer.Argument(help="Portfolio, CSV or Parquet (see the docs for the columns).")],
+    method: Annotated[str, typer.Option(help="all | historical | parametric | mc")] = "all",
+    level: Annotated[float, typer.Option(help="Confidence level.")] = 0.99,
+    horizon: Annotated[int, typer.Option(help="Days.")] = 1,
+    window: Annotated[int, typer.Option(help="Return dates used.")] = 500,
+    paths: Annotated[int, typer.Option(help="Monte Carlo paths.")] = 100_000,
+    seed: Annotated[int, typer.Option(help="Monte Carlo seed.")] = 0,
+    as_of: Annotated[str | None, typer.Option(help="Valuation date (default: last common return date).")] = None,
+    device: Annotated[str | None, typer.Option(help="cpu | gpu | auto (Monte Carlo).")] = None,
+    config: Config = None,
+) -> None:
+    """VaR and ES of a book of futures and options on the stored front continuous returns of its roots."""
+    choice = method.strip().lower()
+    if choice not in RISK_METHODS:
+        _fail(f"unknown method {method!r}; expected one of {', '.join(RISK_METHODS)}")
+    if not 0.0 < level < 1.0:
+        _fail(f"level must be in (0, 1), got {level}")
+    if horizon < 1 or window < 2:
+        _fail(f"horizon must be >= 1 and window >= 2, got {horizon}, {window}")
+    settings = _settings(config)
+    try:
+        frame = load_portfolio(portfolio)
+    except ConfigError as exc:
+        _fail(str(exc))
+    frames, units = _risk_inputs(settings, list(dict.fromkeys(frame["underlying"])))
+    when = _risk_date(frames, _parse_date(as_of, "--as-of"))
+    returns = risk_returns(frames, when, window=window)
+    run = {
+        "historical": lambda b: historical_var(b, returns, level, horizon, window),
+        "parametric": lambda b: parametric_var(b, returns, level, horizon, window),
+        "mc": lambda b: monte_carlo_var(b, returns, level, horizon, window, n_paths=paths, seed=seed, device=device),
+    }
+    try:
+        the_book = book(frame, when, units)
+        results = [run[m](the_book) for m in RISK_METHODS[choice]]
+    except (ConfigError, BackendError) as exc:
+        _fail(str(exc))
+    typer.echo(
+        f"{len(frame)} position(s) on {', '.join(the_book.roots)}, as of {when.date()}, level {level}, "
+        f"horizon {horizon} day(s), {the_book.currency}"
+    )
+    for res in results:
+        if res.note:
+            typer.echo(f"  {res.method:12s} VaR nan  ES nan  ({res.note})")
+        else:
+            typer.echo(f"  {res.method:12s} VaR {res.var:,.2f}  ES {res.es:,.2f}  ({res.n_scenarios} scenarios)")
+    if all(res.note for res in results):
+        raise typer.Exit(1)
 
 
 def main() -> None:

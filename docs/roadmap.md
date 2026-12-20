@@ -29,6 +29,10 @@ written.
   `backtest / sweep`; notebook 04.
   Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
-- [ ] **M4 — Options and risk**: Black-76 prices, Greeks and implied vol (vectorised on `xp`); vol surfaces; historical,
-  parametric and Monte Carlo VaR/ES (Monte Carlo on GPU).
+- [x] **M4 — Options and risk**: Black-76 prices, Greeks and implied vol (vectorised on `xp`, in-house special
+  functions); option quote files; vol surfaces with calendar and butterfly diagnostics; a book of futures and options
+  on its valuation date; historical, parametric (delta-normal) and Monte Carlo VaR/ES with full revaluation (Monte
+  Carlo paths identical on every device); `var_es` of a backtest; CLI `iv / risk`; notebook 05.
+  Spec: [options and risk](superpowers/specs/2026-12-20-options-risk-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-options-risk.md).
 - [ ] **M5 — Interfaces and release**: CLI commands and FastAPI service as thin shells; docs; PyPI build.

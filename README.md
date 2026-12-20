@@ -55,6 +55,8 @@ commodities-quant spread crush --depth 2      # package, value (US$/bu), tradabl
 commodities-quant seasonal crush --by month   # seasonal profile of a spread's pnl (or of a root's log returns)
 commodities-quant backtest momentum ZS ZC crush --lookback 252 --skip 21   # vol-targeted book into data/backtests/
 commodities-quant sweep momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # every combination, GPU-batched
+commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
+commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo
 ```
 
 ```python
@@ -115,6 +117,25 @@ pos = vol_target(ts_sign(momentum(panel, 252, 21)), panel, target=0.10)  # 10 % 
 result = backtest(pos, panel, costs={"ZS": 2e-4, "ZC": 2e-4, "crush": 0.005})  # cost per unit traded
 print(performance(result))  # Sharpe, drawdown, turnover, cost drag, from the first held day
 table = momentum_sweep(panel, lookbacks=(63, 126, 252), skips=(0, 21), vol_windows=(20, 60))  # GPU when it pays
+```
+
+Options are European Black-76 on futures, vectorised on the GPU for large batches; risk revalues them in full.
+
+```python
+from commodities_quant.options import black76_greeks, black76_price, implied_vol, implied_vols, load_option_quotes
+from commodities_quant.risk import book, historical_var, monte_carlo_var, parametric_var, risk_returns, var_es
+from commodities_quant.surface import vol_surface
+
+print(black76_price(19.0, 19.0, 0.75, 0.28, 0.10))  # 1.7011 (Haug's example)
+greeks = black76_greeks(f, k, t, sigma, r, is_call=False)  # delta, gamma, vega, theta, rho; arrays broadcast
+vols = implied_vols(load_option_quotes("chain.csv"))  # + T, k = ln(K/F), iv (NaN where the price cannot give one), otm
+surface = vol_surface(vols)  # one date and root; surface.vol(k, t), surface.arbitrage()
+
+returns = risk_returns({"ZS": front_zs, "CL": front_cl}, as_of="2026-12-07")  # common-date log returns
+positions = book(portfolio, "2026-12-07", units={"ZS": "USc/bu", "CL": "US$/bbl"})  # futures and options, one currency
+for method in (historical_var, parametric_var, monte_carlo_var):
+    print(method(positions, returns, level=0.99, horizon=1))  # RiskResult: var, es (losses > 0), n_scenarios, note
+print(var_es(result, 0.99))  # VaR and ES of a backtest's daily net pnl
 ```
 
 GPU backend:

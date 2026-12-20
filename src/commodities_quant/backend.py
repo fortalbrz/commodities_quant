@@ -61,6 +61,18 @@ def array_module(device: str | None = None) -> ModuleType:
     return np
 
 
+def is_device_array(array: Any) -> bool:
+    """Return True for a CuPy (device) array, without importing CuPy.
+
+    Args:
+        array: Any object.
+
+    Returns:
+        Whether ``array`` lives on the GPU.
+    """
+    return type(array).__module__.partition(".")[0] == "cupy"
+
+
 def to_numpy(array: Any) -> np.ndarray:
     """Return ``array`` as a host NumPy array (copies CuPy device arrays; anything else goes through ``np.asarray``)."""
     if type(array).__module__.partition(".")[0] == "cupy":
