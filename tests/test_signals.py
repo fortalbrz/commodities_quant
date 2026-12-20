@@ -10,9 +10,10 @@ import pytest
 
 from commodities_quant import ConfigError
 from commodities_quant.panel import AssetPanel, asset_panel
-from commodities_quant.signals import momentum, value
+from commodities_quant.signals import carry_signal, momentum, seasonal_signal, value
 from commodities_quant.signals._windows import rolling_mean, rolling_std, rolling_sum, shift
 from tests.helpers import synthetic_frames
+from tests.test_seasonality import jan_up_jul_down
 
 DAYS = pd.bdate_range("2020-01-01", periods=10)
 
@@ -64,7 +65,15 @@ def test_value_hand_numbers() -> None:
 SIGNALS = {
     "momentum": lambda p: momentum(p, lookback=30, skip=5),
     "value": lambda p: value(p, lookback=60, half_window=5),
+    "seasonal": lambda p: seasonal_signal(p, by="week", min_years=1),
+    "carry": lambda p: carry_signal({c: _ry(p, c) for c in p.pnl.columns}, p, window=3),
 }
+
+
+def _ry(panel: AssetPanel, col: str) -> pd.DataFrame:
+    """A roll-yield frame built from the asset's own pnl (point in time: row t uses only row t)."""
+    u = panel.pnl[col][panel.traded[col]]
+    return pd.DataFrame({"base_date": u.index, "roll_yield": u.to_numpy() * 10})
 
 
 @pytest.mark.parametrize("name", sorted(SIGNALS))
@@ -92,3 +101,28 @@ def test_bad_window_parameters() -> None:
         momentum(panel, lookback=252, skip=252)
     with pytest.raises(ConfigError, match="half_window"):
         value(panel, lookback=10, half_window=10)
+
+
+def test_carry_signal_window(caplog) -> None:
+    panel = asset_panel(
+        {
+            "ZS": pd.DataFrame({"base_date": DAYS[:3], "ret": 0.0, "rolled": False}),
+            "crush": pd.DataFrame({"base_date": DAYS[:3], "pnl": 0.0, "rolled": False}),
+        }
+    )
+    ry = {"ZS": pd.DataFrame({"base_date": DAYS[:3], "roll_yield": [0.1, 0.2, 0.3]})}
+    sig = carry_signal(ry, panel, window=2)
+    assert math.isnan(sig["ZS"].iloc[0])
+    np.testing.assert_allclose(sig["ZS"].iloc[1:].to_numpy(), [0.15, 0.25])
+    assert sig["crush"].isna().all()
+    assert "crush" in caplog.text
+
+
+def test_seasonal_signal_next_session() -> None:
+    inc = jan_up_jul_down()
+    panel = asset_panel({"A": pd.DataFrame({"base_date": inc.index, "ret": inc.to_numpy(), "rolled": False})})
+    sig = seasonal_signal(panel, by="month", min_years=2)["A"]
+    assert sig.loc["2022-12-30"] == pytest.approx(1.0)  # next weekday 2023-01-02: January, years 2020-2022
+    assert sig.loc["2022-12-29"] == pytest.approx(0.0)  # next weekday 2022-12-30: December, years 2020-2021
+    assert sig.loc["2021-06-30"] != sig.loc["2021-06-30"]  # July 2021: only 2020 known (< min_years) -> NaN
+    assert sig.loc["2024-06-28"] == pytest.approx(-0.5)  # next weekday 2024-07-01: July, years 2020-2023
