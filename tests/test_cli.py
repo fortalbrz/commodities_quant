@@ -398,3 +398,109 @@ def test_config_only_root_through_cli(monkeypatch, cfg, data):  # Review Focus 1
     assert filled.exit_code == 0, filled.output
     out = load_frame(data / "backfill" / "zr_backfilled.parquet")
     assert set(out["position"]) == {"ZR01", "ZR02", "ZR03"}  # ZRX26 is ZR01 until it expires
+
+
+def test_settings_continuous_and_carry_paths(cfg, data):
+    settings = cli._settings(cfg)
+    assert settings.continuous_path(" ZS ", 2) == data / "continuous" / "zs_c2.parquet"
+    assert settings.carry_path("ZS") == data / "carry" / "zs_carry.parquet"
+
+
+def test_continuous_command(cfg, data):
+    _zs_history(data)
+    result = runner.invoke(app, ["continuous", "ZS", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    out = load_frame(data / "continuous" / "zs_c1.parquet")
+    assert len(out) == len(pd.bdate_range("2026-11-02", "2026-12-08"))
+    assert set(out["contract"]) == {"ZSF27"}  # ZSF27 rolls on 2026-12-24
+    assert "ZSF27" in result.stdout
+    assert "USc/bu" in result.stdout
+    second = runner.invoke(app, ["continuous", "ZS", "--depth", "2", "--config", str(cfg)])
+    assert second.exit_code == 0, second.output
+    assert set(load_frame(data / "continuous" / "zs_c2.parquet")["contract"]) == {"ZSH27"}
+
+
+def test_continuous_custom_paths(cfg, data, tmp_path):
+    source = _zs_history(data)
+    target = tmp_path / "out" / "c.parquet"
+    result = runner.invoke(
+        app, ["continuous", "ZS", "--config", str(cfg), "--input", str(source), "--output", str(target)]
+    )
+    assert result.exit_code == 0, result.output
+    assert not load_frame(target).empty
+
+
+def test_carry_command(cfg, data):
+    _zs_history(data)
+    result = runner.invoke(app, ["carry", "ZS", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    out = load_frame(data / "carry" / "zs_carry.parquet")
+    assert set(out["near"]) == {"ZSF27"}
+    assert set(out["far"]) == {"ZSH27"}
+    assert (out["roll_yield"] == 0).all()  # equal prices in the fixture
+    assert "ZSF27/ZSH27" in result.stdout
+
+
+def test_continuous_missing_input_exits_1(cfg):
+    for command in ("continuous", "carry"):
+        result = runner.invoke(app, [command, "ZS", "--config", str(cfg)])
+        assert result.exit_code == 1, result.output
+        assert "no data" in result.stdout
+
+
+def test_continuous_no_usable_rows_exits_1(cfg, data):
+    _zs_history(data)
+    for command in ("continuous", "carry"):
+        result = runner.invoke(
+            app, [command, "ZC", "--config", str(cfg), "--input", str(data / "curves" / "zs_curve_history.parquet")]
+        )
+        assert result.exit_code == 1, result.output
+        assert "nothing written" in result.stdout
+
+
+def test_depth_zero_exits_2(cfg, data):
+    _zs_history(data)
+    result = runner.invoke(app, ["continuous", "ZS", "--depth", "0", "--config", str(cfg)])
+    assert result.exit_code == 2
+    assert "depth" in result.output
+
+
+@pytest.mark.parametrize(("near", "far"), [("2", "2"), ("0", "1"), ("3", "2")])
+def test_carry_bad_near_far_exits_2(cfg, data, near, far):
+    _zs_history(data)
+    result = runner.invoke(app, ["carry", "ZS", "--near", near, "--far", far, "--config", str(cfg)])
+    assert result.exit_code == 2
+    assert "near" in result.output
+
+
+def test_continuous_and_carry_save_failure_exits_1(monkeypatch, cfg, data):
+    _zs_history(data)
+    monkeypatch.setattr(cli, "save_frame", lambda *a, **k: False)
+    for command in ("continuous", "carry"):
+        result = runner.invoke(app, [command, "ZS", "--config", str(cfg)])
+        assert result.exit_code == 1
+        assert "could not save" in result.stdout
+
+
+def test_config_only_root_continuous_and_carry(monkeypatch, cfg, data):  # Review Focus 1
+    days = pd.bdate_range("2026-12-01", "2027-01-12")
+    rows = [
+        (str(d.date()), c, 15.0 + i * 0.1 + k)
+        for i, d in enumerate(days)
+        for k, c in enumerate(("ZRF27", "ZRH27", "ZRK27"))
+    ]
+    _use(monkeypatch, fake=FakeProvider(hist(rows)))
+    fetched = runner.invoke(app, ["fetch", "ZR", "--config", str(cfg), "--start", "2026-12-01", "--end", "2027-01-12"])
+    assert fetched.exit_code == 0, fetched.output
+    cont = runner.invoke(app, ["continuous", "ZR", "--config", str(cfg)])
+    assert cont.exit_code == 0, cont.output
+    out = load_frame(data / "continuous" / "zr_c1.parquet")
+    # no roll in the config: the default (five sessions before expiry 2027-01-14) rolls ZRF27 on 2027-01-07
+    assert SPECS["ZR"].roll_date("ZRF27") == dt.date(2027, 1, 7)
+    assert out.loc[out["rolled"], "base_date"].dt.date.tolist() == [dt.date(2027, 1, 7)]
+    assert out["contract"].iloc[-1] == "ZRH27"
+    carry = runner.invoke(app, ["carry", "ZR", "--config", str(cfg)])
+    assert carry.exit_code == 0, carry.output
+    yields = load_frame(data / "carry" / "zr_carry.parquet")
+    assert (yields["near"].iloc[0], yields["far"].iloc[-1]) == ("ZRF27", "ZRK27")
+    assert (yields["roll_yield"] < 0).all()  # each deferred contract is 1.0 higher: contango
