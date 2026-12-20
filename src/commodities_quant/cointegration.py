@@ -26,12 +26,17 @@ import numpy as np
 import pandas as pd
 
 from commodities_quant.errors import ConfigError, DependencyError
+from commodities_quant.leadlag import var_order
 from commodities_quant.stats import MIN_PAIRS, half_life
 
 logger = logging.getLogger(__name__)
 
 #: Hedge-ratio estimators.
-HEDGE_METHODS = ("ols", "dols", "fmols", "ccr")
+HEDGE_METHODS = ("ols", "dols", "fmols", "ccr", "johansen")
+#: Columns a Johansen system accepts (the reach of the Osterwald-Lenum critical-value tables).
+JOHANSEN_MAX_SERIES = 12
+#: Asymptotic critical-value columns: 90 %, 95 %, 99 %.
+_LEVELS = {0.10: 0, 0.05: 1, 0.01: 2}
 
 
 def _module(name: str) -> ModuleType:
@@ -146,7 +151,8 @@ def hedge_ratio(y: pd.Series, x: pd.Series | pd.DataFrame, method: str = "dols",
     Args:
         y: Levels of the series hedged.
         x: Levels of the hedge (a Series or one column per regressor); aligned on common dates.
-        method: ``ols``, ``dols`` (default), ``fmols`` or ``ccr``.
+        method: ``ols``, ``dols`` (default), ``fmols``, ``ccr`` or ``johansen`` (the first Johansen vector, VAR
+            order by BIC; no standard error).
         trend: ``c`` (default), ``ct`` or ``n`` (no intercept: only for series with a true zero). The spread removes
             the intercept, not a trend.
 
@@ -167,6 +173,8 @@ def hedge_ratio(y: pd.Series, x: pd.Series | pd.DataFrame, method: str = "dols",
     try:
         if method == "ols":
             beta, alpha, se = _ols(yv, xf)
+        elif method == "johansen":
+            beta, alpha, se = _johansen_hedge(yv, xf)
         else:
             beta, alpha, se = _arch_fit(method, yv, xf, trend)
     except (ValueError, np.linalg.LinAlgError) as exc:
@@ -241,3 +249,174 @@ def kalman_hedge(y: pd.Series, x: pd.Series, delta: float = 1e-4, warmup: int = 
         cov -= np.outer(gain, h) @ cov
     out.loc[:, :] = values
     return out
+
+
+@dataclass(frozen=True)
+class JohansenResult:
+    """Johansen's reduced-rank test of a system of levels.
+
+    Attributes:
+        trace: Trace statistic for ranks ``0..n-1`` (null: rank <= r).
+        max_eig: Maximum-eigenvalue statistic for ranks ``0..n-1`` (null: rank = r).
+        crit_trace: Asymptotic trace critical values, one row per rank, columns 90 %, 95 %, 99 %.
+        crit_max: Asymptotic maximum-eigenvalue critical values, same layout.
+        pvalue_trace: Bootstrap p-value of each trace statistic (NaN without a bootstrap).
+        rank: Rank chosen at ``level`` (by the bootstrap p-values when there are some).
+        rank_asymptotic: Rank chosen by the asymptotic trace critical values.
+        eigenvalues: Squared canonical correlations, largest first.
+        beta: Cointegrating vectors, one column each, normalised to 1 on the first series.
+        alpha: Loadings (adjustment speeds) of each vector.
+        k_ar_diff: Lagged differences in the VECM.
+        det_order: Deterministic terms: -1 none, 0 constant, 1 linear trend.
+        nobs: Observations in the reduced-rank regression.
+        bootstrap: Bootstrap replications run.
+        seed: Seed of the bootstrap.
+    """
+
+    trace: np.ndarray
+    max_eig: np.ndarray
+    crit_trace: np.ndarray
+    crit_max: np.ndarray
+    pvalue_trace: np.ndarray
+    rank: int
+    rank_asymptotic: int
+    eigenvalues: np.ndarray
+    beta: pd.DataFrame
+    alpha: pd.DataFrame
+    k_ar_diff: int
+    det_order: int
+    nobs: int
+    bootstrap: int
+    seed: int
+
+
+def _detrend(y: np.ndarray, order: int) -> np.ndarray:
+    if order == -1 or y.shape[1] == 0:
+        return y
+    vander = np.vander(np.linspace(-1.0, 1.0, len(y)), order + 1)
+    return y - vander @ np.linalg.lstsq(vander, y, rcond=None)[0]
+
+
+def _resid(y: np.ndarray, x: np.ndarray) -> np.ndarray:
+    return y if x.size == 0 else y - x @ (np.linalg.pinv(x) @ y)
+
+
+def _moments(levels: np.ndarray, det_order: int, k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """``S00, Sk0, Skk`` and the rows of the reduced-rank regression (statsmodels' ``coint_johansen`` steps)."""
+    f = 0 if det_order > -1 else det_order
+    endog = _detrend(levels, det_order)
+    dx = np.diff(endog, axis=0)
+    z = np.hstack([dx[k - i : len(dx) - i] for i in range(1, k + 1)]) if k else np.empty((len(dx), 0))
+    z = _detrend(z, f)
+    r0t = _resid(_detrend(dx[k:], f), z)
+    rkt = _resid(_detrend(endog[1 : len(endog) - k], f), z)
+    t = rkt.shape[0]
+    return r0t.T @ r0t / t, rkt.T @ r0t / t, rkt.T @ rkt / t, t
+
+
+def _eigen(s00: np.ndarray, sk0: np.ndarray, skk: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Eigenvalues (descending) and Skk-orthonormal vectors of ``Skk^-1 Sk0 S00^-1 S0k``, by a symmetric problem."""
+    chol = np.linalg.cholesky(skk)
+    inner = np.linalg.solve(chol, sk0 @ np.linalg.solve(s00, sk0.T))
+    sym = np.linalg.solve(chol, inner.T).T
+    values, vectors = np.linalg.eigh((sym + sym.T) / 2)
+    order = np.argsort(values)[::-1]
+    return np.clip(values[order], 0.0, 1.0 - 1e-15), np.linalg.solve(chol.T, vectors[:, order])
+
+
+def _statistics(eigenvalues: np.ndarray, t: int) -> tuple[np.ndarray, np.ndarray]:
+    logs = np.log1p(-eigenvalues)
+    return -t * np.cumsum(logs[::-1])[::-1], -t * logs
+
+
+def _rank(stats: np.ndarray, critical: np.ndarray) -> int:
+    """First rank whose statistic does not exceed its critical value (all ranks rejected: full rank)."""
+    for r, (stat, crit) in enumerate(zip(stats, critical, strict=True)):
+        if not stat > crit:
+            return r
+    return len(stats)
+
+
+def _nan_johansen(cols: list[str], det_order: int, k: int, t: int, seed: int) -> JohansenResult:
+    n = len(cols)
+    nan = np.full(n, np.nan)
+    names = [f"ci{i + 1}" for i in range(n)]
+    frame = pd.DataFrame(np.nan, index=cols, columns=names)
+    crit = np.full((n, 3), np.nan)
+    return JohansenResult(nan, nan.copy(), crit, crit.copy(), nan.copy(), 0, 0, nan.copy(), frame, frame.copy(), k,
+                          det_order, t, 0, seed)  # fmt: skip
+
+
+def johansen(
+    levels: pd.DataFrame,
+    det_order: int = 0,
+    k_ar_diff: int | None = None,
+    bootstrap: int = 399,
+    seed: int = 0,
+    level: float = 0.05,
+) -> JohansenResult:
+    """Johansen's trace and maximum-eigenvalue tests and the cointegrating vectors of 2 to 12 level series.
+
+    The statistics equal statsmodels' ``coint_johansen`` (same detrending on ``linspace(-1, 1)``, same lagged
+    differences); the eigenproblem is solved in its symmetric form through a Cholesky factor of ``Skk``, which gives
+    real eigenvalues and no complex warning. Critical values are Osterwald-Lenum's (statsmodels' tables).
+
+    Args:
+        levels: One level series per column (log prices or spread values); rows with a missing value are dropped.
+        det_order: -1 no deterministic terms, 0 a constant (default), 1 a linear trend.
+        k_ar_diff: Lagged differences; None picks the VAR order in levels by BIC (up to 10) minus one.
+        bootstrap: Bootstrap replications for the p-values (0: none).
+        seed: Seed of the bootstrap.
+        level: Test level for the rank (0.10, 0.05 or 0.01 for the asymptotic rank).
+
+    Returns:
+        The result; NaN statistics with too few rows or collinear series (logged).
+
+    Raises:
+        ConfigError: Fewer than 2 or more than 12 series, an unknown ``det_order`` or ``level``, a negative
+            ``bootstrap``.
+    """
+    cols = [str(c) for c in levels.columns]
+    if not 2 <= len(cols) <= JOHANSEN_MAX_SERIES:
+        raise ConfigError(f"johansen needs 2..{JOHANSEN_MAX_SERIES} series, got {len(cols)}")
+    if det_order not in {-1, 0, 1}:
+        raise ConfigError(f"det_order must be -1, 0 or 1, got {det_order}")
+    if bootstrap < 0:
+        raise ConfigError(f"bootstrap must be >= 0, got {bootstrap}")
+    if level not in _LEVELS:
+        raise ConfigError(f"level must be one of {sorted(_LEVELS)}, got {level}")
+    tables = _module("statsmodels.tsa.coint_tables")
+    data = levels.astype(float)
+    data = data[np.isfinite(data.to_numpy()).all(axis=1)].to_numpy()
+    n, m = data.shape
+    if n < 2 * MIN_PAIRS:
+        logger.warning("johansen: %d complete row(s); NaN result", n)
+        return _nan_johansen(cols, det_order, k_ar_diff or 0, n, seed)
+    k = k_ar_diff if k_ar_diff is not None else var_order(data, max(1, min(10, n // (10 * m)))) - 1
+    s00, sk0, skk, t = _moments(data, det_order, k)
+    if t <= m * (k + 1) + 1 or np.linalg.cond(skk) > 1e12 or np.linalg.cond(s00) > 1e12:
+        logger.warning("johansen: %d row(s) for %d series and %d lag(s), or collinear series; NaN result", t, m, k)
+        return _nan_johansen(cols, det_order, k, t, seed)
+    eigenvalues, vectors = _eigen(s00, sk0, skk)
+    trace, max_eig = _statistics(eigenvalues, t)
+    crit_trace = np.array([tables.c_sjt(m - i, det_order) for i in range(m)], dtype=float)
+    crit_max = np.array([tables.c_sja(m - i, det_order) for i in range(m)], dtype=float)
+    rank_asymptotic = _rank(trace, crit_trace[:, _LEVELS[level]])
+    beta = vectors / vectors[0]
+    alpha = sk0.T @ beta @ np.linalg.inv(beta.T @ skk @ beta)
+    names = [f"ci{i + 1}" for i in range(m)]
+    return JohansenResult(
+        trace, max_eig, crit_trace, crit_max, np.full(m, np.nan), rank_asymptotic, rank_asymptotic, eigenvalues,
+        pd.DataFrame(beta, index=cols, columns=names), pd.DataFrame(alpha, index=cols, columns=names), k, det_order,
+        t, 0, seed,
+    )  # fmt: skip
+
+
+def _johansen_hedge(yv: pd.Series, xf: pd.DataFrame) -> tuple[pd.Series, float, pd.Series]:
+    res = johansen(pd.concat([yv.rename("__y__"), xf], axis=1), bootstrap=0)
+    if not np.isfinite(res.eigenvalues).all():
+        raise ValueError("the Johansen system could not be estimated")
+    beta = -res.beta.iloc[1:, 0].rename(None)
+    beta.index = list(xf.columns)
+    alpha = float((yv - xf @ beta).mean())
+    return beta, alpha, pd.Series(np.nan, index=list(xf.columns), dtype=float)

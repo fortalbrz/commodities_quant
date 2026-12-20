@@ -357,17 +357,25 @@ def _f_test(own: np.ndarray, other: np.ndarray, p: int) -> tuple[float, int]:
     return ((ssr_r - ssr_u) / p) / (ssr_u / dof), dof
 
 
-def _var_order(z: np.ndarray, max_lag: int) -> int:
-    """VAR order by BIC over ``1..max_lag``, every order on the same rows."""
+def var_order(z: np.ndarray, max_lag: int) -> int:
+    """VAR order (in the columns of ``z``, with a constant) by BIC over ``1..max_lag``, every order on the same rows.
+
+    Args:
+        z: One series per column, no missing values.
+        max_lag: Largest order tried.
+
+    Returns:
+        The order with the lowest BIC (1 if none can be fitted).
+    """
     best, order = math.inf, 1
-    t = len(z) - max_lag
+    t, k = len(z) - max_lag, z.shape[1]
     for p in range(1, max_lag + 1):
-        design = np.hstack([np.ones((t, 1)), _lagged(z[:, 0], p, max_lag), _lagged(z[:, 1], p, max_lag)])
+        design = np.hstack([np.ones((t, 1))] + [_lagged(z[:, j], p, max_lag) for j in range(k)])
         resid = z[max_lag:] - design @ np.linalg.lstsq(design, z[max_lag:], rcond=None)[0]
         det = np.linalg.det(resid.T @ resid / t)
         if det <= 0:
             continue
-        bic = math.log(det) + (4 * p + 2) * math.log(t) / t
+        bic = math.log(det) + k * (k * p + 1) * math.log(t) / t
         if bic < best - 1e-12:
             best, order = bic, p
     return order
@@ -394,7 +402,7 @@ def granger(x: pd.Series, y: pd.Series, max_lag: int = 10) -> GrangerResult:
     if len(z) < MIN_PAIRS or top < 1 or not np.all(z.std(axis=0) > 0):
         logger.warning("granger: %d common row(s) or a constant series; NaN result", len(z))
         return GrangerResult(0, math.nan, math.nan, math.nan, math.nan, len(z))
-    p = _var_order(z, top)
+    p = var_order(z, top)
     f_xy, dof = _f_test(z[:, 1], z[:, 0], p)
     f_yx, _ = _f_test(z[:, 0], z[:, 1], p)
     return GrangerResult(p, f_xy, float(f_sf(f_xy, p, dof)), f_yx, float(f_sf(f_yx, p, dof)), len(z) - p)

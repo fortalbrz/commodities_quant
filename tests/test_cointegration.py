@@ -120,3 +120,95 @@ def test_missing_arch_raises_dependency_error(monkeypatch) -> None:
     y, x = _pair()
     with pytest.raises(DependencyError, match=r"commodities-quant\[stats\]"):
         cointegration.hedge_ratio(y, x, method="dols")
+
+
+# --- Johansen -----------------------------------------------------------------------------------------------------
+
+
+def _system(seed: int = 10, n: int = 500, ratio: float = 1.5) -> pd.DataFrame:
+    """Two cointegrated series (a = ratio * b + AR noise) and an independent walk."""
+    rng = np.random.default_rng(seed)
+    b = np.cumsum(rng.standard_normal(n))
+    u = np.zeros(n)
+    for t in range(1, n):
+        u[t] = 0.5 * u[t - 1] + rng.standard_normal()
+    c = np.cumsum(rng.standard_normal(n))
+    return pd.DataFrame({"a": ratio * b + u, "b": b, "c": c}, index=pd.bdate_range("2020-01-01", periods=n))
+
+
+@pytest.mark.parametrize("det_order", [-1, 0, 1])
+@pytest.mark.parametrize("k_ar_diff", [0, 1, 2, 3])
+def test_johansen_matches_statsmodels(det_order: int, k_ar_diff: int) -> None:
+    import warnings
+
+    from statsmodels.tsa.vector_ar.vecm import coint_johansen
+
+    levels = _system()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = cointegration.johansen(levels, det_order=det_order, k_ar_diff=k_ar_diff, bootstrap=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # statsmodels' own ComplexWarning
+        ref = coint_johansen(levels.to_numpy(), det_order, k_ar_diff)
+    np.testing.assert_allclose(res.trace, ref.lr1, rtol=1e-8)
+    np.testing.assert_allclose(res.max_eig, ref.lr2, rtol=1e-8)
+    np.testing.assert_allclose(res.eigenvalues, np.real(ref.eig), rtol=1e-8)
+    np.testing.assert_allclose(res.crit_trace, ref.cvt, rtol=1e-12)
+    np.testing.assert_allclose(res.crit_max, ref.cvm, rtol=1e-12)
+    assert np.isnan(res.pvalue_trace).all()
+    assert res.bootstrap == 0
+
+
+def test_johansen_rank() -> None:
+    res = cointegration.johansen(_system(), k_ar_diff=1, bootstrap=0)
+    assert res.rank == res.rank_asymptotic == 1
+    assert list(res.beta.index) == ["a", "b", "c"]
+    assert res.beta.iloc[0, 0] == 1.0
+    assert abs(res.beta.loc["b"].iloc[0] + 1.5) < 0.05
+    assert res.nobs == 500 - 1 - 1
+    assert res.det_order == 0
+
+
+def test_lag_selection_bic() -> None:
+    rng = np.random.default_rng(11)
+    n = 1500
+    x = np.zeros((n, 2))
+    for t in range(3, n):  # a VAR(3) in levels
+        x[t] = 0.5 * x[t - 1] + 0.3 * x[t - 2] + 0.19 * x[t - 3] + rng.standard_normal(2)
+    res = cointegration.johansen(pd.DataFrame(x, columns=["p", "q"]), bootstrap=0)
+    assert res.k_ar_diff == 2
+
+
+def test_johansen_collinear_nan(caplog) -> None:
+    levels = _system()
+    levels["d"] = 2 * levels["b"]
+    with caplog.at_level(logging.WARNING):
+        res = cointegration.johansen(levels, k_ar_diff=1, bootstrap=0)
+    assert np.isnan(res.trace).all()
+    assert "johansen" in caplog.text
+
+
+def test_johansen_bounds() -> None:
+    from commodities_quant.errors import ConfigError
+
+    with pytest.raises(ConfigError, match=r"2\.\.12"):
+        cointegration.johansen(_system()[["a"]], bootstrap=0)
+    wide = pd.DataFrame(np.cumsum(np.random.default_rng(0).standard_normal((300, 13)), axis=0))
+    with pytest.raises(ConfigError, match=r"2\.\.12"):
+        cointegration.johansen(wide, bootstrap=0)
+    with pytest.raises(ConfigError, match="det_order"):
+        cointegration.johansen(_system(), det_order=2, bootstrap=0)
+
+
+def test_johansen_short_gives_nan(caplog) -> None:
+    with caplog.at_level(logging.WARNING):
+        res = cointegration.johansen(_system(n=12), bootstrap=0)
+    assert np.isnan(res.trace).all()
+    assert res.rank_asymptotic == 0
+
+
+def test_johansen_hedge() -> None:
+    levels = _system()
+    res = cointegration.hedge_ratio(levels["a"], levels["b"], method="johansen")
+    assert abs(res.beta["b"] - 1.5) < 0.05
+    assert np.isnan(res.se["b"])  # no standard error for the normalised vector
