@@ -1,0 +1,146 @@
+"""Lead-lag estimation (``leadlag``)."""
+
+from __future__ import annotations
+
+import logging
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from commodities_quant import leadlag
+from commodities_quant.backend import gpu_available
+
+
+def _ar1(rng: np.random.Generator, n: int, phi: float) -> np.ndarray:
+    e = rng.standard_normal(n)
+    out = np.empty(n)
+    out[0] = e[0]
+    for t in range(1, n):
+        out[t] = phi * out[t - 1] + e[t]
+    return out
+
+
+def _planted(seed: int = 0, n: int = 600, lag: int = 3) -> tuple[pd.Series, pd.Series]:
+    rng = np.random.default_rng(seed)
+    x = _ar1(rng, n + lag, 0.3)
+    y = 0.6 * x[:-lag] + rng.standard_normal(n)
+    idx = pd.bdate_range("2020-01-01", periods=n)
+    return pd.Series(x[lag:], index=idx, name="x"), pd.Series(y, index=idx, name="y")
+
+
+def test_planted_lag_recovered() -> None:
+    x, y = _planted()
+    res = leadlag.cross_correlation(x, y, max_lag=10)
+    assert res.best_lag == 3
+    assert res.pvalue < 1e-6
+    assert res.llr > 1
+    assert list(res.lags) == list(range(-10, 11))
+    back = leadlag.cross_correlation(y, x, max_lag=10)
+    assert back.best_lag == -3
+    assert back.llr < 1
+
+
+def test_null_pvalue_calibrated() -> None:
+    rng = np.random.default_rng(1)
+    idx = pd.bdate_range("2020-01-01", periods=250)
+    hits = 0
+    for _ in range(300):
+        x = pd.Series(_ar1(rng, 250, 0.5), index=idx)
+        y = pd.Series(_ar1(rng, 250, 0.5), index=idx)
+        hits += leadlag.cross_correlation(x, y, max_lag=10).pvalue < 0.05
+    assert 0.02 <= hits / 300 <= 0.09
+
+
+def test_prewhiten_order() -> None:
+    rng = np.random.default_rng(2)
+    e = rng.standard_normal(2000)
+    ar2 = np.zeros(2000)
+    for t in range(2, 2000):
+        ar2[t] = 0.5 * ar2[t - 1] - 0.3 * ar2[t - 2] + e[t]
+    resid, order = leadlag.prewhiten(pd.Series(ar2))
+    assert order == 2
+    assert len(resid) == 2000 - 2
+    assert leadlag.prewhiten(pd.Series(rng.standard_normal(2000)))[1] == 0
+
+
+def test_sidak_pvalue() -> None:
+    assert leadlag.sidak_pvalue(0.0, 100, 21) == 1.0
+    z = 0.25 * math.sqrt(100)
+    phi = 0.5 * (1 + math.erf(z / math.sqrt(2)))
+    assert leadlag.sidak_pvalue(0.25, 100, 21) == pytest.approx(1 - (2 * phi - 1) ** 21, rel=1e-12)
+    assert leadlag.sidak_pvalue(-0.25, 100, 21) == leadlag.sidak_pvalue(0.25, 100, 21)
+
+
+def test_ccf_aligns_and_drops_nan() -> None:
+    x, y = _planted(n=300)
+    y = y.shift(5, freq="B")  # a different, partly overlapping index
+    y.iloc[[10, 20, 30]] = np.nan
+    common = x.dropna().index.intersection(y.dropna().index)
+    res = leadlag.cross_correlation(x, y, max_lag=5, prewhiten=False)
+    assert res.n == len(common)
+
+
+def test_max_lag_clipped(caplog) -> None:
+    x, y = _planted(n=40)
+    with caplog.at_level(logging.WARNING):
+        res = leadlag.cross_correlation(x, y, max_lag=30, prewhiten=False)
+    assert list(res.lags) == list(range(-10, 11))
+    assert "max_lag" in caplog.text
+
+
+def _frame(seed: int = 3, n: int = 500) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    base = _ar1(rng, n + 4, 0.2)
+    idx = pd.bdate_range("2020-01-01", periods=n)
+    return pd.DataFrame(
+        {
+            "a": base[4:],
+            "b": 0.5 * base[2:-2] + rng.standard_normal(n),
+            "c": 0.4 * base[:-4] + rng.standard_normal(n),
+            "d": rng.standard_normal(n),
+        },
+        index=idx,
+    )
+
+
+def test_matrix_agrees_with_pairs() -> None:
+    frame = _frame()
+    mat = leadlag.lead_lag_matrix(frame, max_lag=6, prewhiten=False)
+    for i in frame.columns:
+        for j in frame.columns:
+            if i == j:
+                continue
+            pair = leadlag.cross_correlation(frame[i], frame[j], max_lag=6, prewhiten=False)
+            assert mat.best_lag.loc[i, j] == pair.best_lag
+            assert mat.best_corr.loc[i, j] == pytest.approx(pair.best_corr, rel=1e-12)
+            assert mat.pvalue.loc[i, j] == pytest.approx(pair.pvalue, rel=1e-9, abs=1e-300)
+            assert mat.llr.loc[i, j] == pytest.approx(pair.llr, rel=1e-12)
+    lags = mat.best_lag.to_numpy()
+    np.testing.assert_array_equal(lags, -lags.T)  # antisymmetric
+    assert mat.best_lag.loc["a", "b"] == 2
+    assert mat.best_lag.loc["a", "c"] == 4
+    two = leadlag.lead_lag_matrix(frame[["a", "c"]], max_lag=6)
+    pair = leadlag.cross_correlation(frame["a"], frame["c"], max_lag=6)
+    assert two.best_corr.loc["a", "c"] == pytest.approx(pair.best_corr, rel=1e-12)
+
+
+@pytest.mark.skipif(not gpu_available(), reason="no usable GPU")
+def test_matrix_gpu_equals_cpu() -> None:
+    frame = _frame()
+    cpu = leadlag.lead_lag_matrix(frame, max_lag=6, device="cpu")
+    gpu = leadlag.lead_lag_matrix(frame, max_lag=6, device="gpu")
+    pd.testing.assert_frame_equal(cpu.best_corr, gpu.best_corr, rtol=1e-9)
+    pd.testing.assert_frame_equal(cpu.best_lag, gpu.best_lag)
+
+
+def test_short_inputs_give_nan(caplog) -> None:
+    x, y = _planted(n=5)
+    with caplog.at_level(logging.WARNING):
+        res = leadlag.cross_correlation(x, y)
+        mat = leadlag.lead_lag_matrix(pd.DataFrame({"x": x, "y": y}))
+    assert math.isnan(res.best_corr)
+    assert math.isnan(res.pvalue)
+    assert mat.best_corr.isna().all().all()
+    assert "lead-lag" in caplog.text

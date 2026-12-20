@@ -1,0 +1,237 @@
+"""Lead-lag between series: prewhitened cross-correlation, the lead-lag matrix, Hayashi-Yoshida and Granger.
+
+Sign convention everywhere: **a positive lag k means x leads y by k rows**, ``corr(x[t-k], y[t])``. Lead-lag runs on
+returns, never on levels (integrated levels correlate at every lag). Lags count rows of the common dates; with gaps in
+the data a row is not a calendar session.
+
+Prewhitening follows Haugh (1976): each series gets its own AR(p) filter (OLS, p by BIC), and under the null of
+independent series the cross-correlations of the residuals are independent N(0, 1/n). The best of the 2L+1 lags is then
+judged by its Šidák p-value ``1 - (2 Φ(|r| √n) - 1)^(2L+1)``, so a lag is not significant only because it is the best of
+many. The lead-lag ratio (Huth and Abergel 2014) is ``Σ_{k>0} ccf² / Σ_{k<0} ccf²``: above 1, x leads.
+
+The cross-products of every pair at every lag are one matrix product per lag, on the device chosen by
+:func:`commodities_quant.array_module` (``device=None``: the GPU only when :data:`LEADLAG_GPU_PAYS`).
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from commodities_quant.backend import array_module, to_numpy
+from commodities_quant.stats import MIN_PAIRS
+
+logger = logging.getLogger(__name__)
+
+#: The GPU pays for the lead-lag matrix (False until benchmarked on an idle GPU).
+LEADLAG_GPU_PAYS = False
+#: Largest AR order tried when prewhitening.
+MAX_ORDER = 10
+
+
+def _device(device: str | None) -> str:
+    return device if device is not None else ("auto" if LEADLAG_GPU_PAYS else "cpu")
+
+
+def _clean(x: Any) -> pd.Series:
+    s = pd.Series(x, dtype=float)
+    return s[np.isfinite(s.to_numpy())]
+
+
+def _ar_design(v: np.ndarray, p: int, start: int) -> tuple[np.ndarray, np.ndarray]:
+    n = len(v)
+    cols = [np.ones(n - start)] + [v[start - i : n - i] for i in range(1, p + 1)]
+    return np.column_stack(cols), v[start:]
+
+
+def _whiten(x: Any, max_order: int = MAX_ORDER) -> tuple[pd.Series, int]:
+    s = _clean(x)
+    v = s.to_numpy()
+    top = min(max_order, max(0, len(v) // 4))
+    if len(v) < MIN_PAIRS:
+        return s - s.mean() if len(v) else s, 0
+    best, order = math.inf, 0
+    for p in range(top + 1):  # every order on the same rows, so the BICs compare
+        design, target = _ar_design(v, p, top)
+        coef = np.linalg.lstsq(design, target, rcond=None)[0]
+        s2 = max(float(np.mean((target - design @ coef) ** 2)), 1e-300)
+        bic = len(target) * math.log(s2) + (p + 1) * math.log(len(target))
+        if bic < best - 1e-12:
+            best, order = bic, p
+    design, target = _ar_design(v, order, order)
+    coef = np.linalg.lstsq(design, target, rcond=None)[0]
+    return pd.Series(target - design @ coef, index=s.index[order:], name=s.name), order
+
+
+def prewhiten(x: pd.Series, max_order: int = MAX_ORDER) -> tuple[pd.Series, int]:
+    """AR residuals of a series (OLS with a constant; the order by BIC over ``0..max_order`` on common rows).
+
+    Args:
+        x: The series (non-finite values dropped).
+        max_order: Largest order tried (capped at a quarter of the rows).
+
+    Returns:
+        ``(residuals, order)``; the residuals lose the first ``order`` rows. Fewer than :data:`MIN_PAIRS` values are
+        only demeaned (order 0).
+    """
+    return _whiten(x, max_order)
+
+
+def sidak_pvalue(r: float, n: int, n_lags: int) -> float:
+    """Šidák p-value of the largest absolute correlation among ``n_lags`` independent N(0, 1/n) correlations.
+
+    Args:
+        r: The correlation of the best lag.
+        n: Observations.
+        n_lags: Lags searched (2L+1).
+
+    Returns:
+        ``1 - (2 Φ(|r| √n) - 1)^n_lags``, accurate for tiny values; NaN for a NaN ``r``.
+    """
+    if not math.isfinite(r) or n <= 0:
+        return math.nan
+    tail2 = math.erfc(abs(r) * math.sqrt(n) / math.sqrt(2.0))  # 2 * (1 - Φ(z))
+    if tail2 >= 1.0:
+        return 1.0
+    return -math.expm1(n_lags * math.log1p(-tail2))
+
+
+@dataclass(frozen=True)
+class CcfResult:
+    """Cross-correlation of two return series.
+
+    Attributes:
+        lags: ``-L..L``.
+        ccf: Correlation at each lag (positive lag: x leads).
+        band: ``1.96 / sqrt(n)``, the pointwise 95 % band under the null.
+        best_lag: Lag of the largest absolute correlation.
+        best_corr: That correlation.
+        pvalue: Its Šidák p-value over the 2L+1 lags.
+        llr: Lead-lag ratio (above 1: x leads).
+        n: Common observations used.
+    """
+
+    lags: np.ndarray
+    ccf: np.ndarray
+    band: float
+    best_lag: int
+    best_corr: float
+    pvalue: float
+    llr: float
+    n: int
+
+
+@dataclass(frozen=True)
+class LeadLagMatrix:
+    """Pairwise lead-lag of many series; entry ``[i, j]`` reads "i leads j by ``best_lag`` rows".
+
+    Attributes:
+        best_lag: Best lag per pair (NaN on the diagonal and without data).
+        best_corr: Its correlation.
+        pvalue: Its Šidák p-value.
+        llr: Lead-lag ratio of i over j.
+        n: Common observations used.
+    """
+
+    best_lag: pd.DataFrame
+    best_corr: pd.DataFrame
+    pvalue: pd.DataFrame
+    llr: pd.DataFrame
+    n: int
+
+
+def _cross(frame: pd.DataFrame, max_lag: int, device: str | None) -> tuple[np.ndarray, np.ndarray | None, int]:
+    """Cross-correlations of every pair at every lag: ``C[l, i, j] = corr(col_i[t - lag_l], col_j[t])``."""
+    n = len(frame)
+    limit = max(n // 4, 1)
+    lag = max_lag
+    if max_lag > limit and n >= MIN_PAIRS:
+        logger.warning("lead-lag: max_lag %d clipped to %d (a quarter of %d rows)", max_lag, limit, n)
+        lag = limit
+    lags = np.arange(-lag, lag + 1)
+    z = frame.to_numpy(dtype=float)
+    std = z.std(axis=0) if n else np.zeros(z.shape[1])
+    if n < MIN_PAIRS or max_lag < 1 or not np.all(std > 0):
+        logger.warning(
+            "lead-lag: %d common row(s)%s; NaN result", n, "" if np.all(std > 0) else " or a constant series"
+        )
+        return lags, None, n
+    xp = array_module(_device(device))
+    zd = xp.asarray((z - z.mean(axis=0)) / std)
+    pos = xp.stack([zd[: n - k].T @ zd[k:] for k in range(lag + 1)]) / n  # lags 0..L
+    neg = xp.transpose(pos[1:][::-1], (0, 2, 1))  # lag -k of (i, j) is lag k of (j, i)
+    return lags, to_numpy(xp.concatenate([neg, pos])), n
+
+
+def _summary(lags: np.ndarray, ccf: np.ndarray, n: int) -> tuple[int, float, float, float]:
+    i = int(np.argmax(np.abs(ccf)))
+    best = float(ccf[i])
+    lead, lagged = float(np.sum(ccf[lags > 0] ** 2)), float(np.sum(ccf[lags < 0] ** 2))
+    llr = lead / lagged if lagged > 0 else (math.inf if lead > 0 else math.nan)
+    return int(lags[i]), best, sidak_pvalue(best, n, len(lags)), llr
+
+
+def cross_correlation(
+    x: pd.Series, y: pd.Series, max_lag: int = 10, prewhiten: bool = True, device: str | None = None
+) -> CcfResult:
+    """Cross-correlation of two return series on their common dates, with the best lag and its Šidák p-value.
+
+    Args:
+        x: Returns of the candidate leader.
+        y: Returns of the other series.
+        max_lag: Lags ``-max_lag..max_lag`` (capped at a quarter of the common rows, logged).
+        prewhiten: Filter each series by its own AR model first (Haugh); needed for the p-value to hold.
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`LEADLAG_GPU_PAYS` else ``"cpu"``.
+
+    Returns:
+        The result; NaN correlations with fewer than :data:`MIN_PAIRS` common rows or a constant series (logged).
+    """
+    xs, ys = (_whiten(x)[0], _whiten(y)[0]) if prewhiten else (_clean(x), _clean(y))
+    frame = pd.concat([xs.rename("x"), ys.rename("y")], axis=1, join="inner").dropna()
+    lags, cube, n = _cross(frame, max_lag, device)
+    band = 1.96 / math.sqrt(n) if n else math.nan
+    if cube is None:
+        return CcfResult(lags, np.full(len(lags), np.nan), band, 0, math.nan, math.nan, math.nan, n)
+    ccf = cube[:, 0, 1]
+    best_lag, best_corr, pvalue, llr = _summary(lags, ccf, n)
+    return CcfResult(lags, ccf, band, best_lag, best_corr, pvalue, llr, n)
+
+
+def lead_lag_matrix(
+    returns: pd.DataFrame, max_lag: int = 10, prewhiten: bool = True, device: str | None = None
+) -> LeadLagMatrix:
+    """Lead-lag of every pair of columns, from one matrix product per lag (batched on the GPU when it pays).
+
+    Each column is prewhitened by its own AR filter (as :func:`cross_correlation`), then all columns are aligned on
+    their common dates; for two columns the result equals :func:`cross_correlation`.
+
+    Args:
+        returns: One return series per column.
+        max_lag: Lags ``-max_lag..max_lag`` (capped at a quarter of the common rows, logged).
+        prewhiten: Filter each column by its own AR model first.
+        device: As :func:`cross_correlation`.
+
+    Returns:
+        The pairwise matrices (NaN without enough common data).
+    """
+    cols = list(returns.columns)
+    parts = [(_whiten(returns[c])[0] if prewhiten else _clean(returns[c])).rename(c) for c in cols]
+    frame = pd.concat(parts, axis=1, join="inner").dropna()
+    lags, cube, n = _cross(frame, max_lag, device)
+    shape = (len(cols), len(cols))
+    best_lag, best_corr, pvalue, llr = (np.full(shape, np.nan) for _ in range(4))
+    if cube is not None:
+        for i in range(len(cols)):
+            for j in range(len(cols)):
+                if i != j:
+                    best_lag[i, j], best_corr[i, j], pvalue[i, j], llr[i, j] = _summary(lags, cube[:, i, j], n)
+
+    def frame_of(values: np.ndarray) -> pd.DataFrame:
+        return pd.DataFrame(values, index=cols, columns=cols)
+
+    return LeadLagMatrix(frame_of(best_lag), frame_of(best_corr), frame_of(pvalue), frame_of(llr), n)
