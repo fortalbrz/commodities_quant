@@ -277,3 +277,32 @@ def test_mstl_boundary_length_nan(caplog) -> None:
         out = deseasonalize.mstl(series)
     assert out["seasonal_252"].isna().all()
     assert "mstl" in caplog.text
+
+
+def _failing_fit(monkeypatch, failing: set[str]) -> None:
+    """Make the UC optimizer report non-convergence for the methods in ``failing`` (as L-BFGS does on Linux CI)."""
+    structural = pytest.importorskip("statsmodels.tsa.statespace.structural")
+    original = structural.UnobservedComponents.fit
+
+    def fit(self, *args, **kwargs):
+        res = original(self, *args, **kwargs)
+        if kwargs.get("method", "lbfgs") in failing:
+            res.mle_retvals["converged"] = False
+        return res
+
+    monkeypatch.setattr(structural.UnobservedComponents, "fit", fit)
+
+
+def test_uc_falls_back_when_lbfgs_fails(monkeypatch) -> None:
+    _failing_fit(monkeypatch, {"lbfgs"})
+    out = deseasonalize.unobserved_seasonal(_planted(seed=11, years=3))
+    assert out["smoothed"].notna().all()
+    assert "params" in out.attrs
+
+
+def test_uc_nan_when_every_optimizer_fails(monkeypatch, caplog) -> None:
+    _failing_fit(monkeypatch, {"lbfgs", "powell"})
+    with caplog.at_level(logging.WARNING):
+        out = deseasonalize.unobserved_seasonal(_planted(seed=11, years=3))
+    assert out["smoothed"].isna().all()
+    assert "did not converge" in caplog.text

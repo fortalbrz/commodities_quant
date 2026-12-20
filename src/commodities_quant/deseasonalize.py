@@ -38,6 +38,8 @@ DESEASON_GPU_PAYS = False
 DESEASON_MAX_BYTES = 2**28
 #: Largest number of harmonics.
 MAX_HARMONICS = 12
+#: Optimizers tried in order for the unobserved-components likelihood, with their iteration limits.
+UC_OPTIMIZERS = (("lbfgs", 500), ("powell", 2000))
 #: Fitting modes.
 ON = ("differences", "levels")
 #: Origin of calendar time.
@@ -405,10 +407,18 @@ def unobserved_seasonal(
                                     freq_seasonal=[{"period": period, "harmonics": harmonics}])  # fmt: skip
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # optimizer chatter; convergence is checked below
-        res = model.smooth(params) if params is not None else model.fit(disp=False)
-    if params is None and not res.mle_retvals.get("converged", False):
-        logger.warning("unobserved seasonal: maximum likelihood did not converge; NaN result")
-        return empty
+        if params is not None:
+            res = model.smooth(params)
+        else:
+            # L-BFGS can stop in its line search when a variance sits at zero (seen on Linux BLAS); Powell needs no
+            # gradient and reaches the same optimum there
+            for method, maxiter in UC_OPTIMIZERS:
+                res = model.fit(disp=False, method=method, maxiter=maxiter)
+                if res.mle_retvals.get("converged", False):
+                    break
+            else:
+                logger.warning("unobserved seasonal: maximum likelihood did not converge; NaN result")
+                return empty
     part = res.freq_seasonal[0]
     out = pd.DataFrame({"filtered": part["filtered"], "smoothed": part["smoothed"]}, index=data.index)
     out.attrs["params"] = np.asarray(res.params)
