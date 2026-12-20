@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from commodities_quant.backend import array_module, to_numpy
 from commodities_quant.backtest import BacktestResult
 from commodities_quant.errors import ConfigError
 from commodities_quant.options import DAYS_PER_YEAR, _black76, black76_greeks
@@ -38,6 +39,11 @@ PORTFOLIO_COLUMNS = ("underlying", "kind", "strike", "expiry", "quantity", "forw
 KINDS = ("F", "C", "P")
 #: Fewest return dates for the parametric and Monte Carlo methods.
 MIN_DATES = 30
+
+#: Whether the recorded benchmark (``scripts/bench_options.py``) found the GPU faster for :func:`monte_carlo_var`.
+MC_GPU_PAYS = False
+#: Paths per random block; block ``b`` always uses the stream ``SeedSequence(seed, spawn_key=(b,))``.
+MC_BLOCK = 65_536
 
 
 @dataclass(frozen=True)
@@ -368,3 +374,77 @@ def parametric_var(
     var = z * sigma
     es = sigma * float(norm_pdf(np.array(z), np)) / (1.0 - level)
     return RiskResult("parametric", level, horizon, var, es, n, book_.currency, book_.as_of)
+
+
+def _sqrt_cov(cov: np.ndarray) -> np.ndarray:
+    """``A`` with ``A A' = cov``: Cholesky, or an eigen square root (negative eigenvalues clipped) when that fails."""
+    try:
+        return np.linalg.cholesky(cov)
+    except np.linalg.LinAlgError:
+        logger.warning("monte carlo: covariance not positive definite; eigen square root (negative eigenvalues -> 0)")
+        w, v = np.linalg.eigh(cov)
+        return v * np.sqrt(np.maximum(w, 0.0))
+
+
+def _scenario_block(a: np.ndarray, seed: int, block: int, size: int) -> np.ndarray:
+    """Gaussian scenarios ``z A'`` of one block: host PCG64 stream of ``SeedSequence(seed, spawn_key=(block,))``.
+
+    The stream depends only on ``(seed, block)``, so results do not depend on chunking, memory or device.
+    """
+    rng = np.random.Generator(np.random.PCG64(np.random.SeedSequence(seed, spawn_key=(block,))))
+    return rng.standard_normal((size, a.shape[0])) @ a.T
+
+
+def monte_carlo_var(
+    book_: Book,
+    returns: pd.DataFrame,
+    level: float = 0.99,
+    horizon: int = 1,
+    window: int = 500,
+    n_paths: int = 100_000,
+    seed: int = 0,
+    device: str | None = None,
+    max_bytes: int = 2**28,
+) -> RiskResult:
+    """Monte Carlo VaR/ES: Gaussian log returns with the sample covariance x ``horizon``, full revaluation.
+
+    Paths come in blocks of :data:`MC_BLOCK` drawn on the host (see :func:`_scenario_block`), are revalued on
+    ``xp`` and reduced on the host: the result is identical for any ``max_bytes`` and equal on CPU and GPU to
+    rounding (1e-9 relative).
+
+    Args:
+        book_: The book.
+        returns: Date x root log returns; dates after ``as_of`` are ignored.
+        level: Confidence level in (0, 1).
+        horizon: Days.
+        window: Dates of the covariance.
+        n_paths: Paths (>= 1; anything else is a ``ConfigError``).
+        seed: Seed of the random streams.
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`MC_GPU_PAYS` else ``"cpu"``.
+        max_bytes: Memory budget of one chunk of blocks.
+
+    Returns:
+        The result; NaN with a note below :data:`MIN_DATES` dates.
+
+    Raises:
+        ConfigError: If ``n_paths < 1``.
+    """
+    _check_level(level)
+    if n_paths < 1:
+        raise ConfigError(f"n_paths must be >= 1, got {n_paths}")
+    x = _scenario_returns(book_, returns, window)
+    if x.shape[0] < MIN_DATES:
+        n = x.shape[0]
+        return _nan_result("monte_carlo", book_, level, horizon, n, f"needs at least {MIN_DATES} dates, has {n}")
+    a = _sqrt_cov(np.atleast_2d(np.cov(x.T, ddof=1)) * horizon)
+    xp = array_module(("auto" if MC_GPU_PAYS else "cpu") if device is None else device)
+    n_blocks = math.ceil(n_paths / MC_BLOCK)
+    per_path = 8 * (a.shape[0] + 16 * len(book_.forward))
+    per_chunk = max(1, max_bytes // (MC_BLOCK * per_path))
+    parts = []
+    for first in range(0, n_blocks, per_chunk):
+        blocks = range(first, min(first + per_chunk, n_blocks))
+        scen = np.vstack([_scenario_block(a, seed, b, min(MC_BLOCK, n_paths - b * MC_BLOCK)) for b in blocks])
+        parts.append(to_numpy(revalue(book_, scen, horizon, xp)))
+    var, es = var_es(np.concatenate(parts), level)
+    return RiskResult("monte_carlo", level, horizon, var, es, n_paths, book_.currency, book_.as_of)

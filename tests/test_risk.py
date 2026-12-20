@@ -9,10 +9,20 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from commodities_quant import ConfigError
+from commodities_quant import ConfigError, gpu_available
 from commodities_quant.backtest import BacktestResult
 from commodities_quant.options import black76_greeks
-from commodities_quant.risk import book, historical_var, load_portfolio, parametric_var, risk_returns, var_es
+from commodities_quant.risk import (
+    _scenario_block,
+    _sqrt_cov,
+    book,
+    historical_var,
+    load_portfolio,
+    monte_carlo_var,
+    parametric_var,
+    risk_returns,
+    var_es,
+)
 from commodities_quant.special import norm_pdf, norm_ppf
 from commodities_quant.surface import VolSurface
 
@@ -174,3 +184,64 @@ def test_returns_stop_at_as_of() -> None:
     late = historical_var(b_late, returns(), level=0.95, window=100)
     assert full.var != late.var  # a different as_of uses different dates
     assert full.n_scenarios == 100
+
+
+# --- Monte Carlo -----------------------------------------------------------------------------------------------------
+
+
+def option_book() -> pd.DataFrame:
+    exp = AS_OF + pd.Timedelta(days=60)
+    return pd.DataFrame(
+        {"underlying": ["A", "A", "B", "B"], "kind": ["F", "C", "P", "C"], "strike": [np.nan, 10.5, 65.0, 75.0],
+         "expiry": [pd.NaT, exp, exp, exp + pd.Timedelta(days=30)], "quantity": [100.0, -300.0, 40.0, -20.0],
+         "forward": [10.0, 10.0, 70.0, 70.0], "vol": [np.nan, 0.3, 0.35, 0.32]}
+    )  # fmt: skip
+
+
+def test_mc_matches_parametric_on_linear_book() -> None:
+    r = returns() * 0.1  # small moves: F (e^x - 1) ~ F x, so only sampling error separates the two methods
+    b = book(futures(), AS_OF, UNITS)
+    mc = monte_carlo_var(b, r, level=0.99, n_paths=400_000, seed=3, device="cpu")
+    pa = parametric_var(b, r, level=0.99)
+    assert mc.method == "monte_carlo"
+    assert mc.n_scenarios == 400_000
+    assert mc.var == pytest.approx(pa.var, rel=0.02)
+    assert mc.es == pytest.approx(pa.es, rel=0.02)
+
+
+def test_mc_invariant_to_memory_budget() -> None:
+    b = book(option_book(), AS_OF, UNITS)
+    big = monte_carlo_var(b, returns(), n_paths=150_000, seed=7, device="cpu", max_bytes=2**28)
+    small = monte_carlo_var(b, returns(), n_paths=150_000, seed=7, device="cpu", max_bytes=2**16)
+    assert (big.var, big.es) == (small.var, small.es)
+
+
+def test_mc_paths_prefix() -> None:
+    a = np.linalg.cholesky(np.array([[1e-4, 4e-5], [4e-5, 2.25e-4]]))
+    np.testing.assert_array_equal(_scenario_block(a, 7, 1, 10), _scenario_block(a, 7, 1, 100)[:10])
+    assert not np.array_equal(_scenario_block(a, 7, 0, 10), _scenario_block(a, 7, 1, 10))
+    other = monte_carlo_var(book(option_book(), AS_OF, UNITS), returns(), n_paths=1000, seed=8, device="cpu")
+    assert math.isfinite(other.var)
+
+
+def test_mc_gpu_parity() -> None:
+    if not gpu_available():
+        pytest.skip("no usable CUDA device")
+    b = book(option_book(), AS_OF, UNITS)
+    cpu = monte_carlo_var(b, returns(), n_paths=100_000, seed=11, device="cpu")
+    gpu = monte_carlo_var(b, returns(), n_paths=100_000, seed=11, device="gpu")
+    assert gpu.var == pytest.approx(cpu.var, rel=1e-9)
+    assert gpu.es == pytest.approx(cpu.es, rel=1e-9)
+
+
+def test_non_pd_covariance(caplog) -> None:
+    a = _sqrt_cov(np.array([[1.0, 2.0], [2.0, 1.0]]))  # eigenvalues 3 and -1
+    np.testing.assert_allclose(a @ a.T, [[1.5, 1.5], [1.5, 1.5]], atol=1e-12)
+    assert "eigen" in caplog.text
+    r = returns()
+    r["B"] = r["A"]  # singular covariance: Cholesky or the eigen root, either way finite
+    res = monte_carlo_var(book(futures(), AS_OF, UNITS), r, n_paths=10_000, device="cpu")
+    assert math.isfinite(res.var)
+    with pytest.raises(ConfigError, match="n_paths"):
+        monte_carlo_var(book(futures(), AS_OF, UNITS), r, n_paths=0)
+    assert math.isnan(monte_carlo_var(book(futures(), AS_OF, UNITS), returns(20), n_paths=100).var)
