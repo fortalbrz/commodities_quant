@@ -3,7 +3,7 @@
 UV ?= uv
 RUN := $(UV) run
 
-.PHONY: help sync fmt lint typecheck test check ci cov live graph build dist-check serve clean publish notebooks nb-01 nb-02 nb-03 nb-04 nb-05 nb-06 nb-07 nb-08
+.PHONY: help sync fmt lint typecheck test check ci cov live graph build dist-check serve clean publish notebooks nb-01 nb-02 nb-03 nb-04 nb-05 nb-06 nb-07 nb-08 nb-09
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -59,7 +59,10 @@ nb-07: ## notebooks/07_relationships.ipynb (offline, about 40 s; COMMODITIES_QUA
 nb-08: ## notebooks/08_deseasonalization.ipynb (offline, about 20 s)
 	$(NB)/08_deseasonalization.py
 
-notebooks: nb-01 nb-02 nb-03 nb-04 nb-05 nb-06 nb-07 nb-08 ## Rebuild every notebook
+nb-09: ## notebooks/09_gallery.ipynb (offline, about 60 s)
+	$(NB)/09_gallery.py
+
+notebooks: nb-01 nb-02 nb-03 nb-04 nb-05 nb-06 nb-07 nb-08 nb-09 ## Rebuild every notebook
 
 # ---- knowledge graph: scope to src/ ----
 graph: ## Build the graphify knowledge graph of src/
