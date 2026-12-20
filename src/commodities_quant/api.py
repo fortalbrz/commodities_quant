@@ -23,6 +23,7 @@ import pandas as pd
 
 from commodities_quant import __version__
 from commodities_quant.backend import array_module, gpu_available
+from commodities_quant.cointegration import JOHANSEN_MAX_SERIES
 from commodities_quant.config import Settings, load_settings
 from commodities_quant.errors import (
     BackendError,
@@ -33,6 +34,7 @@ from commodities_quant.errors import (
     DependencyError,
 )
 from commodities_quant.rolls import MAX_DEPTH
+from commodities_quant.services import MAX_BOOTSTRAP, MAX_K_AR_DIFF, MAX_LAG
 
 try:
     import uvicorn
@@ -86,6 +88,40 @@ STATUS: tuple[tuple[type[Exception], int], ...] = (
     (ContractError, 400),
     (BackendError, 400),
 )
+
+
+Asset = Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class LeadLagBody(BaseModel):
+    """``POST /v1/leadlag``: :func:`~commodities_quant.services.leadlag_run` arguments (positive lag: x leads)."""
+
+    x: Asset
+    y: Asset
+    max_lag: int = Field(10, ge=1, le=MAX_LAG)
+    depth: BodyDepth = 1
+
+
+class CointBody(BaseModel):
+    """``POST /v1/cointegration``: :func:`~commodities_quant.services.coint_run` arguments (stored levels)."""
+
+    assets: list[Asset] = Field(min_length=2, max_length=JOHANSEN_MAX_SERIES)
+    det_order: Literal[0, 1] = 0
+    k_ar_diff: int | None = Field(None, ge=0, le=MAX_K_AR_DIFF)
+    bootstrap: int = Field(399, ge=0, le=MAX_BOOTSTRAP)
+    seed: int = Field(0, ge=0)
+    hedge: Literal["dols", "fmols", "ccr", "ols", "johansen"] = "dols"
+    depth: BodyDepth = 1
+    device: Device = None
+
+
+class UnitRootBody(BaseModel):
+    """``POST /v1/unitroot``: :func:`~commodities_quant.services.unitroot_run` arguments."""
+
+    asset: Asset
+    on: Literal["levels", "returns"] = "levels"
+    trend: Literal["c", "ct"] = "c"
+    depth: BodyDepth = 1
 
 
 class BacktestBody(BaseModel):
@@ -434,6 +470,51 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
             out["grid"] = jsonable({"k": body.grid.k, "t": body.grid.t})
             out["vols"] = jsonable(np.asarray(vs.vol(k, t)))
         return out
+
+    @app.post("/v1/leadlag")
+    def leadlag(body: LeadLagBody) -> dict[str, Any]:
+        run = services.leadlag_run(cfg, body.x, body.y, max_lag=body.max_lag, depth=body.depth)
+        return {
+            "assets": run.assets,
+            "n": run.n,
+            "ccf": jsonable(asdict(run.ccf)),
+            "hy": jsonable(asdict(run.hy)),
+            "granger": jsonable(asdict(run.granger)) if run.granger is not None else None,
+        }
+
+    @app.post("/v1/cointegration")
+    def cointegration(body: CointBody) -> dict[str, Any]:
+        run = services.coint_run(cfg, body.assets, det_order=body.det_order, k_ar_diff=body.k_ar_diff,
+                                 bootstrap=body.bootstrap, seed=body.seed, hedge=body.hedge, depth=body.depth,
+                                 device=body.device)  # fmt: skip
+        jo, ratio = run.johansen, run.hedge
+        johansen: dict[str, Any] = {k: v for k, v in asdict(jo).items() if k not in {"beta", "alpha"}}
+        johansen["beta"] = to_records(jo.beta.reset_index(names="asset"))
+        johansen["alpha"] = to_records(jo.alpha.reset_index(names="asset"))
+        hedge: dict[str, Any] = {
+            k: v for k, v in asdict(ratio).items() if k != "spread"
+        }  # statistics only, never the series
+        hedge["beta"], hedge["se"] = ratio.beta.to_dict(), ratio.se.to_dict()  # keyed by asset
+        eg = {k: v for k, v in asdict(run.eg).items() if k != "residual"} if run.eg is not None else None
+        return {
+            "assets": run.assets,
+            "n": run.n,
+            "johansen": jsonable(johansen),
+            "hedge": jsonable(hedge),
+            "eg": jsonable(eg),
+            "po": jsonable(asdict(run.po)) if run.po is not None else None,
+        }
+
+    @app.post("/v1/unitroot")
+    def unitroot(body: UnitRootBody) -> dict[str, Any]:
+        run = services.unitroot_run(cfg, body.asset, on=body.on, trend=body.trend, depth=body.depth)
+        return {
+            "asset": run.asset,
+            "on": run.on,
+            "n": run.n,
+            "verdict": run.verdict,
+            "tests": to_records(run.table.reset_index(names="test")),
+        }
 
     @app.post("/v1/risk")
     def risk(body: RiskBody) -> dict[str, Any]:

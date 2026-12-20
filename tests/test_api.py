@@ -490,3 +490,68 @@ def test_serve_port_out_of_range_exit_2(monkeypatch, tmp_path) -> None:
     cfg.write_text('data_dir = "data"\n', encoding="utf-8")
     for port in ("70000", "0", "-1"):
         assert CliRunner().invoke(cli.app, ["serve", "--port", port, "--config", str(cfg)]).exit_code == 2
+
+
+# --- relationships (M6) -------------------------------------------------------------------------------------------
+
+
+def test_leadlag_route(client) -> None:
+    response = client.post("/v1/leadlag", json={"x": "ZS", "y": "ZM", "max_lag": 5})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["assets"] == ["ZS", "ZM"]
+    assert set(body["ccf"]) >= {"lags", "ccf", "best_lag", "pvalue", "llr", "n"}
+    assert len(body["ccf"]["lags"]) == len(body["hy"]["corr"]) == 11
+    assert set(body["granger"]) == {"lag", "f_xy", "p_xy", "f_yx", "p_yx", "n"}
+
+
+def test_cointegration_route(client) -> None:
+    response = client.post("/v1/cointegration", json={"assets": ["ZS", "ZM"], "bootstrap": 19, "k_ar_diff": 1})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    jo = body["johansen"]
+    assert len(jo["trace"]) == 2
+    assert jo["bootstrap"] in {0, 19}
+    assert set(jo["beta"][0]) == {"asset", "ci1", "ci2"}
+    assert body["hedge"]["method"] == "dols"
+    assert set(body["hedge"]["beta"]) == {"ZM"}
+    assert "spread" not in body["hedge"]  # the series is not returned, only its statistics
+    assert body["eg"] is not None
+    assert body["po"] is not None
+
+
+def test_unitroot_route(client) -> None:
+    response = client.post("/v1/unitroot", json={"asset": "ZS", "on": "returns", "trend": "ct"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [r["test"] for r in body["tests"]] == ["adf", "dfgls", "pp", "kpss", "za"]
+    assert body["verdict"] in {"stationary", "unit root", "inconclusive"}
+
+
+@pytest.mark.parametrize(
+    ("route", "payload"),
+    [
+        ("/v1/leadlag", {"x": "ZS", "y": "ZM", "max_lag": 61}),
+        ("/v1/leadlag", {"x": "ZS", "y": "ZM", "depth": 0}),
+        ("/v1/cointegration", {"assets": ["ZS"] * 13}),
+        ("/v1/cointegration", {"assets": ["ZS"]}),
+        ("/v1/cointegration", {"assets": ["ZS", "ZM"], "bootstrap": 10_000}),
+        ("/v1/cointegration", {"assets": ["ZS", "ZM"], "det_order": -1}),
+        ("/v1/cointegration", {"assets": ["ZS", "ZM"], "k_ar_diff": 25}),
+        ("/v1/cointegration", {"assets": ["ZS", "ZM"], "hedge": "nope"}),
+        ("/v1/unitroot", {"asset": "ZS", "trend": "n"}),
+        ("/v1/unitroot", {"asset": "ZS", "on": "prices"}),
+    ],
+)
+def test_relationship_bounds_422(client, route, payload) -> None:
+    assert client.post(route, json=payload).status_code == 422
+
+
+def test_relationship_errors(client, monkeypatch) -> None:
+    assert client.post("/v1/leadlag", json={"x": "ZS", "y": "GC"}).status_code == 404
+    assert client.post("/v1/unitroot", json={"asset": "QQ"}).status_code == 400
+    assert client.post("/v1/leadlag", json={"x": "ZS", "y": "ZS"}).status_code == 400
+    monkeypatch.setitem(sys.modules, "arch.unitroot", None)
+    missing = client.post("/v1/unitroot", json={"asset": "ZS"})
+    assert missing.status_code == 501
+    assert "commodities-quant[stats]" in missing.json()["detail"]
