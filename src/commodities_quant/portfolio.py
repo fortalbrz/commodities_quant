@@ -8,6 +8,7 @@ that mixes roots (returns) and spreads (price units) gets each in its own units.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import overload
 
 import numpy as np
@@ -301,3 +302,114 @@ def portfolio_positions(
             if var > 0:
                 out[t] = np.where(live, p * daily / np.sqrt(var), np.nan)
     return pd.DataFrame(out, index=panel.pnl.index, columns=panel.pnl.columns).where(panel.traded)
+
+
+def buffer(positions: pd.DataFrame, band: float = 0.10) -> pd.DataFrame:
+    """No-trade band: hold the position until the target leaves ``+-band`` of itself, then trade to the nearest edge.
+
+    For a target ``x`` the band is ``[x (1 - band), x (1 + band)]`` (ordered for negative ``x``); the held position is
+    clipped into it, so a small move costs nothing and a large one is only followed to the edge. The first position is
+    the target. NaN targets (no decision, e.g. a closed market) stay NaN and leave the held position as it was.
+
+    Args:
+        positions: Target positions (date x asset).
+        band: Half-width relative to the target, in ``[0, 1)``.
+
+    Returns:
+        A new frame.
+
+    Raises:
+        ConfigError: If ``band`` is outside ``[0, 1)``.
+    """
+    if not 0.0 <= band < 1.0:
+        raise ConfigError(f"band must be in [0, 1), got {band}")
+    x = positions.to_numpy(dtype=float)
+    out = np.full_like(x, np.nan)
+    held = np.full(x.shape[1], np.nan)
+    for t in range(len(x)):
+        row = x[t]
+        ok = np.isfinite(row)
+        a, b = row * (1.0 - band), row * (1.0 + band)
+        lo, hi = np.minimum(a, b), np.maximum(a, b)
+        new = np.where(np.isfinite(held), np.clip(held, lo, hi), row)
+        held = np.where(ok, new, held)
+        out[t] = np.where(ok, new, np.nan)
+    return pd.DataFrame(out, index=positions.index, columns=positions.columns)
+
+
+def _per_asset(limit: float | Mapping[str, float], columns: pd.Index) -> np.ndarray:
+    if isinstance(limit, Mapping):
+        return np.array([float(limit.get(str(c), np.inf)) for c in columns])
+    return np.full(len(columns), float(limit))
+
+
+def _rates(rates: float | Mapping[str, float], columns: pd.Index) -> np.ndarray:
+    if isinstance(rates, Mapping):
+        missing = [str(c) for c in columns if str(c) not in rates]
+        if missing:
+            raise ConfigError(f"no margin rate for {', '.join(missing)}")
+    return _per_asset(rates, columns)
+
+
+def margin_usage(positions: pd.DataFrame, panel: AssetPanel, rates: float | Mapping[str, float]) -> pd.Series:
+    """Margin used per date: ``sum |position| * rate`` as a fraction of capital (positions carried over closed days).
+
+    Args:
+        positions: Date x asset positions (multiples of capital in notional).
+        panel: The assets (its ``traded`` mask carries positions over holidays).
+        rates: Initial margin as a fraction of notional: one number or asset -> rate (every asset needs one).
+
+    Returns:
+        Series on the panel index; a rate mapping that misses an asset of the positions raises ``ConfigError``.
+    """
+    pos = carry_untraded(positions.reindex(index=panel.pnl.index, columns=panel.pnl.columns), panel.traded)
+    r = _rates(rates, pos.columns)
+    return pd.Series(np.nan_to_num(pos.abs().to_numpy()) @ r, index=pos.index, name="margin")
+
+
+def apply_limits(
+    positions: pd.DataFrame,
+    panel: AssetPanel,
+    max_position: float | Mapping[str, float] | None = None,
+    max_gross: float | None = None,
+    margin: float | Mapping[str, float] | None = None,
+    max_margin: float | None = None,
+) -> pd.DataFrame:
+    """Cap positions: per asset first, then scale the whole row down so gross exposure and margin fit.
+
+    Positions of closed markets count towards the book (they are carried) but are not rewritten, so a row scaled on a
+    holiday leaves the closed asset's carried position at its old size.
+
+    Args:
+        positions: Target positions (multiples of capital in notional).
+        panel: The assets.
+        max_position: Largest ``|position|``: one number or asset -> cap (assets not listed are uncapped).
+        max_gross: Largest ``sum |position|`` (> 0).
+        margin: Initial margin rates (see :func:`margin_usage`); required with ``max_margin``.
+        max_margin: Largest margin use as a fraction of capital (> 0).
+
+    Returns:
+        A new frame (NaN stays NaN).
+
+    Raises:
+        ConfigError: On a non-positive limit, or ``max_margin`` without ``margin``.
+    """
+    if max_position is not None and np.any(_per_asset(max_position, positions.columns) < 0):
+        raise ConfigError("max_position must be >= 0")
+    if max_gross is not None and not max_gross > 0:
+        raise ConfigError(f"max_gross must be > 0, got {max_gross}")
+    if max_margin is not None and (margin is None or not max_margin > 0):
+        raise ConfigError("max_margin needs margin rates and must be > 0")
+    out = positions.reindex(index=panel.pnl.index, columns=panel.pnl.columns).astype(float)
+    if max_position is not None:
+        cap = _per_asset(max_position, out.columns)
+        out = out.clip(lower=-cap, upper=cap, axis=1)
+    carried = np.nan_to_num(carry_untraded(out, panel.traded).to_numpy())
+    scale = np.ones(len(out))
+    if max_gross is not None:
+        gross = np.abs(carried).sum(axis=1)
+        scale = np.minimum(scale, np.where(gross > max_gross, max_gross / np.where(gross > 0, gross, 1.0), 1.0))
+    if max_margin is not None and margin is not None:
+        used = np.abs(carried) @ _rates(margin, out.columns)
+        scale = np.minimum(scale, np.where(used > max_margin, max_margin / np.where(used > 0, used, 1.0), 1.0))
+    return out.mul(scale, axis=0)
