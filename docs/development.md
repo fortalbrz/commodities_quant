@@ -108,6 +108,21 @@ Positions are `vol_target(ts_sign(score), panel)` or `vol_target(cs_rank(risk_ad
 - Too few rows (also for the lags), a constant or a collinear input give NaN and one warning; only a request that
   cannot be interpreted raises `ConfigError`. `LEADLAG_GPU_PAYS` and `JOHANSEN_GPU_PAYS` stay False until benchmarked on an idle GPU.
 
+## Deseasonalization
+- Single series: `harmonic_seasonal` works in calendar time (`u = (date - 2000-01-01) / 365.25`), so gaps and
+  holidays do not move the phase; MSTL and the unobserved-components model count rows (252 a year). Fit on
+  differences (the default): on a random walk a level fit finds a larger, spurious seasonal. Two years at least.
+- Curves: the seasonal is a premium per delivery month, read from the contract code (CLF27 delivers in January),
+  never per calendar date or per nearby position. `seasonal_premium` needs three contracts and two delivery months on
+  a date; other dates are skipped and counted. A listed month never observed is NaN, not zero.
+- Signals use `expanding_harmonic` / `expanding_premium` (estimates from earlier dates only); the full-sample fits look
+  ahead. `tests/test_curve_seasonality.py::test_expanding_premium_no_lookahead` pins it.
+- Driscoll-Kraay standard errors assume the dependence across dates dies out within the bandwidth (a tenth of the
+  dates). Contract deviations that last a contract's whole life still make them somewhat optimistic.
+- `seasonal_pca` interpolates linearly in τ within a date and never across dates; its default grid stops at 1.5
+  years so that curves listed about two years out bracket every point.
+- `DESEASON_GPU_PAYS` and `CURVE_SEASON_GPU_PAYS` stay False until benchmarked on an idle GPU.
+
 ## GPU
 - `uv sync --all-extras` installs CuPy (`gpu` extra, CUDA 13). Check: `uv run python -c "import commodities_quant as cq; print(cq.gpu_available())"`.
 - Tests: GPU parity tests run when a device is usable and skip otherwise; the CPU fallback is always tested with fakes.

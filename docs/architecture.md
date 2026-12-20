@@ -35,7 +35,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 |---|---|---|
 | `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError` (→ `UnitError`), `ContractError`, `DataNotFoundError`, `DependencyError`. | M0, M1a, M2, M5 |
 | `backend.py` | `array_module(device)`, `gpu_available()`, `to_numpy()`; device precedence argument > `COMMODITIES_QUANT_DEVICE` > `auto`. | M0 |
-| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`, `iv`, `risk`, `leadlag`, `coint`, `unitroot`, `serve`; argument parsing and printing over `services`. | M1a, M1b, M2, M3, M4, M5, M6 |
+| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`, `iv`, `risk`, `leadlag`, `coint`, `unitroot`, `deseason`, `curve-season`, `serve`; argument parsing and printing over `services`. | M1a, M1b, M2, M3, M4, M5, M6, M7 |
 | `config.py` | `Settings` (TOML + env): `data_dir`, `device`, provider options, instruments; `load_settings`. | M1a |
 | `calendars.py` | Exchange holiday calendars `us`, `b3`, `weekdays`. | M1a |
 | `contracts.py` | `ContractSpec`, parametric `ExpiryRule`, `RollRule`, `Mirror`, month codes, symbol templates, listing. | M1a, M1b |
@@ -63,12 +63,23 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `surface.py` | `VolSurface` (linear in k, linear in total variance across expiries), `vol_surface`, `arbitrage()`. | M4 |
 | `risk.py` | `Book`, `book`, `risk_returns`, `revalue`, `var_es`; historical, parametric and Monte Carlo VaR/ES. | M4 |
 | `services.py` | Orchestration shared by the CLI and the API: stored data by `Settings`, panels, risk dates; `DataNotFoundError` for absent stored data. | M5 |
-| `api.py` | FastAPI app on 127.0.0.1 (`api` extra): `/v1` routes over `services`, records JSON, error mapping, request limits. | M5, M6 |
+| `api.py` | FastAPI app on 127.0.0.1 (`api` extra): `/v1` routes over `services`, records JSON, error mapping, request limits. | M5, M6, M7 |
 | `leadlag.py` | Prewhitened cross-correlation with a robust (shared-volatility) Šidák p-value, lead-lag matrix (one matrix product per lag on `xp`), Hayashi-Yoshida, Granger, `var_order`. | M6 |
 | `unitroot.py` | `unit_root` (ADF, DF-GLS, PP, KPSS, Zivot-Andrews from `arch`) and `verdict`. | M6 |
 | `cointegration.py` | `hedge_ratio` (DOLS, FM-OLS, CCR, OLS, Johansen), `phillips_ouliaris`, `kalman_hedge`, `johansen` with a wild bootstrap batched on `xp`. | M6 |
+| `deseasonalize.py` | `harmonic_seasonal` (calendar-time Fourier on differences, BIC, batched on `xp`), `expanding_harmonic`, `mstl`, `unobserved_seasonal`, `seasonality_tests`, `season_verdict`. | M7 |
+| `curve_seasonality.py` | `seasonal_premium` by delivery month (per-date level and slope projected out, Driscoll-Kraay se), `expanding_premium`, `deseasonalize_curve`, `sorensen` (state space), `constant_maturity`, `seasonal_pca`. | M7 |
 
 ## Decisions log
+- 2026-12-20 — Deseasonalization (M7): a curve's seasonal is a premium per **delivery month** shared by every
+  contract, estimated after projecting each date's level and slope out of the log prices (Borovkova-Geman with a
+  slope), not a calendar seasonal per contract: nearby series roll through delivery months and give seasonals that
+  disagree. Month dummies enter as orthonormal sum-to-zero contrasts (a pseudo-inverse of the full dummies inverted
+  rounding noise); months never observed are NaN. Driscoll-Kraay errors use a tenth of the dates as bandwidth
+  (fixed-b): the rule-of-thumb bandwidth covered 62 % in simulations with persistent contract deviations. Single
+  series default to a harmonic regression in calendar time on differences (levels on a random walk fit spurious
+  seasonals); MSTL and unobserved components (statsmodels) for seasonals that drift. The Sørensen model is a
+  statsmodels `MLEModel`; its arrays keep the parameters' dtype so complex-step standard errors are right.
 - 2026-12-20 — Relationships (M6): statsmodels and `arch` (one new dependency of the `stats` extra) for the tests
   whose p-values need published response surfaces; in-house NumPy/CuPy where neither does it well (prewhitened CCF
   with a Šidák p-value, the lead-lag matrix, Hayashi-Yoshida, Johansen and its wild bootstrap, the Kalman hedge).

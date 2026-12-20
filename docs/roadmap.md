@@ -46,5 +46,10 @@ written.
   services, CLI `leadlag / coint / unitroot`, API routes; notebook 07.
   Spec: [relationships](superpowers/specs/2026-12-20-relationships-design.md) ·
   plan: [plan](superpowers/plans/2026-12-20-relationships.md).
-- [ ] **M7 — Deseasonalization**: seasonal adjustment of time series and of futures curves across contracts.
-  Research: [state of the art](research/2026-12-20-deseasonalization-sota.md).
+- [x] **M7 — Deseasonalization**: harmonic regression in calendar time (batched, BIC, expanding without
+  look-ahead), MSTL, unobserved components and seasonality tests for single series; for futures curves a seasonal
+  premium per delivery month from every contract (Driscoll-Kraay errors, month or Fourier basis, expanding), the
+  Sørensen two-factor model and constant-maturity PCA; services, CLI `deseason / curve-season`, API routes;
+  notebook 08. Research: [state of the art](research/2026-12-20-deseasonalization-sota.md) ·
+  Spec: [deseasonalization](superpowers/specs/2026-12-20-deseasonalization-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-deseasonalization.md).
