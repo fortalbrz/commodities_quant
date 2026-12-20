@@ -19,18 +19,28 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from commodities_quant.backend import array_module, to_numpy
 from commodities_quant.errors import ConfigError
+from commodities_quant.performance import PERIODS_PER_YEAR, cummax
 from commodities_quant.special import erfc, norm_cdf, norm_ppf
 
 logger = logging.getLogger(__name__)
 
 #: Euler-Mascheroni constant (expected maximum of normal trials).
 EULER_GAMMA = 0.5772156649015329
+
+#: Whether the GPU beat the CPU end to end for the bootstrap in the recorded benchmark
+#: (``scripts/bench_validation.py``). ``device=None`` runs on ``"auto"`` when True, on ``"cpu"`` otherwise.
+VALIDATION_GPU_PAYS = False
+
+#: Memory budget (bytes) of one chunk of bootstrap replicates; results do not depend on it.
+_BYTES_BUDGET = 2**28
 
 
 def _scalar(out: Any, *inputs: Any) -> Any:
@@ -338,3 +348,357 @@ def hlz_hurdle(n_tests: int, level: float = 0.05) -> float:
     if not 0 < level < 1:
         raise ConfigError(f"level must be in (0, 1), got {level}")
     return float(-norm_ppf(level / (2.0 * n_tests), np))
+
+
+# --- the stationary bootstrap -------------------------------------------------------------------------------------
+
+
+def _resolve(device: str | None) -> ModuleType:
+    if device is None:
+        return array_module("auto" if VALIDATION_GPU_PAYS else "cpu")
+    return array_module(device)
+
+
+def _default_block(n_obs: int) -> int:
+    """Mean block length of the stationary bootstrap: ``max(2, round(n ** (1/3)))`` (a rule of thumb)."""
+    return max(2, round(n_obs ** (1.0 / 3.0)))
+
+
+def _rows(seed: int, first: int, stop: int, n_obs: int, mean_block: float) -> np.ndarray:
+    """Replicates ``first .. stop - 1`` of the stationary bootstrap, each drawn from its own ``SeedSequence`` child.
+
+    A replicate depends only on ``(seed, its number, n_obs, mean_block)``, so results do not depend on how replicates
+    are chunked or spread over workers, and every device gets the same indices.
+    """
+    p = min(1.0, 1.0 / mean_block)
+    t = np.arange(n_obs)
+    out = np.empty((stop - first, n_obs), dtype=np.int64)
+    for row, b in enumerate(range(first, stop)):
+        rng = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(b,)))
+        start = rng.integers(0, n_obs, size=n_obs)
+        jump = rng.random(n_obs) < p
+        jump[0] = True
+        last = np.maximum.accumulate(np.where(jump, t, 0))  # where the current block began
+        out[row] = (start[last] + t - last) % n_obs
+    return out
+
+
+def stationary_indices(n_obs: int, n_boot: int, mean_block: float, seed: int) -> np.ndarray:
+    """Politis-Romano stationary-bootstrap resamples: blocks of geometric length, wrapping around the sample.
+
+    Args:
+        n_obs: Length of the series (>= 1).
+        n_boot: Number of resamples (>= 1).
+        mean_block: Mean block length (>= 1; 1 is the i.i.d. bootstrap).
+        seed: Seed; replicate ``b`` depends only on ``(seed, b)``.
+
+    Returns:
+        Row indices ``(n_boot, n_obs)``, int64, in ``[0, n_obs)``.
+
+    Raises:
+        ConfigError: On ``n_obs < 1``, ``n_boot < 1`` or ``mean_block < 1``.
+    """
+    if n_obs < 1 or n_boot < 1 or not mean_block >= 1:
+        raise ConfigError(f"need n_obs >= 1, n_boot >= 1 and mean_block >= 1, got {n_obs}, {n_boot}, {mean_block}")
+    return _rows(seed, 0, n_boot, n_obs, mean_block)
+
+
+def _chunk_size(n_obs: int, max_bytes: int) -> int:
+    """Replicates per chunk: indices, flat indices, counts and weights are four ``(chunk, n_obs)`` 8-byte arrays."""
+    return max(1, max_bytes // (32 * n_obs))
+
+
+def _weights(idx: np.ndarray) -> np.ndarray:
+    """Resample count matrix / n: ``weights @ x`` is the mean of every resample of ``x``."""
+    b, n = idx.shape
+    flat = (np.arange(b)[:, None] * n + idx).ravel()
+    return np.bincount(flat, minlength=b * n).reshape(b, n) / float(n)
+
+
+def _boot_means(x: np.ndarray, n_boot: int, mean_block: float, seed: int, xp: ModuleType, max_bytes: int) -> np.ndarray:
+    """Mean of every column of ``x`` over every resample: ``(n_boot, K)``; one matrix product per chunk on ``xp``."""
+    n = x.shape[0]
+    xd = xp.asarray(x)
+    step = _chunk_size(n, max_bytes)
+    parts = []
+    for first in range(0, n_boot, step):
+        stop = min(first + step, n_boot)
+        w = xp.asarray(_weights(_rows(seed, first, stop, n, mean_block)))
+        parts.append(to_numpy(w @ xd))
+    return np.concatenate(parts, axis=0)
+
+
+@dataclass(frozen=True)
+class _Sample:
+    """The common sample of several trials: the rows where every kept column is finite."""
+
+    values: np.ndarray
+    columns: list[Any]
+    index: pd.Index
+
+
+def _common_sample(frame: pd.DataFrame) -> _Sample:
+    """Drop all-NaN and flat columns, then the rows where any remaining column is not finite (all logged)."""
+    kept = frame.loc[:, frame.notna().any(axis=0)]
+    if kept.shape[1] < frame.shape[1]:
+        logger.info("validation: %d column(s) with no finite value left out", frame.shape[1] - kept.shape[1])
+    kept = kept.replace([np.inf, -np.inf], np.nan)
+    rows = kept.notna().all(axis=1)
+    if not rows.all():
+        logger.info("validation: %d row(s) with a missing value left out (common sample)", int((~rows).sum()))
+    kept = kept.loc[rows]
+    flat = kept.nunique(dropna=True) < 2
+    if flat.any():
+        logger.info("validation: %d column(s) with no variance left out", int(flat.sum()))
+        kept = kept.loc[:, ~flat]
+    return _Sample(kept.to_numpy(dtype=float), list(kept.columns), kept.index)
+
+
+# --- Reality Check and SPA -----------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SPAResult:
+    """White's Reality Check and Hansen's SPA of the best of several trials against a benchmark.
+
+    Attributes:
+        best: Trial with the largest studentised statistic (None when undefined).
+        statistic_rc: ``max_k sqrt(n) mean(d_k)`` (White 2000).
+        statistic_spa: ``max(max_k sqrt(n) mean(d_k) / omega_k, 0)`` (Hansen 2005).
+        pvalue_rc: Reality Check p-value (unstudentised, null recentred at the sample mean).
+        p_lower: SPA p-value with the lower recentring (the most favourable to the trials).
+        p_consistent: SPA p-value with the consistent recentring (the one to read).
+        p_upper: SPA p-value with the upper recentring (the Reality Check's recentring, studentised).
+        n_boot: Bootstrap replicates.
+        mean_block: Mean block length of the stationary bootstrap.
+        n_obs: Rows in the common sample.
+        n_trials: Trials tested.
+    """
+
+    best: Any
+    statistic_rc: float
+    statistic_spa: float
+    pvalue_rc: float
+    p_lower: float
+    p_consistent: float
+    p_upper: float
+    n_boot: int
+    mean_block: float
+    n_obs: int
+    n_trials: int
+
+
+def _nan_spa(n_boot: int, mean_block: float, n_obs: int, n_trials: int) -> SPAResult:
+    nan = math.nan
+    return SPAResult(None, nan, nan, nan, nan, nan, nan, n_boot, mean_block, n_obs, n_trials)
+
+
+def reality_check(
+    returns: pd.DataFrame | pd.Series,
+    benchmark: Any = None,
+    n_boot: int = 2000,
+    mean_block: float | None = None,
+    seed: int = 0,
+    device: str | None = None,
+    max_bytes: int = _BYTES_BUDGET,
+) -> SPAResult:
+    """Does the best of the trials beat the benchmark once the search is accounted for?
+
+    Tests ``H0: no trial has a positive expected return over the benchmark`` with the stationary bootstrap:
+    White's Reality Check and Hansen's SPA (lower, consistent and upper p-values, ``p_lower <= p_consistent <=
+    p_upper``). The differential is ``returns - benchmark``; the sample is the rows where every trial is finite;
+    columns without variance are left out (logged). Degenerate inputs give NaN statistics.
+
+    Args:
+        returns: Daily net returns, one column per trial.
+        benchmark: Benchmark returns, one per row (default 0: the trials are tested for a positive mean).
+        n_boot: Bootstrap replicates (>= 2).
+        mean_block: Mean block length (default ``max(2, round(n ** (1/3)))``).
+        seed: Seed of the bootstrap (the same indices on every device).
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`VALIDATION_GPU_PAYS` else ``"cpu"``.
+        max_bytes: Memory budget of one chunk of replicates.
+
+    Returns:
+        The result.
+
+    Raises:
+        ConfigError: On ``n_boot < 2``, ``mean_block < 1`` or a benchmark of the wrong length.
+    """
+    if n_boot < 2:
+        raise ConfigError(f"n_boot must be >= 2, got {n_boot}")
+    if mean_block is not None and not mean_block >= 1:
+        raise ConfigError(f"mean_block must be >= 1, got {mean_block}")
+    frame = returns.to_frame() if isinstance(returns, pd.Series) else returns
+    if benchmark is not None:
+        bench = np.asarray(benchmark, dtype=float).ravel()
+        if bench.shape[0] != len(frame):
+            raise ConfigError(f"benchmark has {bench.shape[0]} values for {len(frame)} rows")
+        frame = frame.sub(bench, axis=0)
+    sample = _common_sample(frame)
+    n, k = sample.values.shape
+    block = float(mean_block) if mean_block is not None else float(_default_block(max(n, 1)))
+    if n < 3 or k < 1:
+        logger.warning("reality_check: %d row(s) and %d usable trial(s); statistics are NaN", n, k)
+        return _nan_spa(n_boot, block, n, k)
+    d = sample.values
+    dbar = d.mean(axis=0)
+    means = _boot_means(d, n_boot, block, seed, _resolve(device), max_bytes)
+    root = math.sqrt(n)
+    z = root * (means - dbar)  # the bootstrap null of root-n times the mean
+    omega = z.std(axis=0, ddof=1)
+    v = root * dbar
+    t_rc = float(v.max())
+    p_rc = float(np.mean(z.max(axis=1) >= t_rc))
+    stud = v / omega
+    t_spa = float(max(stud.max(), 0.0))
+    cut = math.sqrt(2.0 * math.log(math.log(n)))
+    g = {"p_lower": np.maximum(dbar, 0.0), "p_consistent": np.where(stud >= -cut, dbar, 0.0), "p_upper": dbar}
+    p = {
+        name: float(np.mean(np.maximum(((z + root * (dbar - gk)) / omega).max(axis=1), 0.0) > t_spa))
+        for name, gk in g.items()
+    }
+    return SPAResult(
+        best=sample.columns[int(np.argmax(stud))],
+        statistic_rc=t_rc,
+        statistic_spa=t_spa,
+        pvalue_rc=p_rc,
+        p_lower=p["p_lower"],
+        p_consistent=p["p_consistent"],
+        p_upper=p["p_upper"],
+        n_boot=n_boot,
+        mean_block=block,
+        n_obs=n,
+        n_trials=k,
+    )
+
+
+# --- bootstrap intervals -------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BootstrapCI:
+    """Percentile bootstrap intervals of the Sharpe ratio and the maximum drawdown of one return series.
+
+    Attributes:
+        sharpe: Annualised Sharpe ratio of the sample.
+        sharpe_lo: Lower bound of its interval.
+        sharpe_hi: Upper bound.
+        max_drawdown: Largest fall of the cumulative sum of returns from its running peak (peak floored at 0), positive.
+        dd_lo: Lower bound of its interval.
+        dd_hi: Upper bound.
+        sharpe_samples: Annualised Sharpe ratio of every resample.
+        dd_samples: Maximum drawdown of every resample.
+        level: Confidence level of the intervals.
+        n_boot: Bootstrap replicates.
+        mean_block: Mean block length of the stationary bootstrap.
+        n_obs: Returns used.
+    """
+
+    sharpe: float
+    sharpe_lo: float
+    sharpe_hi: float
+    max_drawdown: float
+    dd_lo: float
+    dd_hi: float
+    sharpe_samples: np.ndarray
+    dd_samples: np.ndarray
+    level: float
+    n_boot: int
+    mean_block: float
+    n_obs: int
+
+
+def _nan_ci(level: float, n_boot: int, block: float, n_obs: int) -> BootstrapCI:
+    nan, none = math.nan, np.empty(0)
+    return BootstrapCI(nan, nan, nan, nan, nan, nan, none, none, level, n_boot, block, n_obs)
+
+
+def _interval(x: np.ndarray, level: float) -> tuple[float, float]:
+    ok = x[np.isfinite(x)]
+    if ok.size == 0:
+        return math.nan, math.nan
+    lo, hi = np.quantile(ok, [(1.0 - level) / 2.0, 1.0 - (1.0 - level) / 2.0])
+    return float(lo), float(hi)
+
+
+def bootstrap_ci(
+    returns: Any,
+    n_boot: int = 2000,
+    mean_block: float | None = None,
+    level: float = 0.95,
+    seed: int = 0,
+    periods: int = PERIODS_PER_YEAR,
+    device: str | None = None,
+    max_bytes: int = _BYTES_BUDGET,
+) -> BootstrapCI:
+    """Percentile bootstrap intervals of the Sharpe ratio and the maximum drawdown of a return series.
+
+    The stationary bootstrap keeps the series' short-range dependence. The Sharpe ratio of every resample comes from
+    its first two moments (one matrix product); the drawdown from the resampled cumulative path. A non-finite return is
+    dropped (logged); fewer than 3 returns or no variance give NaN.
+
+    Args:
+        returns: Daily net returns of one trial.
+        n_boot: Bootstrap replicates (>= 1).
+        mean_block: Mean block length (default ``max(2, round(n ** (1/3)))``).
+        level: Confidence level in (0, 1).
+        seed: Seed of the bootstrap (the same indices on every device).
+        periods: Periods per year for the annualised Sharpe ratio.
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`VALIDATION_GPU_PAYS` else ``"cpu"``.
+        max_bytes: Memory budget of one chunk of replicates.
+
+    Returns:
+        The intervals, the sample values and the resample values.
+
+    Raises:
+        ConfigError: On ``n_boot < 1``, ``mean_block < 1`` or a level outside (0, 1).
+    """
+    if n_boot < 1:
+        raise ConfigError(f"n_boot must be >= 1, got {n_boot}")
+    if mean_block is not None and not mean_block >= 1:
+        raise ConfigError(f"mean_block must be >= 1, got {mean_block}")
+    if not 0 < level < 1:
+        raise ConfigError(f"level must be in (0, 1), got {level}")
+    r = np.asarray(returns, dtype=float).ravel()
+    finite = np.isfinite(r)
+    if not finite.all():
+        logger.info("bootstrap_ci: %d non-finite return(s) dropped", int((~finite).sum()))
+    r = r[finite]
+    n = int(r.size)
+    block = float(mean_block) if mean_block is not None else float(_default_block(max(n, 1)))
+    if n < 3 or not r.std(ddof=1) > 0:
+        logger.warning("bootstrap_ci: %d return(s) or no variance; the intervals are NaN", n)
+        return _nan_ci(level, n_boot, block, n)
+    root = math.sqrt(periods)
+    cum = np.cumsum(r)
+    point_dd = float((np.maximum(np.maximum.accumulate(cum), 0.0) - cum).max())
+    xp = _resolve(device)
+    rx = xp.asarray(r)
+    moments = xp.asarray(np.column_stack([r, r * r]))
+    sharpe_s: list[np.ndarray] = []
+    dd_s: list[np.ndarray] = []
+    step = _chunk_size(n, max_bytes)
+    for first in range(0, n_boot, step):
+        idx = _rows(seed, first, min(first + step, n_boot), n, block)
+        m = to_numpy(xp.asarray(_weights(idx)) @ moments)
+        var = (m[:, 1] - m[:, 0] ** 2) * n / (n - 1.0)
+        sharpe_s.append(np.where(var > 0, m[:, 0] / np.sqrt(np.where(var > 0, var, 1.0)) * root, np.nan))
+        paths = xp.cumsum(rx[xp.asarray(idx)], axis=1)
+        dd_s.append(to_numpy((xp.maximum(cummax(paths, xp), 0.0) - paths).max(axis=1)))
+    sharpe_all, dd_all = np.concatenate(sharpe_s), np.concatenate(dd_s)
+    s_lo, s_hi = _interval(sharpe_all, level)
+    d_lo, d_hi = _interval(dd_all, level)
+    return BootstrapCI(
+        sharpe=float(r.mean() / r.std(ddof=1) * root),
+        sharpe_lo=s_lo,
+        sharpe_hi=s_hi,
+        max_drawdown=point_dd,
+        dd_lo=d_lo,
+        dd_hi=d_hi,
+        sharpe_samples=sharpe_all,
+        dd_samples=dd_all,
+        level=level,
+        n_boot=n_boot,
+        mean_block=block,
+        n_obs=n,
+    )
