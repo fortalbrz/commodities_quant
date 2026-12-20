@@ -128,6 +128,84 @@ CELLS = [
     weeks (negative), and soybean meal hovers near zero. Blank cells are weeks without a usable pair of prices
     (reported, never filled); a root with none at all (SOY in the seed) is left out.
     """),
+    # ---------------------------------------------------------------------------------------------------------------
+    md("""
+    ---
+    ## 2. Spreads and seasonality  *(synthetic, seeded)*
+
+    **Question.** Does a spread follow the calendar, and how much of the pattern is stable enough to trade?
+
+    **Why synthetic.** Seasonality needs many years; the seed has one or two. These series plant a known pattern
+    (seed 7) so that the figure can be checked against the truth.
+
+    **Reading the figures.** The first shows a soybean-crush-like margin year by year: each thin line is one year
+    rebased to its first day (`seasonal_paths`), the band is the middle half of the years, and the latest year is
+    in orange. The second lays the monthly sums as a year x month grid (`seasonal_profile`: the bars on the right
+    are the mean across years).
+    """),
+    code("""
+    from commodities_quant.seasonality import seasonal_paths, seasonal_profile
+
+    rng = np.random.default_rng(7)
+    days = pd.bdate_range("2010-01-01", "2024-12-31")
+    doy = days.day_of_year.to_numpy()
+    noise = np.zeros(len(days))
+    for t in range(1, len(days)):  # a slow AR(1) wander so that years differ
+        noise[t] = 0.985 * noise[t - 1] + rng.normal(0, 0.12)
+    # A margin that is lowest in late January and highest in late July (USD per bushel), plus the wander.
+    margin = pd.Series(1.6 + 0.9 * np.sin(2 * np.pi * (doy - 120) / 365.25) + noise, index=days, name="margin")
+    paths = seasonal_paths(margin, by="dayofyear")
+    print(f"{paths.shape[1]} years x {paths.shape[0]} day-of-year buckets")
+    """),
+    code("""
+    # (c) The seasonal path of a crush-like margin, year by year.
+    paths_w = paths.ffill()  # carry a path over the days a year has no row (holidays)
+    last_year = paths_w.columns[-1]
+    past = paths_w.drop(columns=last_year)
+    q25, q50, q75 = (past.quantile(q, axis=1) for q in (0.25, 0.5, 0.75))
+    fig = fig_base(f"Crush margin by day of year: {past.shape[1]} earlier years and {last_year} (synthetic, seeded)",
+                   "Day of year", "Margin change since 1 January (USD / bu)")
+    for yr in past.columns:
+        fig.add_scatter(x=paths_w.index, y=past[yr], mode="lines", line=dict(width=0.8, color="rgba(138,143,152,0.35)"),
+                        hoverinfo="skip", showlegend=False)
+    fig.add_scatter(x=q75.index, y=q75, mode="lines", line=dict(width=0), hoverinfo="skip", showlegend=False)
+    fig.add_scatter(x=q25.index, y=q25, mode="lines", line=dict(width=0), fill="tonexty",
+                    fillcolor="rgba(37,125,224,0.22)", name="middle half of the years", hoverinfo="skip")
+    fig.add_scatter(x=q50.index, y=q50, mode="lines", line=dict(width=3, color=COLORS[0]), name="median path")
+    fig.add_scatter(x=paths_w.index, y=paths_w[last_year], mode="lines", line=dict(width=2.5, color=COLORS[1]),
+                    name=str(last_year))
+    fig.update_layout(hovermode="x")
+    show(fig, 460)
+    """),
+    code("""
+    # (d) Monthly sums as a year x month grid with the seasonal profile on the margin.
+    month_gain = np.where(days.month == 1, 0.02, np.where(days.month == 7, -0.01, 0.0))  # planted seasonal
+    n_in_month = pd.Series(1, index=days).groupby([days.year, days.month]).transform("size").to_numpy()
+    increments = pd.Series(month_gain / n_in_month + rng.normal(0, 0.003, len(days)), index=days)
+    grid = increments.groupby([increments.index.year, increments.index.month]).sum().unstack() * 100
+    profile = seasonal_profile(increments, by="month")
+    names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    bound = float(np.nanquantile(np.abs(grid.to_numpy()), 0.98))
+    fig = psub.make_subplots(rows=2, cols=1, row_heights=[0.8, 0.2], shared_xaxes=True, vertical_spacing=0.05)
+    fig.add_trace(go.Heatmap(z=grid.to_numpy(), x=names, y=grid.index, colorscale=SIGNED, zmid=0, zmin=-bound,
+                             zmax=bound, colorbar=dict(title="Monthly<br>sum (%)", len=0.75, y=0.62),
+                             hovertemplate="%{x} %{y}: %{z:.2f} %<extra></extra>"), row=1, col=1)
+    fig.add_trace(go.Bar(x=names, y=profile["mean"] * 100, marker_color=COLORS[0], name="mean across years",
+                         showlegend=False, hovertemplate="%{x}: %{y:.2f} % (mean of 15 years)<extra></extra>"),
+                  row=2, col=1)
+    fig.update_yaxes(title_text="Year", row=1, col=1)
+    fig.update_yaxes(title_text="Mean (%)", row=2, col=1)
+    fig.update_xaxes(title_text="Month", row=2, col=1)
+    fig.update_layout(title="Monthly returns by year, and their mean: the planted January and July effects stand "
+                            "out (synthetic, seeded)", hovermode="closest")
+    show(fig, 480)
+    """),
+    md("""
+    **What to see.** The median path climbs from a January low to a peak in mid-August and gives most of it back by
+    December; the latest year follows that shape but wanders from it, because a seasonal is a tendency, not a promise.
+    In the grid the January column is positive in 14 of 15 years and July negative in 12 of 15, the planted +2 % and
+    -1 % showing through the noise.
+    """),
 ]
 
 
