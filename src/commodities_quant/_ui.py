@@ -82,7 +82,7 @@ def log_handler() -> RichHandler:
 
 def _cell(value: Any, floatfmt: str) -> str:
     """One value as table text: ``nan`` for missing, dates without a midnight time, floats with ``floatfmt``."""
-    if value is None or value is pd.NaT:
+    if value is None or value is pd.NaT or value is pd.NA:
         return "nan"
     if isinstance(value, (pd.Timestamp, dt.datetime)):
         stamp = pd.Timestamp(value)
