@@ -836,6 +836,8 @@ def test_unitroot_command(seeded, tmp_path):
         ("unitroot", "ZS", "--trend", "n"),
         ("unitroot", "ZS", "--on", "prices"),
         ("unitroot", "QQ"),
+        ("coint", "ZS", "ZM", "--device", "bogus"),
+        ("leadlag", "ZS", "ZM", "--device", "bogus"),
     ],
 )
 def test_relationship_bad_options_exit_2(seeded, tmp_path, args):

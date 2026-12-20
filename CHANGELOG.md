@@ -18,8 +18,8 @@ First public release.
   performance statistics and a momentum parameter sweep (batched on the GPU when it pays).
 - **Options and risk**: Black-76 prices and Greeks, vectorised implied volatility, a volatility surface with
   calendar and butterfly checks, and historical, parametric and Monte Carlo VaR / ES of futures-and-options books.
-- **Relationships between series**: lead-lag (prewhitened cross-correlation with a Šidák p-value, a lead-lag matrix,
-  Hayashi-Yoshida across calendars, Granger), unit-root tests with a confirmatory verdict, and cointegration
+- **Relationships between series**: lead-lag (prewhitened cross-correlation with a Šidák p-value that holds under
+  shared volatility clustering, a lead-lag matrix, Hayashi-Yoshida across calendars, heteroskedasticity-robust Granger), unit-root tests with a confirmatory verdict, and cointegration
   (Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge ratios, Phillips-Ouliaris, a Kalman hedge);
   `commodities-quant leadlag / coint / unitroot` and the matching API routes. The `stats` extra adds `arch`.
 - **Interfaces**: the `commodities-quant` command line (extra `cli`), a local HTTP API on `127.0.0.1` (extra `api`,

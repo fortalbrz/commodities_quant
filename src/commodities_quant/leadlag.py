@@ -4,10 +4,13 @@ Sign convention everywhere: **a positive lag k means x leads y by k rows**, ``co
 returns, never on levels (integrated levels correlate at every lag). Lags count rows of the common dates; with gaps in
 the data a row is not a calendar session.
 
-Prewhitening follows Haugh (1976): each series gets its own AR(p) filter (OLS, p by BIC), and under the null of
-independent series the cross-correlations of the residuals are independent N(0, 1/n). The best of the 2L+1 lags is then
-judged by its Šidák p-value ``1 - (2 Φ(|r| √n) - 1)^(2L+1)``, so a lag is not significant only because it is the best of
-many. The lead-lag ratio (Huth and Abergel 2014) is ``Σ_{k>0} ccf² / Σ_{k<0} ccf²``: above 1, x leads.
+Prewhitening follows Haugh (1976): each series gets its own AR(p) filter (OLS, p by BIC). Each lag of the residuals'
+cross-correlation is then judged by the robust statistic ``t_k = Σ a b / sqrt(Σ a² b²)`` (``a = x[t-k]``, ``b = y[t]``;
+Dalla, Giraitis and Phillips 2022), N(0, 1) under independence even when the two series share their volatility, as
+related commodities do (``r √n`` then rejects several times too often). The best lag is the largest ``|t_k|``, judged by
+its Šidák p-value ``1 - (2 Φ(|t|) - 1)^(2L+1)``, so a lag is not significant only because it is the best of many. The
+lead-lag ratio (Huth and Abergel 2014) is ``Σ_{k>0} ccf² / Σ_{k<0} ccf²``: above 1, x leads. Granger's F tests use a
+heteroskedasticity-robust (White, HC1) covariance for the same reason.
 
 The cross-products of every pair at every lag are one matrix product per lag, on the device chosen by
 :func:`commodities_quant.array_module` (``device=None``: the GPU only when :data:`LEADLAG_GPU_PAYS`).
@@ -97,7 +100,14 @@ def sidak_pvalue(r: float, n: int, n_lags: int) -> float:
     """
     if not math.isfinite(r) or n <= 0:
         return math.nan
-    tail2 = math.erfc(abs(r) * math.sqrt(n) / math.sqrt(2.0))  # 2 * (1 - Φ(z))
+    return _sidak_z(abs(r) * math.sqrt(n), n_lags)
+
+
+def _sidak_z(z: float, n_lags: int) -> float:
+    """``1 - (2 Φ(|z|) - 1)^n_lags``: the largest of ``n_lags`` independent N(0, 1) statistics, in absolute value."""
+    if not math.isfinite(z):
+        return math.nan
+    tail2 = math.erfc(abs(z) / math.sqrt(2.0))  # 2 * (1 - Φ(z))
     if tail2 >= 1.0:
         return 1.0
     return -math.expm1(n_lags * math.log1p(-tail2))
@@ -147,8 +157,15 @@ class LeadLagMatrix:
     n: int
 
 
-def _cross(frame: pd.DataFrame, max_lag: int, device: str | None) -> tuple[np.ndarray, np.ndarray | None, int]:
-    """Cross-correlations of every pair at every lag: ``C[l, i, j] = corr(col_i[t - lag_l], col_j[t])``."""
+def _cross(
+    frame: pd.DataFrame, max_lag: int, device: str | None
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, int]:
+    """Cross-correlations and robust t statistics of every pair at every lag.
+
+    ``C[l, i, j] = corr(col_i[t - lag_l], col_j[t])`` and ``Z[l, i, j] = Σ a b / sqrt(Σ a² b²)`` with
+    ``a = col_i[t - lag_l]``, ``b = col_j[t]`` (demeaned): N(0, 1) under independence even when the two series share
+    their volatility (Dalla, Giraitis and Phillips 2022), where ``r √n`` is not.
+    """
     n = len(frame)
     limit = max(n // 4, 1)
     lag = max_lag
@@ -162,20 +179,26 @@ def _cross(frame: pd.DataFrame, max_lag: int, device: str | None) -> tuple[np.nd
         logger.warning(
             "lead-lag: %d common row(s)%s; NaN result", n, "" if np.all(std > 0) else " or a constant series"
         )
-        return lags, None, n
+        return lags, None, None, n
     xp = array_module(_device(device))
     zd = xp.asarray((z - z.mean(axis=0)) / std)
-    pos = xp.stack([zd[: n - k].T @ zd[k:] for k in range(lag + 1)]) / n  # lags 0..L
-    neg = xp.transpose(pos[1:][::-1], (0, 2, 1))  # lag -k of (i, j) is lag k of (j, i)
-    return lags, to_numpy(xp.concatenate([neg, pos])), n
+    sq = zd * zd
+
+    def both_signs(pos: Any) -> Any:  # lag -k of (i, j) is lag k of (j, i)
+        return xp.concatenate([xp.transpose(pos[1:][::-1], (0, 2, 1)), pos])
+
+    prod = both_signs(xp.stack([zd[: n - k].T @ zd[k:] for k in range(lag + 1)]))  # lags -L..L
+    squares = both_signs(xp.stack([sq[: n - k].T @ sq[k:] for k in range(lag + 1)]))
+    tstat = xp.where(squares > 0, prod / xp.sqrt(xp.where(squares > 0, squares, 1.0)), 0.0)
+    return lags, to_numpy(prod / n), to_numpy(tstat), n
 
 
-def _summary(lags: np.ndarray, ccf: np.ndarray, n: int) -> tuple[int, float, float, float]:
-    i = int(np.argmax(np.abs(ccf)))
-    best = float(ccf[i])
+def _summary(lags: np.ndarray, ccf: np.ndarray, tstat: np.ndarray) -> tuple[int, float, float, float]:
+    """Best lag (largest robust |t|), its correlation, its Šidák p-value and the lead-lag ratio."""
+    i = int(np.argmax(np.abs(tstat)))
     lead, lagged = float(np.sum(ccf[lags > 0] ** 2)), float(np.sum(ccf[lags < 0] ** 2))
     llr = lead / lagged if lagged > 0 else (math.inf if lead > 0 else math.nan)
-    return int(lags[i]), best, sidak_pvalue(best, n, len(lags)), llr
+    return int(lags[i]), float(ccf[i]), _sidak_z(float(tstat[i]), len(lags)), llr
 
 
 def cross_correlation(
@@ -195,12 +218,12 @@ def cross_correlation(
     """
     xs, ys = (_whiten(x)[0], _whiten(y)[0]) if prewhiten else (_clean(x), _clean(y))
     frame = pd.concat([xs.rename("x"), ys.rename("y")], axis=1, join="inner").dropna()
-    lags, cube, n = _cross(frame, max_lag, device)
+    lags, cube, tcube, n = _cross(frame, max_lag, device)
     band = 1.96 / math.sqrt(n) if n else math.nan
-    if cube is None:
+    if cube is None or tcube is None:
         return CcfResult(lags, np.full(len(lags), np.nan), band, 0, math.nan, math.nan, math.nan, n)
     ccf = cube[:, 0, 1]
-    best_lag, best_corr, pvalue, llr = _summary(lags, ccf, n)
+    best_lag, best_corr, pvalue, llr = _summary(lags, ccf, tcube[:, 0, 1])
     return CcfResult(lags, ccf, band, best_lag, best_corr, pvalue, llr, n)
 
 
@@ -210,7 +233,8 @@ def lead_lag_matrix(
     """Lead-lag of every pair of columns, from one matrix product per lag (batched on the GPU when it pays).
 
     Each column is prewhitened by its own AR filter (as :func:`cross_correlation`), then all columns are aligned on
-    their common dates; for two columns the result equals :func:`cross_correlation`.
+    their common dates; for two columns the result equals :func:`cross_correlation`. A constant column, or one with
+    fewer than :data:`MIN_PAIRS` rows, is left out (logged) and gets NaN rows and columns.
 
     Args:
         returns: One return series per column.
@@ -223,15 +247,22 @@ def lead_lag_matrix(
     """
     cols = list(returns.columns)
     parts = [(_whiten(returns[c])[0] if prewhiten else _clean(returns[c])).rename(c) for c in cols]
-    frame = pd.concat(parts, axis=1, join="inner").dropna()
-    lags, cube, n = _cross(frame, max_lag, device)
+    usable = [p for p in parts if len(p) >= MIN_PAIRS and np.ptp(p.to_numpy()) > 0]
+    dropped = [str(p.name) for p in parts if not any(p is u for u in usable)]
+    if dropped:  # one bad column must not empty every pair (non-stop batch)
+        logger.warning("lead-lag: column(s) %s constant or shorter than %d rows; NaN rows", dropped, MIN_PAIRS)
+    frame = pd.concat(usable, axis=1, join="inner").dropna() if usable else pd.DataFrame()
+    lags, cube, tcube, n = _cross(frame, max_lag, device)
     shape = (len(cols), len(cols))
     best_lag, best_corr, pvalue, llr = (np.full(shape, np.nan) for _ in range(4))
-    if cube is not None:
-        for i in range(len(cols)):
-            for j in range(len(cols)):
-                if i != j:
-                    best_lag[i, j], best_corr[i, j], pvalue[i, j], llr[i, j] = _summary(lags, cube[:, i, j], n)
+    if cube is not None and tcube is not None:
+        where = [cols.index(c) for c in frame.columns]
+        for a, i in enumerate(where):
+            for b, j in enumerate(where):
+                if a != b:
+                    best_lag[i, j], best_corr[i, j], pvalue[i, j], llr[i, j] = _summary(
+                        lags, cube[:, a, b], tcube[:, a, b]
+                    )
 
     def frame_of(values: np.ndarray) -> pd.DataFrame:
         return pd.DataFrame(values, index=cols, columns=cols)
@@ -347,14 +378,19 @@ def _ssr(design: np.ndarray, target: np.ndarray) -> float:
 
 
 def _f_test(own: np.ndarray, other: np.ndarray, p: int) -> tuple[float, int]:
-    """F statistic of the ``p`` lags of ``other`` in the regression of ``own`` on a constant and both lags."""
+    """Robust (HC1) Wald F of the ``p`` lags of ``other`` in the regression of ``own``, and its denominator df.
+
+    The regression has a constant and ``p`` lags of both series.
+    """
     target = own[p:]
-    ones = np.ones((len(target), 1))
-    restricted = np.hstack([ones, _lagged(own, p, p)])
-    full = np.hstack([restricted, _lagged(other, p, p)])
-    ssr_r, ssr_u = _ssr(restricted, target), _ssr(full, target)
-    dof = len(target) - full.shape[1]
-    return ((ssr_r - ssr_u) / p) / (ssr_u / dof), dof
+    design = np.hstack([np.ones((len(target), 1)), _lagged(own, p, p), _lagged(other, p, p)])
+    rows, cols = design.shape
+    bread = np.linalg.pinv(design.T @ design)
+    coef = bread @ (design.T @ target)
+    resid = target - design @ coef
+    cov = bread @ ((design * (resid**2)[:, None]).T @ design) @ bread * rows / (rows - cols)
+    b, v = coef[cols - p :], cov[cols - p :, cols - p :]
+    return float(b @ np.linalg.lstsq(v, b, rcond=None)[0]) / p, rows - cols
 
 
 def var_order(z: np.ndarray, max_lag: int) -> int:
@@ -384,8 +420,9 @@ def var_order(z: np.ndarray, max_lag: int) -> int:
 def granger(x: pd.Series, y: pd.Series, max_lag: int = 10) -> GrangerResult:
     """Granger causality between two return series, both ways (``stats`` extra: scipy for the F distribution).
 
-    The VAR order is chosen by BIC over ``1..max_lag`` on the common dates; each direction is the F test of the other
-    series' lags (the ``ssr_ftest`` of statsmodels' ``grangercausalitytests``).
+    The VAR order is chosen by BIC over ``1..max_lag`` on the common dates; each direction is the Wald F test of the
+    other series' lags with a heteroskedasticity-robust (HC1) covariance, so shared volatility clustering does not
+    make it reject too often.
 
     Args:
         x: Returns of the candidate cause.

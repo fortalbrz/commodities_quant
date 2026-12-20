@@ -223,17 +223,29 @@ def test_granger_direction() -> None:
 
 
 def test_granger_matches_statsmodels() -> None:
-    from statsmodels.tsa.stattools import grangercausalitytests
+    """Each direction equals statsmodels' HC1 Wald F test of the other series' lags."""
+    import statsmodels.api as sm
 
     x, y = _granger_pair()
     res = leadlag.granger(x, y, max_lag=6)
-    data = pd.concat([y, x], axis=1).to_numpy()
-    f_xy = grangercausalitytests(data, maxlag=[res.lag])[res.lag][0]["ssr_ftest"]
-    f_yx = grangercausalitytests(data[:, ::-1], maxlag=[res.lag])[res.lag][0]["ssr_ftest"]
-    assert res.f_xy == pytest.approx(f_xy[0], rel=1e-8)
-    assert res.p_xy == pytest.approx(f_xy[1], rel=1e-6, abs=1e-300)
-    assert res.f_yx == pytest.approx(f_yx[0], rel=1e-8)
-    assert res.n == len(x) - res.lag
+    p = res.lag
+
+    def robust_f(own: pd.Series, other: pd.Series) -> tuple[float, float]:
+        design = pd.concat(
+            [own.shift(i).rename(f"own{i}") for i in range(1, p + 1)]
+            + [other.shift(i).rename(f"other{i}") for i in range(1, p + 1)],
+            axis=1,
+        ).iloc[p:]
+        fit = sm.OLS(own.iloc[p:], sm.add_constant(design)).fit(cov_type="HC1")
+        test = fit.wald_test([f"other{i} = 0" for i in range(1, p + 1)], use_f=True, scalar=True)
+        return float(test.statistic), float(test.pvalue)
+
+    f_xy, p_xy = robust_f(y, x)
+    f_yx, _ = robust_f(x, y)
+    assert res.f_xy == pytest.approx(f_xy, rel=1e-8)
+    assert res.p_xy == pytest.approx(p_xy, rel=1e-6, abs=1e-300)
+    assert res.f_yx == pytest.approx(f_yx, rel=1e-8)
+    assert res.n == len(x) - p
 
 
 def test_granger_missing_scipy(monkeypatch) -> None:
@@ -251,3 +263,41 @@ def test_granger_short_gives_nan(caplog) -> None:
         res = leadlag.granger(x, y)
     assert math.isnan(res.f_xy)
     assert math.isnan(res.p_yx)
+
+
+# --- final review fixes -------------------------------------------------------------------------------------------
+
+
+def _shared_vol_pair(rng: np.random.Generator, n: int = 500) -> tuple[pd.Series, pd.Series]:
+    """No lead-lag at all, but both series share one GARCH(1, 1) volatility (as related commodities do)."""
+    sigma2, out = np.empty(n), np.empty((n, 2))
+    sigma2[0], eps_prev = 1.0, 0.0
+    shocks = rng.standard_normal((n, 2))
+    for t in range(n):
+        if t:
+            sigma2[t] = 0.02 + 0.15 * eps_prev**2 + 0.83 * sigma2[t - 1]
+        out[t] = np.sqrt(sigma2[t]) * shocks[t]
+        eps_prev = out[t, 0]
+    return pd.Series(out[:, 0]), pd.Series(out[:, 1])
+
+
+def test_pvalues_robust_to_shared_volatility() -> None:
+    rng = np.random.default_rng(2024)
+    ccf_rejects = granger_rejects = 0
+    runs = 300
+    for _ in range(runs):
+        x, y = _shared_vol_pair(rng)
+        ccf_rejects += leadlag.cross_correlation(x, y, max_lag=10).pvalue < 0.05
+        granger_rejects += leadlag.granger(x, y, max_lag=5).p_xy < 0.05
+    assert ccf_rejects / runs <= 0.09
+    assert granger_rejects / runs <= 0.09
+
+
+def test_matrix_skips_constant_column(caplog) -> None:
+    frame = _frame()[["a", "b"]].assign(c=1.0)
+    with caplog.at_level(logging.WARNING):
+        mat = leadlag.lead_lag_matrix(frame, max_lag=6, prewhiten=False)
+    assert mat.best_lag.loc["a", "b"] == 2
+    assert mat.best_lag["c"].isna().all()
+    assert mat.best_lag.loc["c"].isna().all()
+    assert "c" in caplog.text

@@ -547,13 +547,13 @@ def iv_command(
 
 
 def _relationship(call: Callable[[], Any], label: str) -> Any:
-    """Run a relationship service: unknown asset or bad option -> 2, missing extra -> 2, missing data -> 1."""
+    """Run a relationship service: unknown asset, bad option or device -> 2, missing extra -> 2, missing data -> 1."""
     try:
         with _ui.status(label):
             return call()
     except ContractError as exc:
         _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
-    except ConfigError as exc:
+    except (ConfigError, BackendError) as exc:
         _fail(str(exc))
     except DependencyError as exc:
         _ui.error(str(exc), prefix=False)  # the message already says what to install
@@ -647,8 +647,8 @@ def coint_command(
     _ui.ok(f"rank {jo.rank} at 5 % ({how}; asymptotic rank {jo.rank_asymptotic})")
     betas = pd.DataFrame({"asset": ratio.beta.index, "beta": ratio.beta.to_numpy(), "se": ratio.se.to_numpy()})
     _ui.show(_ui.table(betas, title=f"Hedge ratio ({ratio.method}) of {run.assets[0]}"))
-    _ui.show(_ui.kv_table({"alpha": ratio.alpha, "half-life (rows)": ratio.half_life, "spread std": ratio.sigma_eq},
-                          title="Spread"))  # fmt: skip
+    terms = {"alpha": ratio.alpha, "trend (per row)": ratio.trend} if jo.det_order == 1 else {"alpha": ratio.alpha}
+    _ui.show(_ui.kv_table({**terms, "half-life (rows)": ratio.half_life, "spread std": ratio.sigma_eq}, title="Spread"))
     if run.eg is not None and run.po is not None:
         residual = pd.DataFrame({
             "test": ["Engle-Granger", f"Phillips-Ouliaris ({run.po.test})"],

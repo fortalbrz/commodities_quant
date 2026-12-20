@@ -35,10 +35,14 @@ logger = logging.getLogger(__name__)
 
 #: Hedge-ratio estimators.
 HEDGE_METHODS = ("ols", "dols", "fmols", "ccr", "johansen")
+#: Deterministic terms of a hedge regression.
+HEDGE_TRENDS = ("n", "c", "ct")
 #: Columns a Johansen system accepts (the reach of the Osterwald-Lenum critical-value tables).
 JOHANSEN_MAX_SERIES = 12
 #: The GPU pays for the Johansen bootstrap (False until benchmarked on an idle GPU).
 JOHANSEN_GPU_PAYS = False
+#: Memory budget of one chunk of bootstrap replicates (results do not depend on it).
+JOHANSEN_MAX_BYTES = 2**28
 #: Asymptotic critical-value columns: 90 %, 95 %, 99 %.
 _LEVELS = {0.10: 0, 0.05: 1, 0.01: 2}
 
@@ -59,9 +63,10 @@ class HedgeResult:
     Attributes:
         method: Estimator.
         beta: Coefficient per regressor (the hedge ratio).
-        alpha: Intercept.
+        alpha: Intercept (0 with ``trend="n"``).
+        trend: Coefficient of the row index ``t = 0..n-1`` (0 unless ``trend="ct"``).
         se: Standard error per regressor.
-        spread: ``y - alpha - x @ beta`` on the common dates.
+        spread: ``y - alpha - trend * t - x @ beta`` on the common dates.
         half_life: Mean-reversion half-life of the spread (rows).
         sigma_eq: Standard deviation of the spread.
         n: Common observations.
@@ -70,6 +75,7 @@ class HedgeResult:
     method: str
     beta: pd.Series
     alpha: float
+    trend: float
     se: pd.Series
     spread: pd.Series
     half_life: float
@@ -116,18 +122,34 @@ def _degenerate(yv: pd.Series, xf: pd.DataFrame) -> str | None:
 
 def _nan_hedge(method: str, xf: pd.DataFrame, n: int) -> HedgeResult:
     nan = pd.Series(np.nan, index=list(xf.columns), dtype=float)
-    return HedgeResult(method, nan, math.nan, nan.copy(), pd.Series(dtype=float, name="spread"), math.nan, math.nan, n)
+    empty = pd.Series(dtype=float, name="spread")
+    return HedgeResult(method, nan, math.nan, math.nan, nan.copy(), empty, math.nan, math.nan, n)
 
 
-def _ols(yv: pd.Series, xf: pd.DataFrame) -> tuple[pd.Series, float, pd.Series]:
+def _deterministic(index: pd.Index, trend: str) -> pd.DataFrame:
+    """Columns ``const`` (unless ``n``) and ``trend`` = row index 0..n-1 (``ct``)."""
+    columns = {}
+    if trend != "n":
+        columns["const"] = np.ones(len(index))
+    if trend == "ct":
+        columns["trend"] = np.arange(len(index), dtype=float)
+    return pd.DataFrame(columns, index=index)
+
+
+Fit = tuple[pd.Series, float, float, pd.Series]  # beta, alpha, trend, se
+
+
+def _ols(yv: pd.Series, xf: pd.DataFrame, trend: str) -> Fit:
     lm = _module("statsmodels.regression.linear_model")
-    design = pd.concat([pd.Series(1.0, index=xf.index, name="const"), xf], axis=1)
+    terms = _deterministic(xf.index, trend)
+    design = pd.concat([terms, xf], axis=1)
     maxlags = int(4 * (len(yv) / 100) ** (2 / 9))
     fit = lm.OLS(yv, design).fit(cov_type="HAC", cov_kwds={"maxlags": maxlags})
-    return fit.params[xf.columns], float(fit.params["const"]), fit.bse[xf.columns]
+    params = fit.params
+    return params[xf.columns], float(params.get("const", 0.0)), float(params.get("trend", 0.0)), fit.bse[xf.columns]
 
 
-def _arch_fit(method: str, yv: pd.Series, xf: pd.DataFrame, trend: str) -> tuple[pd.Series, float, pd.Series]:
+def _arch_fit(method: str, yv: pd.Series, xf: pd.DataFrame, trend: str) -> Fit:
     mod = _module("arch.unitroot.cointegration")
     if method == "dols":
         cap = max(1, int(len(yv) ** (1 / 3)))  # arch's default (12 (n/100)^0.25) overfits short samples
@@ -136,17 +158,21 @@ def _arch_fit(method: str, yv: pd.Series, xf: pd.DataFrame, trend: str) -> tuple
         fit = mod.FullyModifiedOLS(yv, xf, trend=trend).fit()
     else:
         fit = mod.CanonicalCointegratingReg(yv, xf, trend=trend).fit()
-    alpha = float(fit.params["const"]) if "const" in fit.params.index else 0.0
-    return fit.params[xf.columns], alpha, fit.std_errors[xf.columns]
+    params = fit.params
+    return (
+        params[xf.columns],
+        float(params.get("const", 0.0)),
+        float(params.get("trend", 0.0)),
+        fit.std_errors[xf.columns],
+    )
 
 
-def _hedge_from(
-    method: str, yv: pd.Series, xf: pd.DataFrame, beta: pd.Series, alpha: float, se: pd.Series
-) -> HedgeResult:
+def _hedge_from(method: str, yv: pd.Series, xf: pd.DataFrame, fit: Fit) -> HedgeResult:
+    beta, alpha, slope, se = fit
     beta, se = beta.astype(float), se.astype(float)
-    spread = (yv - alpha - xf @ beta).rename("spread")
+    spread = (yv - alpha - slope * np.arange(len(yv)) - xf @ beta).rename("spread")
     return HedgeResult(
-        method, beta, alpha, se, spread, float(half_life(spread, device="cpu")), float(spread.std()), len(yv)
+        method, beta, alpha, slope, se, spread, float(half_life(spread, device="cpu")), float(spread.std()), len(yv)
     )
 
 
@@ -158,18 +184,20 @@ def hedge_ratio(y: pd.Series, x: pd.Series | pd.DataFrame, method: str = "dols",
         x: Levels of the hedge (a Series or one column per regressor); aligned on common dates.
         method: ``ols``, ``dols`` (default), ``fmols``, ``ccr`` or ``johansen`` (the first Johansen vector, VAR
             order by BIC; no standard error).
-        trend: ``c`` (default), ``ct`` or ``n`` (no intercept: only for series with a true zero). The spread removes
-            the intercept, not a trend.
+        trend: ``c`` (default), ``ct`` (intercept and a linear trend in the row index) or ``n`` (no intercept: only
+            for series with a true zero). The spread removes both deterministic terms.
 
     Returns:
         The result; NaN with fewer than ``2 * MIN_PAIRS`` common rows, a constant series or an exact linear relation
         (logged).
 
     Raises:
-        ConfigError: An unknown method.
+        ConfigError: An unknown method or trend.
     """
     if method not in HEDGE_METHODS:
         raise ConfigError(f"unknown hedge method {method!r}; expected one of {', '.join(HEDGE_METHODS)}")
+    if trend not in HEDGE_TRENDS:
+        raise ConfigError(f"trend must be one of {', '.join(HEDGE_TRENDS)}, got {trend!r}")
     yv, xf = _align(y, x)
     problem = _degenerate(yv, xf)
     if problem:
@@ -177,15 +205,15 @@ def hedge_ratio(y: pd.Series, x: pd.Series | pd.DataFrame, method: str = "dols",
         return _nan_hedge(method, xf, len(yv))
     try:
         if method == "ols":
-            beta, alpha, se = _ols(yv, xf)
+            fit = _ols(yv, xf, trend)
         elif method == "johansen":
-            beta, alpha, se = _johansen_hedge(yv, xf)
+            fit = _johansen_hedge(yv, xf, trend)
         else:
-            beta, alpha, se = _arch_fit(method, yv, xf, trend)
+            fit = _arch_fit(method, yv, xf, trend)
     except (ValueError, np.linalg.LinAlgError) as exc:
         logger.warning("hedge ratio: %s failed (%s); NaN result", method, exc)
         return _nan_hedge(method, xf, len(yv))
-    return _hedge_from(method, yv, xf, beta, alpha, se)
+    return _hedge_from(method, yv, xf, fit)
 
 
 def phillips_ouliaris(y: pd.Series, x: pd.Series | pd.DataFrame, test_type: str = "zt", trend: str = "c") -> CointTest:
@@ -283,8 +311,8 @@ class JohansenResult:
     crit_trace: np.ndarray
     crit_max: np.ndarray
     pvalue_trace: np.ndarray
-    rank: int
-    rank_asymptotic: int
+    rank: int | None
+    rank_asymptotic: int | None
     eigenvalues: np.ndarray
     beta: pd.DataFrame
     alpha: pd.DataFrame
@@ -348,8 +376,8 @@ def _nan_johansen(cols: list[str], det_order: int, k: int, t: int, seed: int) ->
     names = [f"ci{i + 1}" for i in range(n)]
     frame = pd.DataFrame(np.nan, index=cols, columns=names)
     crit = np.full((n, 3), np.nan)
-    return JohansenResult(nan, nan.copy(), crit, crit.copy(), nan.copy(), 0, 0, nan.copy(), frame, frame.copy(), k,
-                          det_order, t, 0, seed)  # fmt: skip
+    return JohansenResult(nan, nan.copy(), crit, crit.copy(), nan.copy(), None, None, nan.copy(), frame, frame.copy(),
+                          k, det_order, t, 0, seed)  # fmt: skip
 
 
 def johansen(
@@ -402,6 +430,8 @@ def johansen(
         raise ConfigError(f"det_order must be -1, 0 or 1, got {det_order}")
     if bootstrap < 0:
         raise ConfigError(f"bootstrap must be >= 0, got {bootstrap}")
+    if k_ar_diff is not None and k_ar_diff < 0:
+        raise ConfigError(f"k_ar_diff must be >= 0, got {k_ar_diff}")
     if level not in _LEVELS:
         raise ConfigError(f"level must be one of {sorted(_LEVELS)}, got {level}")
     tables = _module("statsmodels.tsa.coint_tables")
@@ -412,9 +442,12 @@ def johansen(
         logger.warning("johansen: %d complete row(s); NaN result", n)
         return _nan_johansen(cols, det_order, k_ar_diff or 0, n, seed)
     k = k_ar_diff if k_ar_diff is not None else var_order(data, max(1, min(10, n // (10 * m)))) - 1
+    if n - k - 1 <= m * (k + 1) + 1:  # before any moment: too few rows for the lags is a NaN, never an error
+        logger.warning("johansen: %d row(s) too few for %d series and %d lag(s); NaN result", n, m, k)
+        return _nan_johansen(cols, det_order, k, max(n - k - 1, 0), seed)
     s00, sk0, skk, t = _moments(data, det_order, k)
-    if t <= m * (k + 1) + 1 or np.linalg.cond(skk) > 1e12 or np.linalg.cond(s00) > 1e12:
-        logger.warning("johansen: %d row(s) for %d series and %d lag(s), or collinear series; NaN result", t, m, k)
+    if np.linalg.cond(skk) > 1e12 or np.linalg.cond(s00) > 1e12:
+        logger.warning("johansen: collinear series (%d row(s), %d series, %d lag(s)); NaN result", t, m, k)
         return _nan_johansen(cols, det_order, k, t, seed)
     eigenvalues, vectors = _eigen(s00, sk0, skk)
     trace, max_eig = _statistics(eigenvalues, t)
@@ -425,21 +458,14 @@ def johansen(
     rank_asymptotic = _rank(trace, crit_trace[:, _LEVELS[level]])
     if bootstrap:
         xp = array_module(device if device is not None else ("auto" if JOHANSEN_GPU_PAYS else "cpu"))
-        endog = _detrend(data, det_order)
-        for r in range(m):
-            try:
-                stars = _bootstrap_trace(endog, vectors[:, :r], det_order, k, r, bootstrap, seed + r, xp)
-            except np.linalg.LinAlgError as exc:
-                logger.warning("johansen: bootstrap of rank %d failed (%s); asymptotic rank kept", r, exc)
-                pvalues[:] = np.nan
-                rank = None
-                break
-            pvalues[r] = (1 + int(np.sum(stars >= trace[r] - 1e-12 * abs(trace[r])))) / (bootstrap + 1)
-            if pvalues[r] > level:
-                rank = r
-                break
-        else:
-            rank = m
+        pvalues, rank = _bootstrap_rank(_detrend(data, det_order), vectors, trace, det_order, k, bootstrap, seed,
+                                        level, xp)  # fmt: skip
+    if rank is None:
+        logger.warning(
+            "johansen: rank %d from the asymptotic critical values, which reject a true rank too often (also in long "
+            "samples when the levels have no drift, and far more with det_order=1); use the bootstrap p-values",
+            rank_asymptotic,
+        )
     beta = vectors / vectors[0]
     alpha = sk0.T @ beta @ np.linalg.inv(beta.T @ skk @ beta)
     names = [f"ci{i + 1}" for i in range(m)]
@@ -448,6 +474,42 @@ def johansen(
         eigenvalues, pd.DataFrame(beta, index=cols, columns=names), pd.DataFrame(alpha, index=cols, columns=names), k,
         det_order, t, bootstrap if np.isfinite(pvalues[0]) else 0, seed,
     )  # fmt: skip
+
+
+def _bootstrap_rank(
+    endog: np.ndarray,
+    vectors: np.ndarray,
+    trace: np.ndarray,
+    det_order: int,
+    k: int,
+    draws: int,
+    seed: int,
+    level: float,
+    xp: Any,
+) -> tuple[np.ndarray, int | None]:
+    """Bootstrap p-values of rank 0, 1, ... in turn and the first rank not rejected (None if the bootstrap failed)."""
+    m = len(trace)
+    pvalues = np.full(m, np.nan)
+    for r in range(m):
+        try:
+            stars = _bootstrap_trace(endog, vectors[:, :r], det_order, k, r, draws, seed + r, xp)
+        except np.linalg.LinAlgError as exc:
+            stars, problem = np.empty(0), str(exc)
+        else:
+            problem = "no usable replicate"
+        usable = stars[np.isfinite(stars)]
+        if not len(usable):
+            logger.warning("johansen: bootstrap of rank %d failed (%s); asymptotic rank kept", r, problem)
+            return np.full(m, np.nan), None
+        if len(usable) < len(stars):  # a non-positive-definite replicate is dropped, on any device
+            logger.warning(
+                "johansen: %d bootstrap replicate(s) of rank %d could not be estimated; p-value from the other %d",
+                len(stars) - len(usable), r, len(usable),
+            )  # fmt: skip
+        pvalues[r] = (1 + int(np.sum(usable >= trace[r] - 1e-12 * abs(trace[r])))) / (len(usable) + 1)
+        if pvalues[r] > level:
+            return pvalues, r
+    return pvalues, m
 
 
 def _lagged_diffs(dx: Any, k: int, xp: Any) -> Any:
@@ -500,22 +562,22 @@ def _partial(y: Any, z: Any, xp: Any) -> Any:
     return y - z @ xp.linalg.solve(zt @ z, zt @ y)
 
 
-def _bootstrap_trace(
-    endog: np.ndarray, beta: np.ndarray, det_order: int, k: int, r: int, draws: int, seed: int, xp: Any
-) -> np.ndarray:
-    """Trace statistics of rank ``r`` on ``draws`` wild-bootstrap samples of the rank-``r`` VECM."""
-    fit = _restricted_vecm(endog, beta, det_order, k)
-    t = fit[3].shape[0]
-    signs = xp.asarray(np.random.default_rng(seed).choice([-1.0, 1.0], size=(draws, t)))
-    sample = _simulate(endog, fit, k, signs, xp)
+def _replicate_bytes(n: int, m: int, k: int) -> int:
+    """Upper bound of the float64 working memory of one bootstrap replicate (simulated path, lagged differences)."""
+    return 8 * n * m * (12 + 3 * k)
+
+
+def _chunk_trace(sample: Any, det_order: int, k: int, r: int, t: int, xp: Any) -> Any:
+    """Trace statistics of rank ``r`` for a batch of simulated level paths ``(B, n, m)``."""
     n = sample.shape[1]
-    if det_order > -1:
+    paths = sample
+    if det_order > -1:  # project out 1, t, ... on linspace(-1, 1) with an (n, d+1) basis, not an n x n matrix
         vander = np.vander(np.linspace(-1.0, 1.0, n), det_order + 1)
-        proj = xp.asarray(vander @ np.linalg.pinv(vander))
-        sample -= proj @ sample
-    dx = sample[:, 1:] - sample[:, :-1]
+        basis, pinv = xp.asarray(vander), xp.asarray(np.linalg.pinv(vander))
+        paths = sample - basis @ (pinv @ sample)  # a new array: a failed batch is retried from the raw paths
+    dx = paths[:, 1:] - paths[:, :-1]
     z = _lagged_diffs(dx, k, xp)
-    level = sample[:, k : n - 1]
+    level = paths[:, k : n - 1]
     dx = dx[:, k:]
     if det_order > -1:
         z, level, dx = (a - a.mean(axis=1, keepdims=True) for a in (z, level, dx))
@@ -531,11 +593,44 @@ def _bootstrap_trace(
     return to_numpy(-t * xp.sum(xp.log1p(-values[:, : m - r]), axis=-1))
 
 
-def _johansen_hedge(yv: pd.Series, xf: pd.DataFrame) -> tuple[pd.Series, float, pd.Series]:
-    res = johansen(pd.concat([yv.rename("__y__"), xf], axis=1), bootstrap=0)
+def _bootstrap_trace(
+    endog: np.ndarray, beta: np.ndarray, det_order: int, k: int, r: int, draws: int, seed: int, xp: Any
+) -> np.ndarray:
+    """Bootstrap trace statistics of rank ``r``; NaN for a replicate whose moment matrix is not positive definite.
+
+    The Rademacher signs of every replicate are drawn up front (packed bits), so the replicates can be processed in
+    chunks under :data:`JOHANSEN_MAX_BYTES` with results that do not depend on the chunk size or the device.
+    """
+    fit = _restricted_vecm(endog, beta, det_order, k)
+    t = fit[3].shape[0]
+    n, m = endog.shape
+    bits = np.random.default_rng(seed).integers(0, 256, size=(draws, (t + 7) // 8), dtype=np.uint8)
+    size = max(1, JOHANSEN_MAX_BYTES // _replicate_bytes(n, m, k))
+    out = np.empty(draws)
+    for a in range(0, draws, size):
+        signs = np.unpackbits(bits[a : a + size], axis=1, count=t).astype(float) * 2.0 - 1.0
+        sample = _simulate(endog, fit, k, xp.asarray(signs), xp)
+        try:
+            out[a : a + len(signs)] = _chunk_trace(sample, det_order, k, r, t, xp)
+        except np.linalg.LinAlgError:  # NumPy refuses the whole batch: redo it one replicate at a time
+            for i in range(len(signs)):
+                try:
+                    out[a + i] = _chunk_trace(sample[i : i + 1], det_order, k, r, t, xp)[0]
+                except np.linalg.LinAlgError:
+                    out[a + i] = np.nan
+    return out
+
+
+def _johansen_hedge(yv: pd.Series, xf: pd.DataFrame, trend: str) -> Fit:
+    det_order = {"n": -1, "c": 0, "ct": 1}[trend]
+    res = johansen(pd.concat([yv.rename("__y__"), xf], axis=1), det_order=det_order, bootstrap=0)
     if not np.isfinite(res.eigenvalues).all():
         raise ValueError("the Johansen system could not be estimated")
     beta = -res.beta.iloc[1:, 0].rename(None)
     beta.index = list(xf.columns)
-    alpha = float((yv - xf @ beta).mean())
-    return beta, alpha, pd.Series(np.nan, index=list(xf.columns), dtype=float)
+    rest = (yv - xf @ beta).to_numpy()
+    terms = _deterministic(xf.index, trend).to_numpy()
+    coef = np.linalg.lstsq(terms, rest, rcond=None)[0] if terms.shape[1] else np.zeros(0)
+    alpha = float(coef[0]) if trend != "n" else 0.0
+    slope = float(coef[1]) if trend == "ct" else 0.0
+    return beta, alpha, slope, pd.Series(np.nan, index=list(xf.columns), dtype=float)

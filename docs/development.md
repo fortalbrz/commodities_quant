@@ -100,8 +100,13 @@ Positions are `vol_target(ts_sign(score), panel)` or `vol_target(cs_rank(risk_ad
 - Stored levels are anchored at their last row, so appended data shifts every earlier level by a constant. Keep an
   intercept (`trend` c / ct, `det_order` 0 / 1): the services, CLI and API offer nothing else, and
   `tests/test_services.py::test_levels_invariant_to_appended_data` pins it across a roll.
-- Too few rows, a constant or a collinear input give NaN and one warning; only a request that cannot be interpreted
-  raises `ConfigError`. `LEADLAG_GPU_PAYS` and `JOHANSEN_GPU_PAYS` stay False until benchmarked on an idle GPU.
+- Related commodities share their volatility clustering. Lead-lag p-values therefore use a robust per-lag statistic
+  (`Σ a b / √Σ a² b²`) and Granger an HC1 covariance; `r √n` and the plain F test reject a no-lead-lag null several
+  times too often in that case (`tests/test_leadlag.py::test_pvalues_robust_to_shared_volatility`).
+- Report the Johansen rank from the bootstrap. The asymptotic critical values over-reject a true rank even in long
+  samples (no drift in the levels with `det_order` 0; much more with `det_order` 1), so `bootstrap=0` logs a warning.
+- Too few rows (also for the lags), a constant or a collinear input give NaN and one warning; only a request that
+  cannot be interpreted raises `ConfigError`. `LEADLAG_GPU_PAYS` and `JOHANSEN_GPU_PAYS` stay False until benchmarked on an idle GPU.
 
 ## GPU
 - `uv sync --all-extras` installs CuPy (`gpu` extra, CUDA 13). Check: `uv run python -c "import commodities_quant as cq; print(cq.gpu_available())"`.

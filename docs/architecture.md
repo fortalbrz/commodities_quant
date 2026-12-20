@@ -64,7 +64,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `risk.py` | `Book`, `book`, `risk_returns`, `revalue`, `var_es`; historical, parametric and Monte Carlo VaR/ES. | M4 |
 | `services.py` | Orchestration shared by the CLI and the API: stored data by `Settings`, panels, risk dates; `DataNotFoundError` for absent stored data. | M5 |
 | `api.py` | FastAPI app on 127.0.0.1 (`api` extra): `/v1` routes over `services`, records JSON, error mapping, request limits. | M5, M6 |
-| `leadlag.py` | Prewhitened cross-correlation with a Šidák p-value, lead-lag matrix (one matrix product per lag on `xp`), Hayashi-Yoshida, Granger, `var_order`. | M6 |
+| `leadlag.py` | Prewhitened cross-correlation with a robust (shared-volatility) Šidák p-value, lead-lag matrix (one matrix product per lag on `xp`), Hayashi-Yoshida, Granger, `var_order`. | M6 |
 | `unitroot.py` | `unit_root` (ADF, DF-GLS, PP, KPSS, Zivot-Andrews from `arch`) and `verdict`. | M6 |
 | `cointegration.py` | `hedge_ratio` (DOLS, FM-OLS, CCR, OLS, Johansen), `phillips_ouliaris`, `kalman_hedge`, `johansen` with a wild bootstrap batched on `xp`. | M6 |
 

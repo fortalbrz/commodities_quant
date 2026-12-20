@@ -224,7 +224,8 @@ def test_johansen_short_gives_nan(caplog) -> None:
     with caplog.at_level(logging.WARNING):
         res = cointegration.johansen(_system(n=12), bootstrap=0)
     assert np.isnan(res.trace).all()
-    assert res.rank_asymptotic == 0
+    assert res.rank is None
+    assert res.rank_asymptotic is None
 
 
 def test_johansen_hedge() -> None:
@@ -303,3 +304,86 @@ def test_dols_short_sample_stable() -> None:
     b = cointegration.hedge_ratio(y + 0.37, x - 3.1, method="dols")
     assert a.beta["zm"] == pytest.approx(b.beta["zm"], rel=1e-8)
     assert abs(a.beta["zm"] - 2.0) < 0.5
+
+
+# --- final review fixes -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("k_ar_diff", [10, 11, 24])
+def test_johansen_too_many_lags_gives_nan(caplog, k_ar_diff: int) -> None:
+    import warnings
+
+    levels = _system(n=24)
+    with warnings.catch_warnings(), caplog.at_level(logging.WARNING):
+        warnings.simplefilter("error")
+        res = cointegration.johansen(levels, k_ar_diff=k_ar_diff, bootstrap=19)
+    assert np.isnan(res.trace).all()
+    assert res.rank is None  # NaN must not read as "not cointegrated"
+    assert res.rank_asymptotic is None
+    assert "johansen" in caplog.text
+
+
+def test_johansen_negative_lags_config_error() -> None:
+    from commodities_quant.errors import ConfigError
+
+    with pytest.raises(ConfigError, match="k_ar_diff"):
+        cointegration.johansen(_system(), k_ar_diff=-1, bootstrap=0)
+
+
+@pytest.mark.parametrize("method", ["ols", "dols", "fmols", "ccr", "johansen"])
+def test_hedge_with_trend_removes_it(method: str) -> None:
+    rng = np.random.default_rng(12)
+    n = 300
+    idx = pd.bdate_range("2020-01-01", periods=n)
+    x = pd.Series(np.cumsum(rng.standard_normal(n)), index=idx, name="x")
+    y = pd.Series(2 * x + 0.05 * np.arange(n) + rng.standard_normal(n), index=idx)
+    res = cointegration.hedge_ratio(y, x, method=method, trend="ct")
+    assert abs(res.beta["x"] - 2.0) < 0.1
+    assert res.trend == pytest.approx(0.05, abs=0.01)
+    assert res.sigma_eq < 1.3  # the noise only; a spread keeping the trend has a std near 4.5
+    assert res.half_life < 2
+
+
+def test_hedge_without_intercept() -> None:
+    y, x = _pair()
+    res = cointegration.hedge_ratio(y - 1.0, x, method="ols", trend="n")
+    assert res.alpha == 0.0
+    assert res.trend == 0.0
+
+
+def test_bootstrap_memory_is_bounded(monkeypatch) -> None:
+    import tracemalloc
+
+    levels = _walks(30, n=1500)
+    full = cointegration.johansen(levels, k_ar_diff=1, bootstrap=499, seed=0)
+    monkeypatch.setattr(cointegration, "JOHANSEN_MAX_BYTES", 8 * 2**20)
+    tracemalloc.start()
+    small = cointegration.johansen(levels, k_ar_diff=1, bootstrap=499, seed=0)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    np.testing.assert_array_equal(small.pvalue_trace, full.pvalue_trace)  # chunking changes nothing
+    assert peak < 60 * 2**20
+
+
+def test_bootstrap_drops_failed_replicates(monkeypatch, caplog) -> None:
+    real = cointegration._bootstrap_trace
+
+    def some_fail(*args, **kwargs):
+        stars = real(*args, **kwargs).copy()
+        stars[:10] = np.nan  # replicates whose moment matrices were not positive definite
+        return stars
+
+    monkeypatch.setattr(cointegration, "_bootstrap_trace", some_fail)
+    with caplog.at_level(logging.WARNING):
+        res = cointegration.johansen(_system(), k_ar_diff=1, bootstrap=99, seed=0)
+    assert res.pvalue_trace[0] == pytest.approx(1 / 90)  # (1 + 0) / (89 + 1): only the 89 usable replicates count
+    assert res.bootstrap == 99
+    assert "10 bootstrap replicate" in caplog.text
+
+
+def test_asymptotic_rank_is_warned(caplog) -> None:
+    with caplog.at_level(logging.WARNING):
+        res = cointegration.johansen(_system(), k_ar_diff=1, bootstrap=0)
+    assert res.rank == res.rank_asymptotic
+    assert "asymptotic" in caplog.text
+    assert "bootstrap" in caplog.text

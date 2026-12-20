@@ -54,15 +54,17 @@ CELLS = [
     **What.** `x` is an AR(1) return series (φ = 0.6) and `y[t] = 0.4·x[t-3] + noise`, the noise itself AR(1). The
     raw cross-correlation of two autocorrelated series is smeared over neighbouring lags, and its pointwise band
     ±1.96/√n is too narrow. `cross_correlation(x, y, prewhiten=True)` first filters each series by its own AR model
-    (order by BIC, Haugh 1976): the residuals' cross-correlations are independent N(0, 1/n) under independence, so the
-    best of the 2L+1 lags gets an honest Šidák p-value `1 - (2Φ(|r|√n) - 1)^(2L+1)`. The lead-lag ratio
-    Σ_{k>0} ccf² / Σ_{k<0} ccf² is above 1 when x leads.
+    (order by BIC, Haugh 1976). Each lag k of the residuals a, b is then scored by the robust statistic
+    `t_k = Σ a[t-k] b[t] / √Σ a[t-k]² b[t]²`, N(0, 1) under independence even when the two series share their volatility
+    (Dalla, Giraitis and Phillips 2022). The best lag is the largest |t_k|, with the Šidák p-value
+    `1 - (2Φ(|t|) - 1)^(2L+1)` of being the best of 2L+1 lags. The lead-lag ratio Σ_{k>0} ccf² / Σ_{k<0} ccf² is
+    above 1 when x leads.
     """),
     code("""
     import numpy as np
 
     from commodities_quant import gpu_available
-    from commodities_quant.leadlag import cross_correlation, prewhiten
+    from commodities_quant.leadlag import cross_correlation, prewhiten, sidak_pvalue
 
     # GPU cells run when a GPU is usable; COMMODITIES_QUANT_DEVICE=cpu skips them (e.g. while another job holds it)
     DEVICES = ("cpu", "gpu") if gpu_available() and os.environ.get("COMMODITIES_QUANT_DEVICE") != "cpu" else ("cpu",)
@@ -112,9 +114,11 @@ CELLS = [
     ---
     ## 2. Is the p-value honest? Independent autocorrelated pairs
 
-    **What.** 400 pairs of *independent* AR(1) series (φ = 0.8, 250 rows each). With no relationship at all, a test
-    at 5 % should reject about 5 % of them. The Šidák p-value of the best lag is computed with and without
-    prewhitening.
+    **What.** Two kinds of unrelated pairs, where a test at 5 % should reject about 5 % of them:
+
+    - 400 pairs of *independent* AR(1) series (φ = 0.8, 250 rows each), with and without prewhitening;
+    - 400 pairs with independent shocks but *one shared* GARCH(1, 1) volatility (500 rows each), as related commodities
+      have. Here the robust statistic is compared with the plain `|r| √n`, from the same cross-correlations.
     """),
     code("""
     rng = np.random.default_rng(11)
@@ -123,12 +127,30 @@ CELLS = [
         a, b = pd.Series(ar1(rng, 250, 0.8)), pd.Series(ar1(rng, 250, 0.8))
         rejected["raw"] += cross_correlation(a, b, max_lag=10, prewhiten=False).pvalue < 0.05
         rejected["prewhitened"] += cross_correlation(a, b, max_lag=10).pvalue < 0.05
-    print({k: f"{v / 400:.1%}" for k, v in rejected.items()}, "(nominal 5 %)")
+    print("autocorrelated:", {k: f"{v / 400:.1%}" for k, v in rejected.items()}, "(nominal 5 %)")
+
+
+    def shared_vol_pair(rng, n=500):
+        shocks, out, s2, prev = rng.standard_normal((n, 2)), np.empty((n, 2)), 1.0, 0.0
+        for t in range(n):
+            s2 = 0.02 + 0.15 * prev**2 + 0.83 * s2 if t else 1.0
+            out[t] = np.sqrt(s2) * shocks[t]
+            prev = out[t, 0]
+        return pd.Series(out[:, 0]), pd.Series(out[:, 1])
+
+
+    rejected = {"plain r sqrt(n)": 0, "robust": 0}
+    for _ in range(400):
+        res = cross_correlation(*shared_vol_pair(rng), max_lag=10)
+        rejected["plain r sqrt(n)"] += sidak_pvalue(float(np.max(np.abs(res.ccf))), res.n, len(res.lags)) < 0.05
+        rejected["robust"] += res.pvalue < 0.05
+    print("shared volatility:", {k: f"{v / 400:.1%}" for k, v in rejected.items()}, "(nominal 5 %)")
     """),
     md("""
-    **Takeaway.** Without prewhitening, the best lag of two unrelated series is called significant in 54.8 % of the
-    pairs; after prewhitening in 6.2 %, close to the nominal 5 %. Prewhitening is what makes the p-value mean
-    something, and it is on by default.
+    **Takeaway.** Without prewhitening, the best lag of two unrelated series is called significant in 55.2 % of the
+    pairs; after prewhitening in 5.5 %, close to the nominal 5 %. With a shared volatility, the plain `|r| √n` calls a
+    lead-lag in 30.2 % of the pairs; the robust statistic in 4.0 %. Both corrections are on by default, and
+    Granger uses a heteroskedasticity-robust (HC1) covariance for the same reason.
     """),
     # ---------------------------------------------------------------------------------------------------------------
     md("""
@@ -237,7 +259,7 @@ CELLS = [
     print(f"y -> x: F {g.f_yx:8.2f}  p {g.p_yx:.3f}")
     """),
     md("""
-    **Takeaway.** x Granger-causes y (F 31, p 2.5e-24) and y does not cause x (p 0.60). BIC picks a VAR of order 4:
+    **Takeaway.** x Granger-causes y (F 33.6, p 2.7e-26) and y does not cause x (p 0.54). BIC picks a VAR of order 4:
     the planted lag of 3 plus the autocorrelation of y's noise.
     """),
     # ---------------------------------------------------------------------------------------------------------------
@@ -332,7 +354,7 @@ CELLS = [
     """),
     md("""
     **Takeaway.** Johansen equals statsmodels to 8e-11, without the `ComplexWarning` statsmodels raises on this data.
-    The bootstrap rejects rank 0 (p 0.002) and not rank 1 (p 0.12): rank 1, as planted, with the vector
+    The bootstrap rejects rank 0 (p 0.002) and not rank 1 (p 0.11): rank 1, as planted, with the vector
     (1, −1.503, 0.533) against (1, −1.5, 0.5). The five hedge estimators agree with each other: about 1.504 for b and
     −0.53 to −0.54 for c (truth −0.5, about two standard errors away); the spread's half-life comes out at 1.47 rows
     against 1.36. 399 bootstrap replications take a fraction of a second.
@@ -340,11 +362,12 @@ CELLS = [
     # ---------------------------------------------------------------------------------------------------------------
     md("""
     ---
-    ## 8. Bootstrap against asymptotic critical values in a short sample
+    ## 8. Bootstrap against asymptotic critical values
 
     **What.** 200 systems of three *independent* random walks, 80 rows each, three lagged differences. The true rank is
-    0, so a 5 % test of "rank 0" should reject about 5 % of them. The asymptotic critical values assume a long sample;
-    the wild bootstrap rebuilds the statistic's distribution from the data at hand.
+    0, so a 5 % test of "rank 0" should reject about 5 % of them. The wild bootstrap rebuilds the statistic's
+    distribution from the data at hand. A second check uses long samples (1000 rows, one lagged difference) with the
+    asymptotic critical values only (`bootstrap=0`), for `det_order` 0 and 1.
     """),
     code("""
     t0 = time.perf_counter()
@@ -354,12 +377,22 @@ CELLS = [
         r = johansen(walks, k_ar_diff=3, bootstrap=199, seed=s)
         reject["asymptotic"] += r.trace[0] > r.crit_trace[0, 1]
         reject["bootstrap"] += r.pvalue_trace[0] <= 0.05
-    print({k: f"{v / 200:.1%}" for k, v in reject.items()}, f"(nominal 5 %; {time.perf_counter() - t0:.0f} s)")
+    print("80 rows:", {k: f"{v / 200:.1%}" for k, v in reject.items()}, f"(nominal 5 %; {time.perf_counter() - t0:.0f} s)")
+
+    long = {0: 0, 1: 0}
+    for s in range(200):
+        walks = pd.DataFrame(np.cumsum(np.random.default_rng(5000 + s).standard_normal((1000, 2)), axis=0))
+        for det in long:
+            r = johansen(walks, det_order=det, k_ar_diff=1, bootstrap=0)
+            long[det] += r.trace[0] > r.crit_trace[0, 1]
+    print("1000 rows, asymptotic:", {f"det_order {d}": f"{v / 200:.1%}" for d, v in long.items()}, "(nominal 5 %)")
     """),
     md("""
     **Takeaway.** With 80 rows and three lagged differences, the asymptotic 5 % test rejects a true rank 0 in 22.5 % of
-    the systems: it finds cointegration that is not there more than four times too often. The bootstrap rejects in
-    7.5 %, close to the nominal level, which is why the commands use it by default (399 replications).
+    the systems; the bootstrap in 7.0 %, close to the nominal level. A long sample does not fix the asymptotic test:
+    with 1000 rows it still rejects in 14.0 % (`det_order` 0: the tables assume the levels drift, and these do not) and
+    24.5 % (`det_order` 1). This is why the commands use the bootstrap by default (399 replications), and why
+    `bootstrap=0` logs a warning.
     """),
     # ---------------------------------------------------------------------------------------------------------------
     md("""
@@ -504,13 +537,14 @@ CELLS = [
     ---
     ## Summary
 
-    - **Lead-lag:** prewhitened cross-correlation with a Šidák p-value of the best lag (6.2 % rejections at
-      5 % on unrelated series, against 54.8 % without prewhitening), a lead-lag matrix of many series,
-      Hayashi-Yoshida across calendars, Granger both ways.
+    - **Lead-lag:** prewhitened cross-correlation with a robust Šidák p-value of the best lag (5.5 % rejections at
+      5 % on unrelated autocorrelated series, against 55.2 % without prewhitening; 4.0 % against 30.2 % with a
+      shared volatility), a lead-lag matrix of many series, Hayashi-Yoshida across calendars, robust Granger both
+      ways.
     - **Unit roots:** ADF and DF-GLS with MAIC, Phillips-Perron, KPSS and Zivot-Andrews from `arch`, read together by
       a confirmatory verdict.
     - **Cointegration:** Johansen equal to statsmodels, with wild-bootstrap p-values that keep their size in short
-      samples (7.5 % against 22.5 %); hedge ratios by DOLS (default), FM-OLS, CCR, OLS or Johansen; a Kalman hedge
+      samples (7.0 % against 22.5 %) where the asymptotic test does not, even in long ones; hedge ratios by DOLS (default), FM-OLS, CCR, OLS or Johansen; a Kalman hedge
       without look-ahead.
     - **Stored series:** levels and returns of roots and spreads; only options with an intercept, so appended data
       does not move the estimates. The seed data is too short for the level statistics.
