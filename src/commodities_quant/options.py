@@ -131,3 +131,85 @@ def black76_greeks(
     xp, host = _module((f, k, t, sigma, r, is_call), device)
     out = _black76(f, k, t, sigma, r, is_call, xp, greeks=True)
     return {k: (to_numpy(out[k]) if host else out[k]) for k in GREEKS}
+
+
+#: Volatility bracket of :func:`implied_vol`; a price outside the prices at these vols gives NaN.
+IV_LOW = 1e-6
+IV_HIGH = 10.0
+#: Iteration cap of the bracketed Newton solver.
+IV_ITERATIONS = 100
+_IV_TOL = 1e-15
+#: Largest volatility error the premium's rounding may cause; beyond it the premium does not determine sigma (NaN).
+IV_RESOLUTION = 1e-6
+
+
+def implied_vol(
+    price: Any, f: Any, k: Any, t: Any, r: Any = 0.0, is_call: Any = True, device: str | None = None
+) -> Any:
+    """Black-76 implied volatility of option premiums (vectorised, batch-invariant).
+
+    The premium is undiscounted by ``e^{rt}`` and moved to the out-of-the-money option by put-call parity
+    (``c - p = f - k`` undiscounted), then solved by Newton's method inside a shrinking bracket
+    ``[IV_LOW, IV_HIGH]`` (bisection whenever a Newton step leaves it). An element stops when its step is below
+    ``1e-15 * sigma`` and is never updated again, so its result does not depend on the batch it runs in.
+
+    Args:
+        price: Market (discounted) premiums.
+        f: Futures prices.
+        k: Strikes.
+        t: Years to expiry.
+        r: Continuously compounded rates.
+        is_call: True for calls, False for puts.
+        device: As in :func:`black76_price`.
+
+    Returns:
+        Volatilities; NaN where the premium is not bracketed by the prices at ``IV_LOW`` and ``IV_HIGH`` (at or
+        below intrinsic, at or above the upper bound), where the premium's rounding alone would move sigma by more
+        than :data:`IV_RESOLUTION` (deep in the money, almost no time value: the price does not determine sigma),
+        ``t <= 0`` or invalid inputs.
+    """
+    xp, host = _module((price, f, k, t, r, is_call), device)
+    price, f, k, t, r = (_as(xp, v, np.float64) for v in (price, f, k, t, r))
+    call = _as(xp, is_call, bool)
+    price, f, k, t, r, call = xp.broadcast_arrays(price, f, k, t, r, call)
+    valid = xp.isfinite(price) & xp.isfinite(f) & xp.isfinite(k) & xp.isfinite(t) & xp.isfinite(r)
+    valid &= (f > 0) & (k > 0) & (t > 0)
+    fs = xp.where(valid, f, 1.0)
+    ks = xp.where(valid, k, 1.0)
+    ts = xp.where(valid, t, 1.0)
+    und = xp.where(valid, price, 0.0) * xp.exp(xp.where(valid, r, 0.0) * ts)
+    otm_call = ks >= fs
+    target = xp.where(call == otm_call, und, xp.where(call, und - (fs - ks), und - (ks - fs)))
+
+    def otm_price(sig: Any) -> Any:
+        return _black76(fs, ks, ts, sig, 0.0, otm_call, xp, greeks=False)["price"]
+
+    ok = valid & (target > otm_price(xp.full_like(fs, IV_LOW))) & (target < otm_price(xp.full_like(fs, IV_HIGH)))
+    lo = xp.full_like(fs, IV_LOW)
+    hi = xp.full_like(fs, IV_HIGH)
+    sig = xp.clip(xp.sqrt(2.0 * np.pi / ts) * target / fs, IV_LOW, IV_HIGH)
+    log_target = xp.log(xp.where(ok, target, 1.0))
+    frozen = ~ok
+    for _ in range(IV_ITERATIONS):
+        if bool(xp.all(frozen)):
+            break
+        g = _black76(fs, ks, ts, sig, 0.0, otm_call, xp, greeks=True)
+        model = g["price"]
+        positive = model > 0
+        # Newton on ln(price): nearly linear in the far wings, where the price itself is ~exp(-c / sigma^2)
+        diff = xp.where(positive, xp.log(xp.where(positive, model, 1.0)) - log_target, -xp.inf)
+        hi = xp.where(~frozen & (diff > 0), sig, hi)
+        lo = xp.where(~frozen & (diff < 0), sig, lo)
+        slope = g["vega"] / xp.where(positive, model, 1.0)  # d ln(price) / d sigma
+        steep = positive & (slope > 1e-3 * xp.abs(xp.where(positive, diff, 0.0)))  # step < 1000
+        newton = sig - xp.where(steep, diff, 0.0) / xp.where(steep, slope, 1.0)
+        nxt = xp.where(steep & (newton > lo) & (newton < hi), newton, 0.5 * (lo + hi))
+        done = (xp.abs(nxt - sig) <= _IV_TOL * sig) | (diff == 0)
+        sig = xp.where(frozen, sig, nxt)
+        frozen |= done
+    # the premium's own rounding (about 8 eps x premium, parity included) must not move sigma by more than 1e-6
+    noise = 8.0 * np.finfo(np.float64).eps * und
+    vega = _black76(fs, ks, ts, sig, 0.0, otm_call, xp, greeks=True)["vega"]
+    resolved = noise <= IV_RESOLUTION * vega
+    out = xp.where(ok & resolved, sig, xp.nan)
+    return to_numpy(out) if host else out

@@ -11,7 +11,7 @@ import pytest
 
 from commodities_quant import array_module, gpu_available
 from commodities_quant.backend import is_device_array
-from commodities_quant.options import black76_greeks, black76_price
+from commodities_quant.options import black76_greeks, black76_price, implied_vol
 
 
 def _ref(f: float, k: float, t: float, s: float, r: float, call: bool) -> float:
@@ -109,3 +109,73 @@ def test_gpu_parity() -> None:
     cp = array_module("gpu")
     dev = black76_price(cp.asarray(f), k, t, s)
     assert is_device_array(dev)
+
+
+def _grid():
+    sig, t, lk, call = np.meshgrid(
+        np.linspace(0.01, 3, 25),
+        np.array([1 / 365, 0.1, 1.0, 5.0]),
+        np.linspace(-1, 1, 21),
+        [True, False],
+        indexing="ij",
+    )
+    return sig.ravel(), t.ravel(), 100.0 * np.exp(lk.ravel()), call.ravel()
+
+
+def test_round_trip_grid() -> None:
+    sig, t, k, call = _grid()
+    price = black76_price(100.0, k, t, sig, 0.02, is_call=call)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        iv = implied_vol(price, 100.0, k, t, 0.02, is_call=call)
+    vega = black76_greeks(100.0, k, t, sig, 0.0, is_call=call)["vega"]
+    sharp = vega >= 1e-5 * 100.0  # below, rounding of the premium itself limits sigma (price eps / vega)
+    assert sharp.sum() > 0.75 * sharp.size
+    assert np.max(np.abs(iv[sharp] - sig[sharp])) <= 1e-10
+    loose = ~sharp
+    assert (np.isnan(iv[loose]) | (np.abs(iv[loose] - sig[loose]) <= 1e-6)).all()
+
+
+def test_out_of_bounds_nan() -> None:
+    df = math.exp(-0.02 * 0.5)
+    prices = np.array([df * 9.0, df * 10.0, df * 110.0, 5.0, 5.0, np.nan])  # call F=110 K=100: intrinsic 10
+    t = np.array([0.5, 0.5, 0.5, 0.0, -1.0, 0.5])
+    iv = implied_vol(prices, 110.0, 100.0, t, 0.02, is_call=True)
+    assert np.isnan(iv).all()
+    put_cap = implied_vol(df * 100.0, 110.0, 100.0, 0.5, 0.02, is_call=False)  # put >= K (discounted)
+    assert np.isnan(put_cap)
+
+
+def test_batch_invariance() -> None:
+    rng = np.random.default_rng(5)
+    n = 10_000
+    f, k = rng.uniform(50, 150, n), rng.uniform(50, 150, n)
+    t, sig = rng.uniform(0.01, 3, n), rng.uniform(0.05, 1.5, n)
+    call = rng.random(n) < 0.5
+    price = black76_price(f, k, t, sig, 0.01, is_call=call)
+    batch = implied_vol(price, f, k, t, 0.01, is_call=call)
+    for i in (0, 17, 4321, n - 1):
+        alone = implied_vol(price[i : i + 1], f[i : i + 1], k[i : i + 1], t[i : i + 1], 0.01, is_call=call[i : i + 1])
+        assert alone[0] == batch[i] or (np.isnan(alone[0]) and np.isnan(batch[i]))
+
+
+def test_wings_no_warnings() -> None:  # Review Focus 2
+    k = 100.0 * np.exp(np.array([-3.0, 3.0]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for call in (True, False):
+            price = black76_price(100.0, k, 1 / 365, 0.05, is_call=call)
+            iv = implied_vol(price, 100.0, k, 1 / 365, is_call=call)
+            assert (np.isnan(iv) | (np.abs(iv - 0.05) <= 1e-6)).all()
+
+
+def test_implied_vol_gpu_parity() -> None:
+    if not gpu_available():
+        pytest.skip("no usable CUDA device")
+    sig, t, k, call = _grid()
+    price = black76_price(100.0, k, t, sig, 0.02, is_call=call)
+    cpu = implied_vol(price, 100.0, k, t, 0.02, is_call=call, device="cpu")
+    gpu = implied_vol(price, 100.0, k, t, 0.02, is_call=call, device="gpu")
+    both = ~np.isnan(cpu)
+    assert (np.isnan(gpu) == ~both).all()
+    np.testing.assert_allclose(gpu[both], cpu[both], rtol=0, atol=1e-10)
