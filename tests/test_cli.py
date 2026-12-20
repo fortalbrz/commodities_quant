@@ -747,3 +747,46 @@ def test_risk_missing_history_exit_1(cfg, data, tmp_path):
     result = runner.invoke(app, ["risk", str(book_file), "--config", str(cfg)])
     assert result.exit_code == 1
     assert "ZS" in result.stdout
+
+
+# --- rich output --------------------------------------------------------------------------------------------------
+
+
+def test_help_panels():
+    result = runner.invoke(app, ["--help"])
+    assert result.exit_code == 0
+    for panel in ("Data", "Curves and spreads", "Research", "Options and risk", "Server"):
+        assert panel in result.stdout
+    for command in ("fetch", "backfill", "show", "instruments", "continuous", "carry", "spread", "spreads",
+                    "seasonal", "backtest", "sweep", "iv", "risk", "serve"):  # fmt: skip
+        assert command in result.stdout
+
+
+def test_no_locals_in_tracebacks():
+    assert app.pretty_exceptions_show_locals is False
+
+
+def test_piped_output_is_plain(cfg, data, tmp_path):
+    _two_roots(data)
+    book_file = _portfolio(tmp_path / "book.csv")
+    calls = [
+        ["instruments"],
+        ["show", "ZS"],
+        ["backtest", "momentum", "ZS", "ZC", "--lookback", "21", "--skip", "5"],
+        ["risk", str(book_file), "--level", "0.95", "--paths", "5000"],
+    ]
+    for args in calls:
+        result = runner.invoke(app, [*args, "--config", str(cfg)])
+        assert result.exit_code == 0, (args, result.output)
+        assert "\x1b" not in result.output, args
+        assert "|" in result.stdout, args  # a Markdown table when piped
+
+
+def test_risk_table_and_notes(cfg, data, tmp_path):
+    _two_roots(data)
+    book_file = _portfolio(tmp_path / "book.csv")
+    result = runner.invoke(app, ["risk", str(book_file), "--config", str(cfg)])  # 0.99 needs 100 dates; ~90 stored
+    assert result.exit_code == 0  # parametric and Monte Carlo still give a number
+    header = next(line for line in result.stdout.splitlines() if "method" in line)
+    assert all(word in header for word in ("VaR", "ES", "scenarios"))
+    assert "historical: needs at least 100" in result.stdout  # the note under the table, never inside a cell

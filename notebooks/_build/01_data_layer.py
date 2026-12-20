@@ -384,13 +384,14 @@ CELLS = [
     `2` bad arguments or configuration.
     """),
     code("""
+    import os
     import subprocess
 
 
     def cli(*args: str) -> None:
         run = subprocess.run(
             [sys.executable, "-c", "from commodities_quant.cli import main; main()", *args],
-            capture_output=True, text=True, cwd=ROOT,
+            capture_output=True, text=True, cwd=ROOT, env={**os.environ, "NO_COLOR": "1"},
         )
         print(scrub(f"$ commodities-quant {' '.join(args)}   (exit {run.returncode})"))
         print(scrub(run.stdout or run.stderr))
