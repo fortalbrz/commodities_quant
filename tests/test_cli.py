@@ -256,7 +256,7 @@ def test_invalid_config_exits_2(tmp_path):
 
 def test_unknown_provider_exits_2(tmp_path):
     path = tmp_path / "c.toml"
-    path.write_text('[instruments.ZS]\nproviders = ["bloomberg"]\n', encoding="utf-8")
+    path.write_text('data_dir = "data"\n[instruments.ZS]\nproviders = ["bloomberg"]\n', encoding="utf-8")  # isolated
     result = runner.invoke(app, ["fetch", "ZS", "--config", str(path)])
     assert result.exit_code == 2
     assert "bloomberg" in result.output
@@ -513,3 +513,95 @@ def test_all_nan_output_exits_1(cfg, data):  # final review: nothing usable
     assert result.exit_code == 1, result.output
     assert "nothing written: no usable ZS roll_yield" in result.stdout
     assert not (data / "carry" / "zs_carry.parquet").exists()
+
+
+# --- M2: spreads and seasonality ------------------------------------------------------------------------------------
+
+CRUSH_DAYS = pd.bdate_range("2027-03-01", "2027-03-12")
+
+
+def _crush_histories(data: Path) -> None:
+    for root, start in (("ZS", 1000.0), ("ZM", 300.0), ("ZL", 40.0)):
+        rows = [(str(d.date()), f"{root}K27", start + i) for i, d in enumerate(CRUSH_DAYS)]
+        assert save_history(hist(rows), data / "curves" / f"{root.lower()}_curve_history.parquet")
+
+
+def test_spread_command(monkeypatch, cfg, data):
+    monkeypatch.setattr(cli, "_today", lambda: dt.date(2027, 3, 12))
+    _crush_histories(data)
+    result = runner.invoke(app, ["spread", "crush", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    out = load_frame(data / "spreads" / "crush_c1.parquet")
+    assert len(out) == len(CRUSH_DAYS)
+    assert set(out["contract_2"]) == {"ZMK27"}
+    assert "US$/bu" in result.stdout
+    assert "ZSK27/ZMK27/ZLK27" in result.stdout
+
+
+def test_spreads_lists_builtins_and_config(cfg):
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8")
+        + '\n[spreads.zr_cal]\nunit = "US$/cwt"\nlegs = [{ root = "ZR", qty = 1, unit = "cwt" }, '
+        '{ root = "ZR", qty = -1, unit = "cwt", offset = 1 }]\n',
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["spreads", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    for text in ("crush", "fob_premium", "zr_cal", "US$/bu", "+44 lb ZM", " HKX"):
+        assert text in result.stdout
+
+
+def test_spread_missing_leg_history_exits_1(cfg, data):
+    _crush_histories(data)
+    (data / "curves" / "zl_curve_history.parquet").unlink()
+    result = runner.invoke(app, ["spread", "crush", "--config", str(cfg)])
+    assert result.exit_code == 1
+    assert "no data" in result.stdout
+
+
+def test_spread_unknown_name_and_bad_depth_exit_2(cfg, data):
+    _crush_histories(data)
+    assert runner.invoke(app, ["spread", "nope", "--config", str(cfg)]).exit_code == 2
+    bad = runner.invoke(app, ["spread", "crush", "--depth", "0", "--config", str(cfg)])
+    assert bad.exit_code == 2
+    assert "depth" in bad.output
+
+
+def test_seasonal_root_and_spread(cfg, data):
+    _zs_history(data)
+    by_month = runner.invoke(app, ["seasonal", "ZS", "--config", str(cfg)])
+    assert by_month.exit_code == 0, by_month.output
+    assert "month" in by_month.stdout
+    assert "log returns" in by_month.stdout
+    by_week = runner.invoke(app, ["seasonal", "ZS", "--by", "week", "--config", str(cfg)])
+    assert by_week.exit_code == 0, by_week.output
+    _crush_histories(data)
+    spread = runner.invoke(app, ["seasonal", "crush", "--config", str(cfg)])
+    assert spread.exit_code == 0, spread.output
+    assert "pnl" in spread.stdout
+    assert runner.invoke(app, ["seasonal", "ZS", "--by", "quarter", "--config", str(cfg)]).exit_code == 2
+    assert runner.invoke(app, ["seasonal", "KC", "--config", str(cfg)]).exit_code == 1
+
+
+def test_config_only_spread_through_cli(monkeypatch, cfg, data):  # Review Focus 2
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8")
+        + '\n[spreads.zr_cal]\nunit = "US$/cwt"\nlegs = [{ root = "ZR", qty = 1, unit = "cwt" }, '
+        '{ root = "ZR", qty = -1, unit = "cwt", offset = 1 }]\n',
+        encoding="utf-8",
+    )
+    rows = [
+        (str(d.date()), c, 15.0 + i * 0.1 + k)
+        for i, d in enumerate(pd.bdate_range("2026-11-02", "2026-12-08"))
+        for k, c in enumerate(("ZRF27", "ZRH27"))
+    ]
+    _use(monkeypatch, fake=FakeProvider(hist(rows)))
+    assert runner.invoke(app, ["fetch", "ZR", "--config", str(cfg), "--start", "2026-11-02"]).exit_code == 0
+    result = runner.invoke(app, ["spread", "zr_cal", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    out = load_frame(data / "spreads" / "zr_cal_c1.parquet")
+    assert set(out["contract_1"]) == {"ZRF27"}
+    assert set(out["contract_2"]) == {"ZRH27"}
+    assert out["value"].tolist() == pytest.approx([-1.0] * len(out))
+    seasonal = runner.invoke(app, ["seasonal", "zr_cal", "--config", str(cfg)])
+    assert seasonal.exit_code == 0, seasonal.output
