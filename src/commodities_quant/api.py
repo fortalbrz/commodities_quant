@@ -124,6 +124,35 @@ class UnitRootBody(BaseModel):
     depth: BodyDepth = 1
 
 
+class DeseasonBody(BaseModel):
+    """``POST /v1/deseasonalize``: :func:`~commodities_quant.services.deseason_run` arguments (stored levels)."""
+
+    asset: Asset
+    method: Literal["harmonic", "mstl", "uc"] = "harmonic"
+    harmonics: int | None = Field(None, ge=1, le=12)
+    depth: BodyDepth = 1
+
+
+#: Most harmonics of a Sørensen fit per request (each adds two parameters to the likelihood).
+SORENSEN_MAX_HARMONICS = 2
+
+
+class CurveSeasonBody(BaseModel):
+    """``POST /v1/curve-seasonality``: :func:`~commodities_quant.services.curve_season_run` arguments."""
+
+    root: Asset
+    basis: Literal["months", "fourier"] = "months"
+    harmonics: int = Field(2, ge=1, le=6)
+    model: Literal["premium", "sorensen"] = "premium"
+    max_tau: float = Field(2.0, ge=0.25, le=5.0)
+
+    @model_validator(mode="after")
+    def _sorensen_size(self) -> CurveSeasonBody:
+        if self.model == "sorensen" and self.harmonics > SORENSEN_MAX_HARMONICS:
+            raise ValueError(f"the sorensen model takes at most {SORENSEN_MAX_HARMONICS} harmonics per request")
+        return self
+
+
 class BacktestBody(BaseModel):
     """``POST /v1/backtest``: :func:`~commodities_quant.services.backtest_run` arguments."""
 
@@ -514,6 +543,36 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
             "n": run.n,
             "verdict": run.verdict,
             "tests": to_records(run.table.reset_index(names="test")),
+        }
+
+    @app.post("/v1/deseasonalize")
+    def deseasonalize(body: DeseasonBody) -> dict[str, Any]:
+        run = services.deseason_run(cfg, body.asset, method=body.method, harmonics=body.harmonics, depth=body.depth)
+        return {  # the monthly seasonal and statistics only, never the adjusted series
+            "asset": run.asset,
+            "method": run.method,
+            "n": run.n,
+            "by_month": to_records(run.by_month),
+            "amplitude": jsonable(run.amplitude),
+            "harmonics": run.harmonics,
+            "r2": jsonable(run.r2),
+            "tests": to_records(run.tests.reset_index(names="test")),
+            "verdict": run.verdict,
+        }
+
+    @app.post("/v1/curve-seasonality")
+    def curve_seasonality(body: CurveSeasonBody) -> dict[str, Any]:
+        run = services.curve_season_run(cfg, body.root, basis=body.basis, harmonics=body.harmonics, model=body.model,
+                                        max_tau=body.max_tau)  # fmt: skip
+        return {  # the premium by delivery month and statistics only, never prices
+            "root": run.root,
+            "model": run.model,
+            "basis": run.basis,
+            "premium": to_records(run.premium),
+            "dates_used": run.dates_used,
+            "dates_skipped": run.dates_skipped,
+            "params": jsonable(run.params),
+            "loglike": jsonable(run.loglike),
         }
 
     @app.post("/v1/risk")
