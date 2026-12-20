@@ -88,3 +88,12 @@ def test_cusum_uses_only_past_statistics() -> None:
     pd.testing.assert_frame_equal(full.iloc[:300], short)
     with pytest.raises(ConfigError):
         cusum(x, k=-1.0)
+
+
+def test_hmm_state_does_not_collapse_onto_exact_zero_returns() -> None:
+    """Unchanged-settlement days (return exactly 0) must not become a zero-variance 'calm' state (review fix)."""
+    rng = np.random.default_rng(4)
+    x = rng.normal(0.0, 0.01, 4000)
+    x[rng.random(4000) < 0.05] = 0.0
+    res = hmm_filter(pd.Series(x, index=pd.bdate_range("2005-01-03", periods=4000)), n_states=3, fit_rows=3000)
+    assert res.sigmas.min() > 0.05 * x.std()

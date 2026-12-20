@@ -83,14 +83,17 @@ def trend_ensemble(
     raws = {f"ewmac_{f}_{s}": _rule(panel, price, sigma, f, s) for f, s in speeds}
     rules: dict[str, pd.DataFrame] = {}
     for name, raw in raws.items():
-        count = raw.abs().notna().sum(axis=1).cumsum()
+        cells = raw.abs().notna().sum(axis=1).cumsum()
+        rows = raw.abs().notna().any(axis=1).astype(int).cumsum()
         total = raw.abs().sum(axis=1).cumsum()
-        scale = TARGET_ABS * count / total.where(total > 0)  # 10 / expanding pooled mean |rule|
-        rules[name] = (raw.mul(scale.where(count >= MIN_ROWS), axis=0)).clip(-cap, cap)
+        scale = TARGET_ABS * cells / total.where(total > 0)  # 10 / expanding pooled mean |rule|
+        rules[name] = (raw.mul(scale.where(rows >= MIN_ROWS), axis=0)).clip(-cap, cap)
     stack = np.stack([r.to_numpy(dtype=float) for r in rules.values()], axis=-1)  # (T, N, R)
     k = stack.shape[-1]
-    both = np.isfinite(stack)[:, :, :, None] & np.isfinite(stack)[:, :, None, :]
-    prod = np.where(both, stack[:, :, :, None] * stack[:, :, None, :], 0.0).sum(axis=1)  # (T, R, R)
+    # Only the cells where every rule exists: the slow rules start months later, and a correlation built from each
+    # rule's own longer history would be biased towards zero (an inflated multiplier).
+    common = np.isfinite(stack).all(axis=-1)[:, :, None, None]
+    prod = np.where(common, stack[:, :, :, None] * stack[:, :, None, :], 0.0).sum(axis=1)  # (T, R, R)
     cum = np.cumsum(prod, axis=0)
     diag = np.sqrt(np.einsum("tii->ti", cum))
     with np.errstate(divide="ignore", invalid="ignore"):

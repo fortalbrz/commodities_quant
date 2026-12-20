@@ -265,7 +265,7 @@ CELLS = [
     """),
     md("""
     **What to see.** In the trending world the ensemble's Sharpe is at the level of the best single speed (the four
-    speeds range from 1.3 to 1.6 here) without having to pick one in advance; in the noise world every speed and the
+    speeds range from 1.3 to 1.5 here) without having to pick one in advance; in the noise world every speed and the
     ensemble wander around zero, which is what an honest trend rule should do. The multiplier stays between 1 and 2.5
     and settles as the correlation estimate matures.
     """),
@@ -404,7 +404,8 @@ CELLS = [
     **The rule.** A number is usable from its **release** date, not from the date it describes. `align_release` takes a
     frame and returns, for every panel date, the latest value released by then (explicit `release_col`, or the
     observation date plus `lag_days`; optional staleness limit). COT positions are measured on Tuesday and published on
-    Friday, so the default lag is 3 days. Revised data is out of scope: pass the first-release values.
+    Friday afternoon, after the close, so the default lag is 4 days: usable from the next trading day, and a score older than
+    21 days is stale. Revised data is out of scope: pass the first-release values.
     """),
     code("""
     from commodities_quant.exogenous import (align_release, cot_pressure, cot_signal, degree_days, enso_regime,
@@ -430,18 +431,18 @@ CELLS = [
     code("""
     lo, hi = pd.Timestamp("2019-03-01"), pd.Timestamp("2019-06-30")
     p = PRESS.loc[lo:hi]
-    s = align_release(pd.DataFrame({"d": p.index, "v": p.to_numpy()}), PANEL.pnl.index, "v", "d", lag_days=3).loc[lo:hi]
+    s = align_release(pd.DataFrame({"d": p.index, "v": p.to_numpy()}), PANEL.pnl.index, "v", "d", lag_days=4).loc[lo:hi]
     fig = go.Figure()
     fig.add_scatter(x=p.index, y=p.to_numpy(), name="measured on Tuesday", mode="markers", marker=dict(color=GREY, size=11, symbol="circle-open", line=dict(width=2)))
     fig.add_scatter(x=s.index, y=s.to_numpy(), name="visible to the backtest", mode="lines", line=dict(color=ORANGE, width=2.4, shape="hv"))
     fig.update_xaxes(title_text="Date")
     fig.update_yaxes(title_text="Hedging pressure")
-    fig.update_layout(title="A weekly number appears three days after the day it describes, and stays until the next one (synthetic, seeded)")
+    fig.update_layout(title="A weekly number is usable four days after the day it describes (the Monday after the Friday release) until the next one (synthetic, seeded)")
     show(fig, 440)
     """),
     md("""
     **What to see.** The open circles are where the number *belongs* in time; the orange step is where the backtest is
-    allowed to see it. Using the circles instead would be look-ahead of three days on every report, enough to flatter
+    allowed to see it. Using the circles instead would be look-ahead of four days on every report, enough to flatter
     any weekly positioning signal.
 
     ### Fundamentals and weather
@@ -496,9 +497,10 @@ CELLS = [
 
     **Setup.** `services.backtest_run` accepts `skewness`, `idio_vol` and `trend` next to momentum, carry, value and
     seasonal. The seed is thin: only soybeans have a long continuous series (about 390 days); the other roots have
-    20 to 60 days of returns. So this is a plumbing check, not evidence, and two signals cannot run at all:
-    `idio_vol` needs 63 rows of at least two roots, and `trend` needs about 500 pooled rows for its slowest rule. They
-    return NaN and say so in the log, which is the designed behaviour.
+    20 to 60 days of returns. So this is a plumbing check, not evidence, and three signals cannot run at
+    all: `skewness` and `idio_vol` are ranked across assets, so they need at least two roots with 63 rows of returns,
+    and `trend` needs 252 usable rows for its slowest rule. They return NaN and say so in the log, which is the
+    designed behaviour.
     """),
     code("""
     NAMES = ["momentum", "carry", "skewness", "idio_vol", "trend"]

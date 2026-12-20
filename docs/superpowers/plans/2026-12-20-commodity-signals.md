@@ -34,7 +34,7 @@ Tests: planted predictor IC > 0.05 vs noise |IC| < 0.05, purge (training rows en
 `exogenous.py`: `align_release`, `load_cot`, `cot_pressure`, `cot_signal`, `stocks_to_use`, `seasonal_anomaly`,
 `surprise_z`, `degree_days`, `enso_regime`. Tests: release-date visibility, exact values, duplicates, schema errors.
 ### Task 7: service, CLI, API, docs
-`services.factor_run(...)`, `commodities-quant factor`, `POST /v1/factor`; docs sync (README, llms*, CHANGELOG,
+`services.factor_positions` and the three panel-only signals in `backtest_run` / CLI `backtest` / `POST /v1/backtest` (changed from a separate `factor_run`); docs sync (README, llms*, CHANGELOG,
 architecture, roadmap, future_features).
 ### Task 8: notebook 11 and figure test
 `notebooks/_build/11_commodity_signals.py`, `make nb-11`, `tests/test_signals_notebook.py`.

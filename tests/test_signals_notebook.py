@@ -71,7 +71,7 @@ def test_stated_numbers_hold(nb) -> None:
     assert ic is not None
     assert float(ic.group(1)) > 0.05
     assert abs(float(ic.group(2))) < 0.03
-    assert "3 of 5 signals produce a result" in titles  # the thin seed: idio_vol and trend honestly empty
+    assert "2 of 5 signals produce a result" in titles  # the thin seed: skewness, idio_vol and trend honestly empty
 
 
 def test_notebook_stays_small(nb) -> None:

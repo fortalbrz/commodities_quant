@@ -383,8 +383,9 @@ align_release(frame, index, value, date_col, release_col=None, lag_days=0, max_a
 load_cot(source, columns=None) -> DataFrame (report_date, market, open_interest, prod_long, prod_short, mm_long, mm_short)
   from a CFTC disaggregated CSV / frame (CFTC_DISAGGREGATED maps the column names); missing file / column: ConfigError.
 cot_pressure(cot, market) -> (report_date, hedging, speculative) = (long - short) / open interest.
-cot_signal(cot, panel, markets, column="hedging", window=156, lag_days=3) -> centred trailing percentile 2 pct - 1, visible
-  from the release (Tuesday report, Friday release); unmatched asset: NaN + warning. The sign is left to the caller.
+cot_signal(cot, panel, markets, column="hedging", window=156, lag_days=4, max_age_days=21) -> centred trailing percentile 2 pct - 1, usable
+  from the next trading day after the release (Tuesday report, Friday afternoon release, so +4 days); older than max_age_days:
+  NaN; unmatched asset: NaN + warning. The sign is left to the caller.
 stocks_to_use(stocks, use), seasonal_anomaly(series, years=5, tol_days=15), surprise_z(actual, expected, min_obs=12),
   degree_days(temperature, base=18.3) -> (hdd, cdd), enso_regime(oni, threshold=0.5, min_run=5) -> +1 / -1 / 0 confirmed
   after min_run consecutive periods. Nothing is downloaded; revised data is out of scope (pass first releases).
@@ -562,7 +563,8 @@ commodities-quant seasonal TARGET [--by month|week|dayofyear] [--depth 1] [--con
   TARGET = a spread name (its pnl) or a root (front continuous log returns); prints the profile
 commodities-quant backtest SIGNAL ASSET... [--lookback N] [--skip 21] [--target 0.10] [--vol-window 60] [--cost-bps 2]
   [--by month] [--min-years 3] [--depth 1] [--config F] [--output F]   -> backtest_path(SIGNAL); prints the statistics
-  SIGNAL = momentum | carry | value | seasonal | skewness | idio_vol | trend; ASSET = roots and/or spread names; positions = vol_target(ts_sign(score));
+  SIGNAL = momentum | carry | value | seasonal | skewness | idio_vol | trend (skewness / idio_vol: cs_rank positions; trend:
+  vol_target(forecast / 10); the others vol_target(ts_sign(score))); ASSET = roots and/or spread names; positions = vol_target(ts_sign(score));
   roots cost --cost-bps of notional per unit traded, spreads 0. An asset without data is skipped (1 if none has data).
 commodities-quant sweep momentum ASSET... [--lookbacks 63,126,252] [--skips 21] [--vol-windows 60] [--target 0.10]
   [--cost-bps 2] [--device cpu|gpu|auto] [--depth 1] [--config F] [--output F]   -> backtest_path("momentum_sweep");

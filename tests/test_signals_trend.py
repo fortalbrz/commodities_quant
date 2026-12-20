@@ -86,3 +86,22 @@ def test_invalid_speeds() -> None:
             trend_ensemble(panel, speeds=bad)
     with pytest.raises(ConfigError, match="cap"):
         trend_ensemble(panel, cap=0.0)
+
+
+def test_fdm_uses_the_rows_where_every_rule_exists() -> None:
+    """Slow rules start ~220 rows later: the correlation must come from the common cells only (review fix)."""
+    res = trend_ensemble(_world(0.0, seed=3, n_assets=4, n=1500), speeds=((8, 32), (64, 256)))
+    names = list(res.rules)
+    stack = np.stack([res.rules[n].to_numpy() for n in names], axis=-1)  # (T, N, 2)
+    common = np.isfinite(stack).all(axis=-1)
+    first = int(np.flatnonzero(res.fdm.notna().to_numpy())[0])
+    for t in (first, first + 100, 1200):
+        cells = stack[: t + 1][common[: t + 1]]
+        corr = (cells.T @ cells) / np.sqrt(np.outer((cells**2).sum(axis=0), (cells**2).sum(axis=0)))
+        assert res.fdm.iloc[t] == pytest.approx(min(1.0 / np.sqrt(corr.sum() / 4.0), 2.5), rel=1e-9)
+
+
+def test_min_rows_counts_rows_not_cells() -> None:
+    """12 assets x 46 rows is 552 cells but only 46 rows: no forecast before 252 usable rows (review fix)."""
+    res = trend_ensemble(_world(0.08, seed=2, n_assets=12, n=300))
+    assert res.forecast.isna().all().all()

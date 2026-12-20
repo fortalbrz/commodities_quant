@@ -25,7 +25,7 @@ them. This item adds the factor library, offline, point in time, with unit tests
    (stocks-to-use, seasonal anomaly vs the last k years, report surprise z-score), weather (degree days, ENSO regime).
    Every exogenous series is aligned **as of its release date** (explicit `release_date` column, or `report_date +
    lag_days`), never its observation date.
-7. A service `factor_run`, the CLI `factor` command and `POST /v1/factor` for the price-derived factors, and notebook 11.
+7. The panel-only factors (`skewness`, `idio_vol`, `trend`) through `backtest_run`, the `backtest` command and `POST /v1/backtest` (no separate `factor_run` / `factor` command / route, see "Changes made while building"), and notebook 11.
 
 ## Non-goals
 
@@ -42,7 +42,7 @@ them. This item adds the factor library, offline, point in time, with unit tests
 ## Approaches
 
 A. **Library of pure functions + one service** (picked): each factor is a function on `AssetPanel` / frames, tested on
-   its own; `factor_run` stitches the price-derived ones to the backtest. Smallest, matches `signals/`.
+   its own; `services.factor_positions` stitches the panel-only ones to the backtest. Smallest, matches `signals/`.
 B. A plug-in registry with classes per factor. More ceremony, no user needs it yet.
 C. Wrap `hmmlearn` / `scikit-learn`. New heavy dependencies for 60 lines of NumPy; rejected.
 
@@ -54,8 +54,8 @@ C. Wrap `hmmlearn` / `scikit-learn`. New heavy dependencies for 60 lines of NumP
 - Skewness score `-g1` of the unit pnl over the window (80 % finite as in `_windows`); idiosyncratic volatility = std of
   `pnl_i - beta_i * market` over the window, `market` = row mean of the other assets; score `-sigma_idio`.
 - EWMAC(fast, slow) = `(EWMA_fast(price) - EWMA_slow(price)) / sigma_price`, on cumulative unit pnl as the price proxy;
-  forecast scalars `{8: 5.3, 16: 3.75, 32: 2.65, 64: 1.87}` rescale each rule to mean absolute value 10; capped +-20.
-  FDM = `min(1 / sqrt(w' H w), 2.5)` with `H` the expanding pooled correlation of rule forecasts (shifted one row).
+  forecast scalars `{8: 5.3, 16: 3.75, 32: 2.65, 64: 1.87}` rescale each rule to mean absolute value 10 (superseded: expanding scalars, see below); capped +-20.
+  FDM = `min(1 / sqrt(w' H w), 2.5)` with `H` the expanding pooled correlation of the rule forecasts over the cells where every rule exists (no shift is needed: row `t` uses rows up to `t`).
   Positions come from `vol_target(forecast / 10, ...)`.
 - HMM: K = 2 Gaussian states, EM on the first `fit_rows`, filtered probabilities for all rows (rows up to `fit_rows`
   flagged in sample). CUSUM: two-sided on returns standardised with an expanding sigma, threshold h, drift k.
@@ -64,8 +64,8 @@ C. Wrap `hmmlearn` / `scikit-learn`. New heavy dependencies for 60 lines of NumP
 - Point-in-time alignment: `align_release(frame, index, value, release_date=None, lag_days=0)` = as-of join
   (backward) of the value on the release date.
 - COT: hedging pressure = `(prod_long - prod_short) / oi`, speculative = `(mm_long - mm_short) / oi`; signals are the
-  rolling percentile rank of each over `window` weekly observations, centred (`2 * pct - 1`). Default lag 3 days
-  (Tuesday data, Friday release).
+  rolling percentile rank of each over `window` weekly observations, centred (`2 * pct - 1`). Default lag 4 days
+  (Tuesday data, Friday afternoon release after the close, usable Monday); scores older than 21 days are stale.
 
 ## Testing plan
 
@@ -86,9 +86,16 @@ planted level shift within a bounded delay; determinism; service / CLI / API equ
 - On the shipped seed only soybeans have a long series: `idio_vol` and `trend` return NaN there (logged); the notebook
   says so.
 
+- Review fixes (one pass, each with a failing test first): `idio_vol` / `skewness` positions are ranked across assets
+  (`factor_positions`; a sign rule made `idio_vol` "short everything"); `trend` keeps the forecast size; the FDM
+  correlation uses only cells where every rule exists; the `MIN_ROWS` gate counts rows, not asset-row cells; COT scores
+  go stale after 21 days and the default lag is 4 days; the HMM variance floor is relative (no state on exact-zero
+  returns); `seasonal_anomaly` uses strictly earlier observations; `align_release` rejects tz-aware or unsorted
+  indexes with a `ConfigError`.
+
 ## Decisions taken by default
 
 1. Offline only (data as files), no fetchers. 2. In-house HMM/ridge in NumPy. 3. FDM from expanding pooled
-correlation. 4. COT default lag 3 days. 5. Service `factor_run` covers price-derived factors; ML and exogenous signals
+correlation. 4. COT default lag 4 days. 5. `backtest_run` covers the panel-only factors; ML and exogenous signals
 are library functions shown in the notebook (their inputs are not in the data layer). 6. Builder-check replaced by the
 final whole-branch review.

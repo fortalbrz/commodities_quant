@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 MAX_STATES = 4
 MIN_FIT_ROWS = 50
 _VAR_FLOOR = 1e-12
+#: A state may not be narrower than 10 % of the sample deviation: stops a state collapsing onto exact-zero returns.
+_REL_FLOOR = 1e-2
 
 
 @dataclass(frozen=True)
@@ -77,12 +79,13 @@ def _em(x: np.ndarray, k: int, n_iter: int) -> tuple[np.ndarray, np.ndarray, np.
     loglik = -np.inf
     means = np.zeros(k)
     var = np.ones(k)
+    floor = max(_VAR_FLOOR, _REL_FLOOR * float(np.nanvar(x)))
     for _ in range(n_iter):
         w = gamma * finite[:, None]
         n_k = np.maximum(w.sum(axis=0), 1e-9)
         xf = np.nan_to_num(x)
         means = (w * xf[:, None]).sum(axis=0) / n_k
-        var = np.maximum((w * (xf[:, None] - means[None, :]) ** 2).sum(axis=0) / n_k, _VAR_FLOOR)
+        var = np.maximum((w * (xf[:, None] - means[None, :]) ** 2).sum(axis=0) / n_k, floor)
         b = _emission(x, means, var)
         alpha, scale = _forward(b, trans, pi)
         new = float(np.log(scale).sum())

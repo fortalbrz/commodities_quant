@@ -30,8 +30,10 @@ CFTC_DISAGGREGATED = {
     "mm_long": "M_Money_Positions_Long_All",
     "mm_short": "M_Money_Positions_Short_All",
 }
-#: Tuesday positions are published on Friday.
-COT_LAG_DAYS = 3
+#: Tuesday positions are published on Friday afternoon, after the close: usable from the next trading day (Monday).
+COT_LAG_DAYS = 4
+#: Weekly data older than this many days is stale.
+COT_MAX_AGE_DAYS = 21
 _COT_COLUMNS = ("hedging", "speculative")
 _MIN_ENSO_RUN = 2
 
@@ -68,19 +70,26 @@ def align_release(
     """
     if lag_days < 0:
         raise ConfigError(f"lag_days must be >= 0, got {lag_days}")
+    idx = pd.DatetimeIndex(index)
+    if idx.tz is not None or not idx.is_monotonic_increasing:
+        raise ConfigError("index must be a sorted, timezone-naive DatetimeIndex")
     _need(frame, [value, date_col] + ([release_col] if release_col else []))
     observed = pd.to_datetime(frame[date_col], errors="coerce")
     released = (
         pd.to_datetime(frame[release_col], errors="coerce") if release_col else observed + pd.Timedelta(days=lag_days)
     )
     table = pd.DataFrame(
-        {"release": released, "observed": observed, "value": pd.to_numeric(frame[value], errors="coerce")}
+        {
+            "release": released.astype("datetime64[ns]"),
+            "observed": observed,
+            "value": pd.to_numeric(frame[value], errors="coerce"),
+        }
     )
     bad = table[["release", "value"]].isna().any(axis=1)
     if bad.any():
         logger.info("align_release: %d row(s) without a date or a value dropped", int(bad.sum()))
     table = table[~bad].sort_values(["release", "observed"], kind="stable").drop_duplicates("release", keep="last")
-    left = pd.DataFrame({"date": pd.DatetimeIndex(index)})
+    left = pd.DataFrame({"date": idx.astype("datetime64[ns]")})
     tol = None if max_age_days is None else pd.Timedelta(days=max_age_days)
     merged = pd.merge_asof(left, table, left_on="date", right_on="release", direction="backward", tolerance=tol)
     return pd.Series(merged["value"].to_numpy(dtype=float), index=index, name=value)
@@ -168,6 +177,7 @@ def cot_signal(
     column: str = "hedging",
     window: int = 156,
     lag_days: int = COT_LAG_DAYS,
+    max_age_days: int | None = COT_MAX_AGE_DAYS,
 ) -> pd.DataFrame:
     """Centred trailing percentile ``2 * pct - 1`` of a COT pressure, visible from its release date.
 
@@ -181,7 +191,8 @@ def cot_signal(
         markets: Asset -> text matched in the COT market names.
         column: ``hedging`` or ``speculative``.
         window: Weekly observations ranked (>= 4).
-        lag_days: Days from the Tuesday report date to its release (>= 0).
+        lag_days: Days from the Tuesday report date to its usable day (>= 0); 4 = the Monday after the Friday release.
+        max_age_days: A score older than this is stale (NaN); ``None`` keeps it for ever.
 
     Returns:
         Score frame on the panel; NaN (and a warning) for an asset whose market is not in the table, or that has no
@@ -202,9 +213,9 @@ def cot_signal(
             continue
         pct = weekly.rolling(window, min_periods=window // 2).apply(_percentile(), raw=True)
         score = pd.DataFrame({"report_date": pct.index, "score": 2.0 * pct.to_numpy() - 1.0})
-        out[asset] = align_release(score, panel.pnl.index, "score", "report_date", lag_days=lag_days).where(
-            panel.traded[asset]
-        )
+        out[asset] = align_release(
+            score, panel.pnl.index, "score", "report_date", lag_days=lag_days, max_age_days=max_age_days
+        ).where(panel.traded[asset])
     return out
 
 
@@ -243,11 +254,9 @@ def seasonal_anomaly(series: pd.Series, years: int = 5, tol_days: int = 15) -> p
         means = []
         for k in range(1, years + 1):
             centre = (pd.Timestamp(d) - pd.DateOffset(years=k)).to_datetime64().astype("datetime64[D]")
-            lo, hi = (
-                np.searchsorted(t, centre - np.timedelta64(tol_days, "D")),
-                np.searchsorted(t, centre + np.timedelta64(tol_days, "D"), side="right"),
-            )
-            if hi <= lo or t[lo] >= d:
+            lo = np.searchsorted(t, centre - np.timedelta64(tol_days, "D"))
+            hi = min(np.searchsorted(t, centre + np.timedelta64(tol_days, "D"), side="right"), i)  # strictly earlier
+            if hi <= lo:
                 break
             means.append(v[lo:hi].mean())
         else:

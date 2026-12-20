@@ -210,3 +210,33 @@ def test_enso_regime_is_confirmed_only_after_a_run() -> None:
     assert out.iloc[12] == -1
     with pytest.raises(ConfigError, match="threshold"):
         enso_regime(oni, threshold=0.0)
+
+
+def test_cot_scores_go_stale_and_wait_for_the_next_trading_day() -> None:
+    """A table that ends must not feed a frozen score for years; Friday's release is usable from Monday (review fix)."""
+    cot = load_cot(_cot_raw(120))
+    days = pd.bdate_range("2018-01-01", "2024-12-31")
+    panel = asset_panel({"ZS": pd.DataFrame({"base_date": days, "ret": 0.0})})
+    sig = cot_signal(cot, panel, {"ZS": "SOYBEANS"}, column="hedging", window=26)["ZS"]
+    last_report = cot["report_date"].max()
+    assert sig.loc[last_report + pd.Timedelta(days=60) :].isna().all()
+    friday = last_report - pd.Timedelta(days=7) + pd.Timedelta(days=3)  # the previous Tuesday's Friday release
+    assert sig.loc[friday] == sig.loc[friday - pd.Timedelta(days=1)]  # not visible on the Friday itself
+
+
+def test_seasonal_anomaly_never_looks_at_the_current_or_later_observations() -> None:
+    idx = pd.date_range("2018-01-31", periods=60, freq="ME")
+    s = pd.Series(np.random.default_rng(0).normal(size=60), index=idx)
+    full = seasonal_anomaly(s, years=1, tol_days=400)
+    cut = seasonal_anomaly(s.iloc[:40], years=1, tol_days=400)
+    pd.testing.assert_series_equal(full.iloc[:40], cut)
+
+
+def test_align_release_rejects_bad_indexes_with_config_errors() -> None:
+    frame = pd.DataFrame({"date": ["2024-01-02"], "value": [1.0]})
+    with pytest.raises(ConfigError, match="index"):
+        align_release(frame, DAYS.tz_localize("UTC"), "value", "date")
+    with pytest.raises(ConfigError, match="index"):
+        align_release(frame, DAYS[::-1], "value", "date")
+    ms = DAYS.astype("datetime64[ms]")
+    assert align_release(frame, ms, "value", "date").notna().any()
