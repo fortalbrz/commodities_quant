@@ -79,3 +79,61 @@ def test_seasonal_root_and_spread(seeded) -> None:
     assert view.unit == "log"
     crush = services.seasonal(seeded, "crush", by="week")
     assert crush.unit == seeded.spread("crush").unit
+
+
+# --- backtests and sweeps -----------------------------------------------------------------------------------------
+
+
+def test_backtest_run_equals_library(seeded) -> None:
+    from commodities_quant.backtest import backtest
+    from commodities_quant.panel import asset_panel
+    from commodities_quant.performance import performance
+    from commodities_quant.signals import momentum, ts_sign, vol_target
+
+    run = services.backtest_run(seeded, "momentum", ["ZS", "ZC", "crush"], lookback=21, skip=5, vol_window=20)
+    frames = {r: continuous_series(load_history(seeded.history_path(r)), seeded.spec(r)) for r in ("ZS", "ZC")}
+    legs = {r: load_history(seeded.history_path(r)) for r in ("ZS", "ZM", "ZL")}
+    frames["crush"] = spread_series(legs, seeded.spread("crush"))
+    panel = asset_panel(frames)
+    pos = vol_target(ts_sign(momentum(panel, 21, 5)), panel, target=0.10, window=20)
+    expected = backtest(pos, panel, {"ZS": 2e-4, "ZC": 2e-4, "crush": 0.0})
+    assert run.result is not None
+    pd.testing.assert_frame_equal(run.result.frame, expected.frame)
+    assert run.stats == performance(expected)
+    assert run.assets == ["ZS", "ZC", "crush"]
+    assert run.skipped == {}
+
+
+def test_backtest_skips_missing(seeded) -> None:
+    seeded.history_path("ZC").unlink()
+    run = services.backtest_run(seeded, "momentum", ["ZS", "ZC"], lookback=21, skip=5)
+    assert run.assets == ["ZS"]
+    assert set(run.skipped) == {"ZC"}
+    seeded.history_path("ZS").unlink()
+    empty = services.backtest_run(seeded, "momentum", ["ZS"], lookback=21, skip=5)
+    assert empty.result is None
+    assert empty.stats is None
+    assert set(empty.skipped) == {"ZS"}
+
+
+def test_backtest_bad_arguments(seeded) -> None:
+    from commodities_quant import ConfigError, ContractError
+
+    with pytest.raises(ContractError, match="QQ"):
+        services.backtest_run(seeded, "momentum", ["QQ"])
+    with pytest.raises(ConfigError, match="signal"):
+        services.backtest_run(seeded, "nope", ["ZS"])
+    with pytest.raises(ConfigError, match="depth"):
+        services.backtest_run(seeded, "momentum", ["ZS"], depth=0)
+
+
+def test_sweep_run_equals_momentum_sweep(seeded) -> None:
+    from commodities_quant.panel import asset_panel
+    from commodities_quant.sweep import momentum_sweep
+
+    run = services.sweep_run(seeded, ["ZS", "ZC"], lookbacks=[21, 42], skips=[0, 5], vol_windows=[20], device="cpu")
+    frames = {r: continuous_series(load_history(seeded.history_path(r)), seeded.spec(r)) for r in ("ZS", "ZC")}
+    expected = momentum_sweep(asset_panel(frames), [21, 42], [0, 5], [20], costs={"ZS": 2e-4, "ZC": 2e-4},
+                              device="cpu")  # fmt: skip
+    pd.testing.assert_frame_equal(run.table, expected)
+    assert run.assets == ["ZS", "ZC"]

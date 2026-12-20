@@ -15,13 +15,18 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from commodities_quant.backtest import BacktestResult, backtest
 from commodities_quant.carry import roll_yield
 from commodities_quant.config import Settings
 from commodities_quant.continuous import continuous_series
-from commodities_quant.errors import DataNotFoundError
+from commodities_quant.errors import ConfigError, DataNotFoundError
+from commodities_quant.panel import AssetPanel, asset_panel
+from commodities_quant.performance import PerformanceStats, performance
 from commodities_quant.seasonality import seasonal_profile
+from commodities_quant.signals import carry_signal, momentum, seasonal_signal, ts_sign, value, vol_target
 from commodities_quant.spreads import SpreadSpec, spread_series
 from commodities_quant.storage import load_frame, load_history
+from commodities_quant.sweep import momentum_sweep
 
 
 @dataclass(frozen=True)
@@ -245,3 +250,202 @@ def seasonal(
     if series.isna().all():
         return SeasonalView(label, unit, pd.DataFrame())
     return SeasonalView(label, unit, seasonal_profile(series, by=by))
+
+
+# --- backtests and sweeps --------------------------------------------------------------------------------------------
+
+SIGNALS = ("momentum", "carry", "value", "seasonal")
+#: Default window per signal (rows); seasonal has none.
+DEFAULT_LOOKBACK = {"momentum": 252, "value": 1260, "carry": 1, "seasonal": 0}
+
+
+@dataclass(frozen=True)
+class AssetFrames:
+    """Series of the requested assets.
+
+    Attributes:
+        frames: Asset -> continuous series (roots) or spread series (spreads).
+        yields: Root -> roll yields (for the carry signal).
+        spread_names: Which assets are spreads (cost 0).
+        skipped: Asset -> why it was left out (no stored data).
+    """
+
+    frames: dict[str, pd.DataFrame]
+    yields: dict[str, pd.DataFrame]
+    spread_names: frozenset[str]
+    skipped: dict[str, str]
+
+
+@dataclass(frozen=True)
+class BacktestRun:
+    """A backtest over stored data.
+
+    Attributes:
+        result: The backtest (None when no asset has data).
+        stats: Its performance statistics (None likewise).
+        assets: Assets in the panel, in request order.
+        skipped: Asset -> why it was left out.
+    """
+
+    result: BacktestResult | None
+    stats: PerformanceStats | None
+    assets: list[str]
+    skipped: dict[str, str]
+
+
+@dataclass(frozen=True)
+class SweepRun:
+    """A momentum sweep over stored data.
+
+    Attributes:
+        table: :func:`~commodities_quant.sweep.momentum_sweep` output (empty when no asset has data).
+        assets: Assets in the panel.
+        skipped: Asset -> why it was left out.
+    """
+
+    table: pd.DataFrame
+    assets: list[str]
+    skipped: dict[str, str]
+
+
+def _check_depth(depth: int) -> None:
+    if depth < 1:
+        raise ConfigError(f"depth must be >= 1, got {depth}")
+
+
+def asset_frames(settings: Settings, assets: list[str], depth: int = 1) -> AssetFrames:
+    """Continuous series of roots and spread series of spreads, from the stored histories.
+
+    Args:
+        settings: Configuration.
+        assets: Roots and/or spread names (an unknown name is a ``ContractError``).
+        depth: Roll-cycle depth of every series.
+
+    Returns:
+        The series; an asset without stored data is skipped (with its reason), never an error.
+    """
+    _check_depth(depth)
+    frames: dict[str, pd.DataFrame] = {}
+    yields: dict[str, pd.DataFrame] = {}
+    spread_names: set[str] = set()
+    skipped: dict[str, str] = {}
+    for asset in assets:
+        if asset.strip().lower() in settings.spreads:
+            spec = settings.spread(asset)
+            try:
+                frames[spec.name] = spread_series(spread_histories(settings, spec), spec, depth=depth)
+            except DataNotFoundError as exc:
+                skipped[spec.name] = str(exc)
+                continue
+            spread_names.add(spec.name)
+            continue
+        root = settings.spec(asset).root
+        try:
+            history = stored_history(settings, root)
+        except DataNotFoundError as exc:
+            skipped[root] = str(exc)
+            continue
+        frames[root] = continuous_series(history, settings.spec(root), depth=depth)
+        yields[root] = roll_yield(history, settings.spec(root))
+    return AssetFrames(frames, yields, frozenset(spread_names), skipped)
+
+
+def _score(
+    name: str, panel: AssetPanel, yields: dict[str, pd.DataFrame], lookback: int, skip: int, by: str, min_years: int
+) -> pd.DataFrame:
+    if name == "momentum":
+        return momentum(panel, lookback, skip)
+    if name == "value":
+        return value(panel, lookback)
+    if name == "carry":
+        return carry_signal(yields, panel, window=lookback)
+    return seasonal_signal(panel, by=by, min_years=min_years)
+
+
+def _costs(panel: AssetPanel, spread_names: frozenset[str], cost_bps: float) -> dict[str, float]:
+    """Roots pay ``cost_bps`` of notional per unit traded; spreads 0."""
+    return {a: 0.0 if a in spread_names else cost_bps * 1e-4 for a in panel.pnl.columns}
+
+
+def backtest_run(
+    settings: Settings,
+    signal: str,
+    assets: list[str],
+    lookback: int | None = None,
+    skip: int = 21,
+    target: float = 0.10,
+    vol_window: int = 60,
+    cost_bps: float = 2.0,
+    by: str = "month",
+    min_years: int = 3,
+    depth: int = 1,
+) -> BacktestRun:
+    """Backtest vol-targeted sign positions of a signal over roots and spreads.
+
+    Args:
+        settings: Configuration.
+        signal: ``momentum``, ``carry``, ``value`` or ``seasonal``.
+        assets: Roots and/or spread names.
+        lookback: Signal window (default: :data:`DEFAULT_LOOKBACK`).
+        skip: Momentum: most recent rows left out.
+        target: Annual volatility per asset.
+        vol_window: Volatility window (rows).
+        cost_bps: Cost per unit of notional traded, roots (bp); spreads cost 0.
+        by: Seasonal bucket.
+        min_years: Seasonal: earlier years required.
+        depth: Roll-cycle depth of every series.
+
+    Returns:
+        The run (``result`` None when no asset has data).
+
+    Raises:
+        ConfigError: If the signal is unknown or a parameter is invalid.
+    """
+    name = signal.strip().lower()
+    if name not in SIGNALS:
+        raise ConfigError(f"unknown signal {signal!r}; expected one of {', '.join(SIGNALS)}")
+    data = asset_frames(settings, assets, depth)
+    if not data.frames:
+        return BacktestRun(None, None, [], data.skipped)
+    panel = asset_panel(data.frames)
+    window = lookback if lookback is not None else DEFAULT_LOOKBACK[name]
+    score = _score(name, panel, data.yields, window, skip, by, min_years)
+    positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
+    result = backtest(positions, panel, _costs(panel, data.spread_names, cost_bps))
+    return BacktestRun(result, performance(result), list(map(str, panel.pnl.columns)), data.skipped)
+
+
+def sweep_run(
+    settings: Settings,
+    assets: list[str],
+    lookbacks: list[int],
+    skips: list[int],
+    vol_windows: list[int],
+    target: float = 0.10,
+    cost_bps: float = 2.0,
+    device: str | None = None,
+    depth: int = 1,
+) -> SweepRun:
+    """Momentum parameter sweep over roots and spreads.
+
+    Args:
+        settings: Configuration.
+        assets: Roots and/or spread names.
+        lookbacks: Lookbacks.
+        skips: Skips.
+        vol_windows: Volatility windows.
+        target: Annual volatility per asset.
+        cost_bps: Cost per unit of notional traded, roots (bp).
+        device: As in :func:`~commodities_quant.sweep.momentum_sweep`.
+        depth: Roll-cycle depth of every series.
+
+    Returns:
+        The run (empty table when no asset has data).
+    """
+    data = asset_frames(settings, assets, depth)
+    if not data.frames:
+        return SweepRun(pd.DataFrame(), [], data.skipped)
+    panel = asset_panel(data.frames)
+    costs = _costs(panel, data.spread_names, cost_bps)
+    table = momentum_sweep(panel, lookbacks, skips, vol_windows, target=target, costs=costs, device=device)
+    return SweepRun(table, list(map(str, panel.pnl.columns)), data.skipped)

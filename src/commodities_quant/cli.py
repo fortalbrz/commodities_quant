@@ -19,23 +19,17 @@ import typer
 
 from commodities_quant import __version__, services
 from commodities_quant.backfill import backfill_files
-from commodities_quant.backtest import backtest as run_backtest
-from commodities_quant.carry import roll_yield
 from commodities_quant.config import Settings, load_settings
 from commodities_quant.continuous import continuous_series
 from commodities_quant.contracts import MONTH_CODES, ContractSpec
 from commodities_quant.errors import BackendError, ConfigError, ContractError, DataNotFoundError
 from commodities_quant.fetch import fetch_history
 from commodities_quant.options import attach_forwards, implied_vols, load_option_quotes
-from commodities_quant.panel import AssetPanel, asset_panel
-from commodities_quant.performance import performance
 from commodities_quant.providers import PROVIDERS
 from commodities_quant.risk import book, historical_var, load_portfolio, monte_carlo_var, parametric_var, risk_returns
 from commodities_quant.seasonality import BUCKETS
-from commodities_quant.signals import carry_signal, momentum, seasonal_signal, ts_sign, value, vol_target
-from commodities_quant.spreads import SpreadSpec, spread_series
+from commodities_quant.spreads import SpreadSpec
 from commodities_quant.storage import load_frame, load_history, merge_history, save_frame, save_history
-from commodities_quant.sweep import momentum_sweep
 
 #: Calendar days fetched back from ``--end`` when no history is stored yet and ``--start`` is omitted.
 DEFAULT_SPAN_DAYS = 30
@@ -396,52 +390,7 @@ def seasonal(
     typer.echo(profile.to_string(float_format=lambda v: f"{v:.4g}"))
 
 
-SIGNALS = ("momentum", "carry", "value", "seasonal")
-_DEFAULT_LOOKBACK = {"momentum": 252, "value": 1260, "carry": 1, "seasonal": 0}
-
-
-def _asset_frames(
-    settings: Settings, assets: list[str], depth: int
-) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], set[str]]:
-    """Series, roll yields and spread names of the requested assets; unknown -> exit 2, missing data skipped."""
-    frames: dict[str, pd.DataFrame] = {}
-    yields: dict[str, pd.DataFrame] = {}
-    spread_names: set[str] = set()
-    for asset in assets:
-        key = asset.strip().lower()
-        if key in settings.spreads:
-            spec = settings.spreads[key]
-            legs = {leg.root: load_history(settings.history_path(leg.root)) for leg in spec.legs}
-            empty = [r for r, h in legs.items() if h.empty]
-            if empty:
-                typer.echo(f"{spec.name}: no data for leg(s) {', '.join(empty)}; skipped")
-                continue
-            frames[spec.name] = spread_series(legs, spec, depth=depth)
-            spread_names.add(spec.name)
-            continue
-        try:
-            root_spec = settings.spec(asset)
-        except ContractError:
-            _fail(f"unknown asset {asset!r}: neither a spread nor a root (see `spreads`, `instruments`)")
-        history = load_history(settings.history_path(root_spec.root))
-        if history.empty:
-            typer.echo(f"{root_spec.root}: no data in {settings.history_path(root_spec.root)}; skipped")
-            continue
-        frames[root_spec.root] = continuous_series(history, root_spec, depth=depth)
-        yields[root_spec.root] = roll_yield(history, root_spec)
-    return frames, yields, spread_names
-
-
-def _score(
-    name: str, panel: AssetPanel, yields: dict[str, pd.DataFrame], lookback: int, skip: int, by: str, min_years: int
-) -> pd.DataFrame:
-    if name == "momentum":
-        return momentum(panel, lookback, skip)
-    if name == "value":
-        return value(panel, lookback)
-    if name == "carry":
-        return carry_signal(yields, panel, window=lookback)
-    return seasonal_signal(panel, by=by, min_years=min_years)
+SIGNALS = services.SIGNALS
 
 
 @app.command("backtest")
@@ -466,27 +415,32 @@ def backtest_command(
     if depth < 1:
         _fail(f"depth must be >= 1, got {depth}")
     settings = _settings(config)
-    frames, yields, spread_names = _asset_frames(settings, assets, depth)
-    panel = asset_panel(frames)
-    if panel.pnl.empty:
-        typer.echo("no data for any asset (fetch the roots first)")
-        raise typer.Exit(1)
     try:
-        window = lookback if lookback is not None else _DEFAULT_LOOKBACK[name]
-        score = _score(name, panel, yields, window, skip, by, min_years)
-        positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
-        costs = {a: 0.0 if a in spread_names else cost_bps * 1e-4 for a in panel.pnl.columns}
-        result = run_backtest(positions, panel, costs)
+        run = services.backtest_run(
+            settings, name, assets, lookback=lookback, skip=skip, target=target, vol_window=vol_window,
+            cost_bps=cost_bps, by=by, min_years=min_years, depth=depth,
+        )  # fmt: skip
+    except ContractError as exc:
+        _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
     except ConfigError as exc:
         _fail(str(exc))
+    _report_skipped(run.skipped)
+    if run.result is None or run.stats is None:
+        typer.echo("no data for any asset (fetch the roots first)")
+        raise typer.Exit(1)
+    result, stats = run.result, run.stats
     target_path = output if output is not None else settings.backtest_path(name)
     if not save_frame(result.frame, target_path):
         typer.echo(f"could not save {target_path} (see the log)")
         raise typer.Exit(1)
-    stats = performance(result)
-    typer.echo(f"{name} on {', '.join(map(str, panel.pnl.columns))}: {_span(result.frame)} -> {target_path}")
+    typer.echo(f"{name} on {', '.join(run.assets)}: {_span(result.frame)} -> {target_path}")
     for key, val in stats.__dict__.items():
         typer.echo(f"  {key:13s} {val:.4g}" if isinstance(val, float) else f"  {key:13s} {val}")
+
+
+def _report_skipped(skipped: Mapping[str, str]) -> None:
+    for asset, reason in skipped.items():
+        typer.echo(f"{asset}: {reason}; skipped")
 
 
 def _ints(text: str, option: str) -> list[int]:
@@ -519,21 +473,22 @@ def sweep(
     if depth < 1:
         _fail(f"depth must be >= 1, got {depth}")
     settings = _settings(config)
-    frames, _, spread_names = _asset_frames(settings, assets, depth)
-    panel = asset_panel(frames)
-    if panel.pnl.empty:
-        typer.echo("no data for any asset (fetch the roots first)")
-        raise typer.Exit(1)
-    costs = {a: 0.0 if a in spread_names else cost_bps * 1e-4 for a in panel.pnl.columns}
     try:
-        table = momentum_sweep(panel, *grid, target=target, costs=costs, device=device)
+        run = services.sweep_run(settings, assets, *grid, target=target, cost_bps=cost_bps, device=device, depth=depth)
+    except ContractError as exc:
+        _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
     except (ConfigError, BackendError) as exc:
         _fail(str(exc))
+    _report_skipped(run.skipped)
+    if not run.assets:
+        typer.echo("no data for any asset (fetch the roots first)")
+        raise typer.Exit(1)
+    table = run.table
     target_path = output if output is not None else settings.backtest_path("momentum_sweep")
     if not save_frame(table, target_path):
         typer.echo(f"could not save {target_path} (see the log)")
         raise typer.Exit(1)
-    typer.echo(f"{len(table)} combination(s) on {', '.join(map(str, panel.pnl.columns))} -> {target_path}")
+    typer.echo(f"{len(table)} combination(s) on {', '.join(run.assets)} -> {target_path}")
     typer.echo(table.sort_values("sharpe", ascending=False).to_string(index=False, float_format=lambda v: f"{v:.4g}"))
 
 
