@@ -31,6 +31,22 @@ def _no_package_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_forced_colour(monkeypatch):
+    """Tests see plain output even where colour is forced (GitHub Actions, Jupyter, a developer's FORCE_COLOR).
+
+    Rich reads these variables when a console is made; Typer reads them once, at import, into ``FORCE_TERMINAL``, and
+    its coloured help split ``--version`` with escape codes on CI.
+    """
+    for name in ("FORCE_COLOR", "PY_COLORS", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    try:
+        from typer import rich_utils
+    except ImportError:
+        return
+    monkeypatch.setattr(rich_utils, "FORCE_TERMINAL", None)
+
+
 @pytest.fixture(scope="session")
 def instruments():
     """The built-in instrument specs.
