@@ -354,6 +354,8 @@ Limits (422 beyond): 10^6 option elements or quotes, 10^7 paths, 10^4 sweep comb
 
 <cli>
 commodities-quant --version | -v/--verbose      (extra `cli`; no arguments prints help)
+  output (Rich): coloured messages, boxed tables and a spinner on stderr on a terminal; piped, plain text with Markdown
+  tables, never wrapped or truncated; same messages, streams and exit codes either way; log records on stderr
 commodities-quant fetch ROOT [--start D] [--end D] [--config F] [--out F]
   start defaults to the day after the last stored date (30 days back when none); fresh rows win over stored ones;
   "already up to date" exits 0

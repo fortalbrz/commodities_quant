@@ -97,9 +97,42 @@ def test_terminal_output_is_styled(monkeypatch) -> None:
     out = io.StringIO()
     monkeypatch.setattr(_ui, "console", lambda stderr=False: Console(file=out, force_terminal=True, width=100,
                                                                      color_system="standard"))  # fmt: skip
+    monkeypatch.setattr(_ui, "_tty", lambda con: True)
     with _ui.status("working"):
         _ui.ok("wrote 1 row")
     _ui.show(_ui.table(pd.DataFrame({"a": [1.5]})))
     text = out.getvalue()
     assert "\x1b[" in text  # coloured
     assert "wrote 1 row" in text
+
+
+def test_table_wider_than_the_page_not_folded(capsys) -> None:
+    frame = pd.DataFrame({f"long_column_name_{i}": [-0.0053214567] for i in range(14)})
+    _ui.show(_ui.table(frame))
+    lines = capsys.readouterr().out.splitlines()
+    assert any("long_column_name_13" in line for line in lines)  # one header line, nothing folded
+    assert sum("-0.005321" in line for line in lines) == 1
+
+
+def test_log_and_spinner_share_the_stderr_console() -> None:
+    handler = _ui.log_handler()
+    assert handler.console is _ui.stderr_console()
+
+
+def test_error_without_prefix(capsys) -> None:
+    _ui.error("needs the api extra", prefix=False)
+    assert capsys.readouterr().err.strip() == "needs the api extra"
+
+
+def test_force_color_keeps_the_pipe_layout(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("FORCE_COLOR", "1")  # Jupyter kernels export it to every subprocess
+    _ui._STDERR.clear()
+    assert _ui.console().width == _ui.PIPE_WIDTH
+    frame = pd.DataFrame({f"long_column_name_{i}": [-0.0053214567] for i in range(14)})
+    _ui.show(_ui.table(frame))
+    with _ui.status("working"):
+        pass
+    captured = capsys.readouterr()
+    assert sum("long_column_name_13" in line for line in captured.out.splitlines()) == 1
+    assert "working" not in captured.err
+    _ui._STDERR.clear()

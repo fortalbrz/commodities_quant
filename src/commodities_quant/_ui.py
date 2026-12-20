@@ -1,7 +1,9 @@
 """Rich output of the command line: console, tables, message styles and a spinner (private; used by ``cli.py``).
 
 On a terminal output is coloured and tables are boxed. Anywhere else (a pipe, a file, a test runner) it is plain:
-no escape codes, Markdown tables, and a :data:`PIPE_WIDTH`-column page so nothing is wrapped or truncated.
+no escape codes, Markdown tables, and a :data:`PIPE_WIDTH`-column page so nothing is wrapped or truncated. Colour
+follows Rich (``NO_COLOR``, ``FORCE_COLOR``); the layout (page width, boxes, spinner) follows whether the stream is
+really a terminal, so ``FORCE_COLOR`` in a pipe (Jupyter kernels export it) still gets the pipe layout.
 Data and user text is always printed as :class:`rich.text.Text`, never parsed as Rich markup.
 """
 
@@ -17,6 +19,8 @@ import numpy as np
 import pandas as pd
 from rich import box
 from rich.console import Console, RenderableType
+from rich.logging import RichHandler
+from rich.measure import Measurement
 from rich.table import Table
 from rich.text import Text
 
@@ -26,19 +30,54 @@ PIPE_WIDTH = 200
 STYLES = {"ok": "green", "warn": "yellow", "problem": "bold red", "info": "", "error": "bold red"}
 
 
+_STDERR: list[Console] = []  # the process's one stderr console (log records and the spinner share it)
+
+
+def _tty(con: Console) -> bool:
+    """Whether the console's stream is really a terminal (``FORCE_COLOR`` aside)."""
+    try:
+        return bool(con.file.isatty())
+    except (AttributeError, ValueError, OSError):  # closed or unusual streams
+        return False
+
+
+def _new_console(stderr: bool) -> Console:
+    con = Console(stderr=stderr, highlight=False, soft_wrap=True)
+    if not _tty(con):
+        con = Console(stderr=stderr, highlight=False, soft_wrap=True, width=PIPE_WIDTH)
+    return con
+
+
+def stderr_console() -> Console:
+    """The stderr console shared by log records and the spinner, so a record never garbles a running spinner.
+
+    Returns:
+        The console (created on first use; it writes to whatever ``sys.stderr`` is at each write).
+    """
+    if not _STDERR:
+        _STDERR.append(_new_console(stderr=True))
+    return _STDERR[0]
+
+
 def console(stderr: bool = False) -> Console:
-    """A console on stdout (or stderr) for this call; the streams are looked up now, so test runners are honoured.
+    """A console on stdout for this call (the stream is looked up now, so test runners are honoured), or the stderr one.
 
     Args:
-        stderr: Write to stderr.
+        stderr: The shared stderr console (:func:`stderr_console`).
 
     Returns:
         The console: the terminal's width on a terminal, :data:`PIPE_WIDTH` elsewhere.
     """
-    con = Console(stderr=stderr, highlight=False, soft_wrap=True)
-    if not con.is_terminal:
-        con = Console(stderr=stderr, highlight=False, soft_wrap=True, width=PIPE_WIDTH)
-    return con
+    return stderr_console() if stderr else _new_console(stderr=False)
+
+
+def log_handler() -> RichHandler:
+    """A logging handler that renders records on the shared stderr console (levels coloured, never markup).
+
+    Returns:
+        The handler.
+    """
+    return RichHandler(console=stderr_console(), show_path=False, markup=False, rich_tracebacks=False)
 
 
 def _cell(value: Any, floatfmt: str) -> str:
@@ -66,7 +105,7 @@ def table(frame: pd.DataFrame, title: str | None = None, floatfmt: str = "{:.4g}
     Returns:
         The table: numeric columns right-aligned, text left-aligned.
     """
-    boxed = console().is_terminal
+    boxed = _tty(console())
     out = Table(
         title=title,
         box=box.SIMPLE_HEAD if boxed else box.MARKDOWN,
@@ -105,7 +144,12 @@ def show(renderable: RenderableType) -> None:
     Args:
         renderable: What to print.
     """
-    console().print(renderable, soft_wrap=False)  # soft wrap collapses tables; the page width keeps them whole
+    con = console()
+    if not _tty(con):  # never fold a table that is wider than the page: widen the page instead
+        wide = Measurement.get(con, con.options.update_width(100_000), renderable).maximum
+        if wide > con.width:
+            con = Console(highlight=False, width=wide)
+    con.print(renderable, soft_wrap=False)  # soft wrap collapses tables; the page width keeps them whole
 
 
 def _say(kind: str, message: str, stderr: bool = False) -> None:
@@ -148,13 +192,14 @@ def info(message: str) -> None:
     _say("info", message)
 
 
-def error(message: str) -> None:
+def error(message: str, prefix: bool = True) -> None:
     """An argument or configuration error (exit 2) on stderr: ``error: <message>``, red.
 
     Args:
         message: The text, printed as is.
+        prefix: Start the line with ``error: ``.
     """
-    _say("error", f"error: {message}", stderr=True)
+    _say("error", f"error: {message}" if prefix else message, stderr=True)
 
 
 @contextlib.contextmanager
@@ -168,7 +213,7 @@ def status(message: str) -> Generator[None, None, None]:
         Nothing.
     """
     con = console(stderr=True)
-    if not con.is_terminal:
+    if not _tty(con):
         yield
         return
     with con.status(Text(message), spinner="line"):

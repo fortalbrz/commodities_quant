@@ -144,11 +144,8 @@ def root(
     if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
         return
-    from rich.logging import RichHandler
-
-    handler = RichHandler(console=_ui.console(stderr=True), show_path=False, markup=False, rich_tracebacks=False)
     logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO, format="%(name)s: %(message)s", handlers=[handler]
+        level=logging.DEBUG if verbose else logging.INFO, format="%(name)s: %(message)s", handlers=[_ui.log_handler()]
     )
 
 
@@ -621,7 +618,7 @@ def serve_command(
     try:
         api = importlib.import_module("commodities_quant.api")
     except DependencyError as exc:
-        _ui.error(str(exc))
+        _ui.error(str(exc), prefix=False)  # the message already says what to install
         raise typer.Exit(2) from None
     _ui.ok(f"serving http://{api.HOST}:{port} (docs at /docs); Ctrl+C stops")
     try:

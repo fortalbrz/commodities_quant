@@ -38,7 +38,7 @@ futures-and-options books, a CLI and a local HTTP API. Walkthroughs:
 # Not on PyPI yet (0.1.0 is built and checked; publishing is pending): install from GitHub.
 uv add "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # core + CLI + stats + HTTP API
 uv add "commodities-quant[gpu] @ git+https://github.com/fortalbrz/commodities_quant"   # + CuPy (CUDA 13, driver >= 580)
-# extras: cli (typer), stats (statsmodels: ADF, Engle-Granger), api (FastAPI + uvicorn), all (cli + stats + api), gpu
+# extras: cli (typer + rich), stats (statsmodels: ADF, Engle-Granger), api (FastAPI + uvicorn), all (cli + stats + api), gpu
 ```
 
 ## Quick start
@@ -61,6 +61,10 @@ commodities-quant sweep momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo
 ```
+
+On a terminal the command line prints coloured messages and boxed tables, groups `--help` into panels and shows a
+spinner on long work. Piped or redirected, the output is plain text (Markdown tables, no colour, nothing wrapped or
+cut), with the same messages and exit codes; `NO_COLOR` turns colour off on a terminal too.
 
 ```python
 import datetime as dt
