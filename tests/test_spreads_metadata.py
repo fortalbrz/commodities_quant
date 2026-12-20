@@ -153,3 +153,10 @@ def test_invalid_spread_tables(table, match) -> None:
 def test_override_must_be_a_table() -> None:
     with pytest.raises(ConfigError, match="table"):
         load_spreads(cast("Any", {"bad": "crush"}))
+
+
+def test_crack321() -> None:
+    crack = SPREADS["crack321"]
+    assert crack.unit == "US$/bbl"
+    assert crack.coefficients == pytest.approx((-1.0, 28.0, 14.0))  # per barrel of crude: 2/3 bbl RB, 1/3 bbl HO
+    assert crack.package("CLG27") == ("CLG27", "RBG27", "HOG27")

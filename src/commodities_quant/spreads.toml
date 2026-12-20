@@ -33,3 +33,15 @@ legs = [
   { root = "SOY", qty = 1, unit = "t" },
   { root = "ZS", qty = -36.7437, unit = "bu" },
 ]
+
+[crack321]
+name = "3:2:1 crack spread (NYMEX)"
+unit = "US$/bbl"  # refining margin per barrel of crude
+# Three barrels of crude yield two of gasoline and one of distillate: per barrel of crude, 2/3 bbl (28 gal) of RBOB
+# and 1/3 bbl (14 gal) of ULSD. Same delivery month for all legs; the package rolls on CL's roll date (RB/HO expire
+# later, at the end of the month before delivery).
+legs = [
+  { root = "CL", qty = -1, unit = "bbl" },
+  { root = "RB", qty = 28, unit = "gal" },
+  { root = "HO", qty = 14, unit = "gal" },
+]
