@@ -226,3 +226,33 @@ def test_published_expiry_dates(instruments, code, expected):
 def test_cme_rules_from_rule_text(instruments, code, expected):
     root = code[:-3]
     assert instruments[root].maturity(code) == expected
+
+
+def test_zm_zl_gc_listed(instruments):
+    assert instruments["ZM"].months == instruments["ZL"].months == (1, 3, 5, 7, 8, 9, 10, 12)  # F H K N Q U V Z
+    assert instruments["GC"].months == (2, 4, 6, 8, 10, 12)  # G J M Q V Z
+    assert instruments["ZM"].symbol("yahoo", "ZMF27") == "ZMF27.CBT"
+    assert instruments["ZL"].symbol("yahoo", "ZLF27") == "ZLF27.CBT"
+    assert instruments["GC"].symbol("yahoo", "GCG27") == "GCG27.CMX"
+    assert (instruments["ZM"].unit, instruments["ZL"].unit, instruments["GC"].unit) == ("US$/st", "USc/lb", "US$/ozt")
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        # CBOT 13102.G / 12102.G (Submission 26-519): business day preceding the 15th calendar day of the month
+        ("ZMF27", D(2027, 1, 14)),
+        ("ZMZ26", D(2026, 12, 14)),
+        ("ZLV27", D(2027, 10, 14)),
+        ("ZLN27", D(2027, 7, 14)),  # 15th is a Thursday
+        # COMEX 113102.E: third last business day of the contract month
+        ("GCG27", D(2027, 2, 24)),  # Feb 26 (Fri), 25, 24
+        ("GCZ26", D(2026, 12, 29)),  # Dec 31 (Thu), 30, 29
+        ("GCJ27", D(2027, 4, 28)),  # Apr 30 (Fri), 29, 28
+    ],
+)
+def test_zm_zl_gc_rule_dates(instruments, code, expected):
+    spec = instruments[code[:2]]
+    assert spec.maturity(code) == expected
+    assert spec.roll_date(code) < expected
+    assert spec.roll_date(code).month != expected.month  # rolled out before the delivery month
