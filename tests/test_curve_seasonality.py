@@ -1,0 +1,139 @@
+"""Seasonal premium of futures curves by delivery month, expanding premium, Sørensen model, seasonal PCA."""
+
+from __future__ import annotations
+
+import logging
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from commodities_quant import curve_seasonality as cs
+from commodities_quant.backend import gpu_available
+from commodities_quant.instruments import load_instruments
+from tests.conftest import seasonal_history
+
+SPECS = load_instruments()
+ZC = SPECS["ZC"]  # listed months H K N U Z = 3, 5, 7, 9, 12
+CL = SPECS["CL"]  # 12 listed months; each contract matures in the month before delivery
+PLANTED = {3: 0.02, 5: 0.03, 7: 0.01, 9: -0.04, 12: -0.02}
+
+
+def test_premium_recovers_planted() -> None:
+    fit = cs.seasonal_premium(seasonal_history(ZC, premium=PLANTED), ZC)
+    for month, value in PLANTED.items():
+        assert fit.premium[month] == pytest.approx(value, abs=0.005), month
+    assert fit.premium[[3, 5, 7, 9, 12]].sum() == pytest.approx(0.0, abs=1e-12)
+    assert fit.premium.drop([3, 5, 7, 9, 12]).isna().all()
+    assert list(fit.premium.index) == list(range(1, 13))
+    assert fit.dates_used == 1044
+    assert fit.dates_skipped == 0
+    assert fit.basis == "months"
+
+
+def test_fourier_basis_smooth() -> None:
+    planted = {m: 0.03 * np.cos(2 * np.pi * m / 12) for m in range(1, 13)}
+    fit = cs.seasonal_premium(seasonal_history(CL, years=3, premium=planted), CL, basis="fourier", harmonics=1)
+    np.testing.assert_allclose(fit.premium.to_numpy(), [planted[m] for m in range(1, 13)], atol=0.005)
+
+
+def test_premium_invariant_to_date_scaling() -> None:
+    history = seasonal_history(ZC, years=2, premium=PLANTED, seed=3)
+    base = cs.seasonal_premium(history, ZC)
+    day = history["base_date"].iloc[500]
+    scaled = history.copy()
+    scaled.loc[scaled["base_date"] == day, "last_price"] *= 1.3
+    shuffled = scaled.sample(frac=1.0, random_state=1)
+    again = cs.seasonal_premium(shuffled, ZC)
+    pd.testing.assert_series_equal(again.premium, base.premium, atol=1e-12, rtol=0)
+
+
+def test_premium_skips_thin_dates(caplog) -> None:
+    history = seasonal_history(ZC, years=2, premium=PLANTED, seed=4)
+    days = history["base_date"].drop_duplicates().to_numpy()
+    two = history[history["base_date"] != days[0]]
+    thin = history[history["base_date"] == days[0]].iloc[:2]
+    bad_price = history[history["base_date"] == days[1]].copy()
+    bad_price.loc[bad_price.index[0], "last_price"] = 0.0
+    one_month = history[(history["base_date"] == days[2]) & (history["contract"].str[2] == "Z")]
+    frame = pd.concat([two[~two["base_date"].isin(days[1:3])], thin, bad_price, one_month])
+    with caplog.at_level(logging.WARNING):
+        fit = cs.seasonal_premium(frame, ZC)
+    assert fit.dates_skipped == 2  # the two-contract date and the one-month date
+    assert fit.dates_used == len(days) - 2
+    assert "non-positive" in caplog.text
+    assert np.isfinite(fit.premium[3])
+    with caplog.at_level(logging.WARNING):
+        empty = cs.seasonal_premium(thin, ZC)
+    assert empty.premium.isna().all()
+    assert empty.dates_used == 0
+
+
+def test_delivery_month_from_code() -> None:
+    history = seasonal_history(CL, years=1)
+    points = cs.curve_points(history, CL)
+    row = points[points["contract"] == "CLG19"].iloc[0]
+    assert row["month"] == 2  # matures 2019-01-22, delivers in February
+    assert set(points.columns) == {"base_date", "contract", "month", "tau", "log_price"}
+    assert (points["tau"] > 0).all()
+    assert (points["tau"] <= 2.0).all()
+
+
+def test_missing_maturity_uses_expiry_rule() -> None:
+    history = seasonal_history(ZC, years=1)
+    gaps = history.assign(maturity=pd.Series(pd.NaT, index=history.index, dtype="datetime64[ns]"))
+    np.testing.assert_allclose(cs.curve_points(gaps, ZC)["tau"], cs.curve_points(history, ZC)["tau"])
+
+
+def _cluster_se(history: pd.DataFrame) -> np.ndarray:
+    """Date-clustered sandwich, computed directly: residualize per date on [1, tau], pooled least squares."""
+    points = cs.curve_points(history, ZC)
+    months = list(ZC.months)
+    rows_z, rows_y, dates = [], [], []
+    for day, group in points.groupby("base_date"):
+        design = np.column_stack([np.ones(len(group)), group["tau"]])
+        hat = design @ np.linalg.pinv(design)
+        dummies = (group["month"].to_numpy()[:, None] == np.array(months)[None, :]).astype(float)
+        rows_z.append(dummies - hat @ dummies)
+        rows_y.append(group["log_price"].to_numpy() - hat @ group["log_price"].to_numpy())
+        dates.append(day)
+    z, y = np.vstack(rows_z), np.concatenate(rows_y)
+    bread = np.linalg.pinv(z.T @ z, rcond=1e-10)  # the ones direction is null (absorbed by the date level)
+    coef = bread @ z.T @ y
+    meat = sum(
+        np.outer(zd.T @ (yd - zd @ coef), zd.T @ (yd - zd @ coef)) for zd, yd in zip(rows_z, rows_y, strict=True)
+    )
+    return np.sqrt(np.diag(bread @ meat @ bread))
+
+
+def test_driscoll_kraay_lag0_is_date_cluster() -> None:
+    history = seasonal_history(ZC, years=1, premium=PLANTED, seed=5)
+    fit = cs.seasonal_premium(history, ZC, se_lags=0)
+    np.testing.assert_allclose(fit.se[list(ZC.months)].to_numpy(), _cluster_se(history), rtol=1e-8)
+
+
+def test_dk_se_covers() -> None:
+    covered = 0
+    for rep in range(200):
+        history = seasonal_history(ZC, years=2, premium=PLANTED, seed=1000 + rep, noise=0.004, noise_ar=0.9)
+        fit = cs.seasonal_premium(history, ZC)
+        covered += abs(fit.premium[9] - PLANTED[9]) <= 1.96 * fit.se[9]
+    assert covered >= 164  # 82 %; the rule-of-thumb bandwidth (5 lags) gives about 62 %
+
+
+def test_deseasonalize_curve_columns() -> None:
+    history = seasonal_history(ZC, years=2, premium=PLANTED, seed=6)
+    fit = cs.seasonal_premium(history, ZC)
+    out = cs.deseasonalize_curve(history, ZC, fit.premium)
+    assert {"seasonal", "deseasonalized_price"} <= set(out.columns)
+    row = out[out["contract"].str[2] == "U"].iloc[0]
+    assert row["seasonal"] == pytest.approx(fit.premium[9])
+    assert row["deseasonalized_price"] == pytest.approx(row["last_price"] * np.exp(-fit.premium[9]))
+
+
+@pytest.mark.skipif(not gpu_available(), reason="no usable GPU")
+def test_gpu_equals_cpu() -> None:
+    history = seasonal_history(ZC, years=2, premium=PLANTED, seed=7)
+    cpu = cs.seasonal_premium(history, ZC, device="cpu")
+    gpu = cs.seasonal_premium(history, ZC, device="gpu")
+    pd.testing.assert_series_equal(gpu.premium, cpu.premium, rtol=1e-9, atol=1e-12)
