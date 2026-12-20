@@ -819,3 +819,99 @@ def pbo(
         n_blocks=n_blocks,
         n_trials=k,
     )
+
+
+# --- purged splits ---------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Split:
+    """One train / test division of the rows ``0 .. n_obs - 1``.
+
+    Attributes:
+        train: Sorted training rows (after purging and embargo), int64.
+        test: Sorted test rows, int64.
+    """
+
+    train: np.ndarray
+    test: np.ndarray
+
+
+def purged_kfold(n_obs: int, n_splits: int = 5, horizon: int = 0, embargo: int = 0) -> list[Split]:
+    """Contiguous K-fold with purging and an embargo (Lopez de Prado 2018, ch. 7).
+
+    The label of row ``i`` spans rows ``i .. i + horizon``. For a test fold ``a .. b`` the training set excludes every
+    row whose label overlaps the test labels' span ``a .. b + horizon`` and the ``embargo`` rows after the fold, that is
+    the rows ``a - horizon .. b + max(horizon, embargo)``.
+
+    Args:
+        n_obs: Rows (>= ``n_splits``).
+        n_splits: Folds (>= 2).
+        horizon: Rows a label looks ahead (>= 0).
+        embargo: Rows after a test fold kept out of training (>= 0).
+
+    Returns:
+        One :class:`Split` per fold, in time order; the test folds partition the rows.
+
+    Raises:
+        ConfigError: On ``n_splits < 2``, ``n_splits > n_obs``, or a negative ``horizon`` or ``embargo``.
+    """
+    if n_splits < 2 or n_splits > n_obs:
+        raise ConfigError(f"n_splits must be from 2 to n_obs ({n_obs}), got {n_splits}")
+    if horizon < 0 or embargo < 0:
+        raise ConfigError(f"horizon and embargo must be >= 0, got {horizon} and {embargo}")
+    rows = np.arange(n_obs, dtype=np.int64)
+    out = []
+    for fold in np.array_split(rows, n_splits):
+        a, b = int(fold[0]), int(fold[-1])
+        cut = (rows >= a - horizon) & (rows <= b + max(horizon, embargo))
+        out.append(Split(rows[~cut], fold))
+    return out
+
+
+def walk_forward(
+    n_obs: int,
+    train_size: int,
+    test_size: int,
+    step: int | None = None,
+    horizon: int = 0,
+    expanding: bool = False,
+) -> list[Split]:
+    """Walk-forward splits: a training window, then the test window right after it, rolled forward.
+
+    The training rows whose label (``horizon`` rows ahead) reaches the test window are purged, so the last ``horizon``
+    training rows are dropped. There is no embargo: nothing trains after a test window.
+
+    Args:
+        n_obs: Rows.
+        train_size: Rows of the first training window (>= 1).
+        test_size: Rows of every test window (>= 1).
+        step: Rows the windows move each time (default ``test_size``).
+        horizon: Rows a label looks ahead (>= 0, below ``train_size``).
+        expanding: Keep the training start at row 0 instead of rolling a fixed-size window.
+
+    Returns:
+        One :class:`Split` per window that fits, in time order.
+
+    Raises:
+        ConfigError: On non-positive sizes or step, ``horizon >= train_size``, or a first window that does not fit.
+    """
+    stride = test_size if step is None else step
+    if train_size < 1 or test_size < 1 or stride < 1:
+        raise ConfigError(f"train_size, test_size and step must be >= 1, got {train_size}, {test_size}, {stride}")
+    if not 0 <= horizon < train_size:
+        raise ConfigError(f"horizon must be from 0 to train_size - 1, got {horizon}")
+    if train_size + test_size > n_obs:
+        raise ConfigError(f"the first window needs {train_size + test_size} rows, got {n_obs}")
+    out = []
+    start = train_size
+    while start + test_size <= n_obs:
+        first = 0 if expanding else start - train_size
+        out.append(
+            Split(
+                np.arange(first, start - horizon, dtype=np.int64),
+                np.arange(start, start + test_size, dtype=np.int64),
+            )
+        )
+        start += stride
+    return out

@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from commodities_quant import ConfigError, gpu_available
-from commodities_quant.validation import PBOResult, pbo
+from commodities_quant.validation import PBOResult, Split, pbo, purged_kfold, walk_forward
 
 
 def _noise(seed: int, rows: int, cols: int, edge: dict[int, float] | None = None) -> pd.DataFrame:
@@ -125,3 +125,92 @@ def test_pbo_device_parity() -> None:
     cpu, gpu = pbo(frame, n_blocks=12, device="cpu"), pbo(frame, n_blocks=12, device="gpu")
     np.testing.assert_allclose(gpu.logits, cpu.logits, atol=1e-9)
     assert gpu.pbo == cpu.pbo
+
+
+# --- purged splits ---------------------------------------------------------------------------------------------------
+
+
+def test_kfold_without_purge_partitions() -> None:
+    splits = purged_kfold(103, n_splits=5)
+    assert len(splits) == 5
+    tests = np.concatenate([sp.test for sp in splits])
+    np.testing.assert_array_equal(np.sort(tests), np.arange(103))
+    for sp in splits:
+        np.testing.assert_array_equal(np.sort(np.concatenate([sp.train, sp.test])), np.arange(103))
+        assert abs(len(sp.test) - 103 / 5) < 1
+    assert isinstance(splits[0], Split)
+
+
+def _excluded(n: int, k: int, horizon: int, embargo: int, fold: int) -> tuple[np.ndarray, np.ndarray]:
+    sp = purged_kfold(n, k, horizon, embargo)[fold]
+    a, b = int(sp.test[0]), int(sp.test[-1])
+    gone = np.arange(max(a - horizon, 0), min(b + max(horizon, embargo), n - 1) + 1)
+    return sp.train, gone
+
+
+@pytest.mark.parametrize(
+    ("horizon", "embargo", "fold", "first_cut", "last_cut"),
+    [(3, 5, 2, 37, 64), (6, 2, 2, 34, 65), (3, 5, 0, 0, 24), (3, 5, 4, 77, 99), (0, 0, 2, 40, 59)],
+)
+def test_kfold_excluded_rows_exact(horizon, embargo, fold, first_cut, last_cut) -> None:
+    train, gone = _excluded(100, 5, horizon, embargo, fold)
+    assert gone[0] == first_cut
+    assert gone[-1] == last_cut
+    np.testing.assert_array_equal(train, np.setdiff1d(np.arange(100), gone))
+
+
+def test_kfold_no_label_overlap_for_random_settings() -> None:
+    rng = np.random.default_rng(3)
+    for _ in range(30):
+        n, k = int(rng.integers(40, 300)), int(rng.integers(2, 9))
+        h, e = int(rng.integers(0, 8)), int(rng.integers(0, 8))
+        for sp in purged_kfold(n, k, h, e):
+            a, b = int(sp.test[0]), int(sp.test[-1])
+            for i in sp.train:  # a train label [i, i + h] never touches a test label span [a, b + h]
+                assert i + h < a or i > b + h
+            assert not np.intersect1d(sp.train, sp.test).size
+            after = sp.train[sp.train > b]
+            assert after.size == 0 or after.min() > b + max(h, e)
+
+
+def test_walk_forward_rolling_order_and_purge() -> None:
+    splits = walk_forward(100, train_size=40, test_size=10, horizon=3)
+    assert [int(sp.test[0]) for sp in splits] == [40, 50, 60, 70, 80, 90]
+    for sp in splits:
+        start = int(sp.test[0])
+        assert int(sp.train[-1]) == start - 3 - 1  # the last `horizon` train rows are purged
+        assert int(sp.train[0]) == start - 40  # a rolling window of 40 rows ending at the test start
+        assert len(sp.test) == 10
+        assert sp.train.max() < sp.test.min()
+
+
+def test_walk_forward_expanding_and_step() -> None:
+    splits = walk_forward(100, 30, 10, step=20, expanding=True)
+    assert [int(sp.test[0]) for sp in splits] == [30, 50, 70, 90]
+    assert all(int(sp.train[0]) == 0 for sp in splits)
+    assert [len(sp.train) for sp in splits] == [30, 50, 70, 90]
+    last = walk_forward(100, 40, 10)[-1]
+    assert int(last.test[-1]) == 99  # the last window ends exactly at the sample's end
+
+
+def test_splits_are_sorted_int64() -> None:
+    for sp in [*purged_kfold(60, 4, 2, 2), *walk_forward(60, 20, 5, horizon=1)]:
+        assert sp.train.dtype == np.int64
+        assert sp.test.dtype == np.int64
+        assert (np.diff(sp.train) > 0).all()
+        assert (np.diff(sp.test) > 0).all()
+
+
+def test_splits_invalid_arguments() -> None:
+    for kwargs in ({"n_splits": 1}, {"n_splits": 200}, {"horizon": -1}, {"embargo": -1}):
+        with pytest.raises(ConfigError):
+            purged_kfold(100, **kwargs)
+    for kwargs in (
+        {"train_size": 0, "test_size": 5},
+        {"train_size": 10, "test_size": 0},
+        {"train_size": 10, "test_size": 5, "step": 0},
+        {"train_size": 10, "test_size": 5, "horizon": 10},
+        {"train_size": 98, "test_size": 5},  # the first window does not fit
+    ):
+        with pytest.raises(ConfigError):
+            walk_forward(100, **kwargs)
