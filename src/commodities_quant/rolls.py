@@ -23,6 +23,17 @@ def _check_depth(depth: int) -> None:
         raise ContractError(f"depth must be >= 1 (1 = front of the roll cycle), got {depth}")
 
 
+def _as_date(day: dt.date) -> dt.date:
+    """A plain date (``pd.Timestamp`` and ``datetime`` are ``date`` subclasses but do not compare with dates)."""
+    return day.date() if isinstance(day, dt.datetime) else day
+
+
+def _years_ahead(spec: ContractSpec, depth: int) -> int:
+    """Contract years to generate past the last day: depth beyond one cycle, plus the longest roll lead (in years)."""
+    lead = max((spec.maturity(c) - spec.roll_date(c)).days for c in (spec.code(2030, m) for m in spec.roll_cycle))
+    return 2 + depth // max(len(spec.roll_cycle), 1) + lead // 365
+
+
 def _cycle(spec: ContractSpec, first_year: int, last_year: int) -> tuple[list[dt.date], list[str]]:
     """Roll dates and codes of every cycle contract between two years, ordered by roll date.
 
@@ -55,8 +66,8 @@ def held_contracts(spec: ContractSpec, days: Sequence[dt.date], depth: int = 1) 
     _check_depth(depth)
     if not days:
         return []
-    years_ahead = 2 + depth // max(len(spec.roll_cycle), 1)
-    rolls, codes = _cycle(spec, min(days).year - 1, max(days).year + years_ahead)
+    days = [_as_date(d) for d in days]
+    rolls, codes = _cycle(spec, min(days).year - 1, max(days).year + _years_ahead(spec, depth))
     return [codes[bisect.bisect_right(rolls, day) + depth - 1] for day in days]
 
 
@@ -91,8 +102,9 @@ def roll_schedule(spec: ContractSpec, start: dt.date, end: dt.date, depth: int =
         intersects ``[start, end]``.
     """
     _check_depth(depth)
-    years_ahead = 2 + depth // max(len(spec.roll_cycle), 1)
-    rolls, codes = _cycle(spec, start.year - 2, end.year + years_ahead)
+    start, end = _as_date(start), _as_date(end)
+    ahead = _years_ahead(spec, depth)
+    rolls, codes = _cycle(spec, start.year - 2, end.year + ahead)
     rows = []
     for i in range(1, len(rolls)):
         first, last = rolls[i - 1] + dt.timedelta(days=1), rolls[i]

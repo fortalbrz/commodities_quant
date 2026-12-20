@@ -229,9 +229,9 @@ def _actual_input(source: Path) -> pd.DataFrame:
     return frame
 
 
-def _write(frame: pd.DataFrame, target: Path, spec: ContractSpec, source: Path) -> None:
-    if frame.empty:
-        typer.echo(f"nothing written: no usable {spec.root} prices in {source} (see the log)")
+def _write(frame: pd.DataFrame, target: Path, spec: ContractSpec, source: Path, value: str) -> None:
+    if frame.empty or frame[value].isna().all():
+        typer.echo(f"nothing written: no usable {spec.root} {value} from {source} (see the log)")
         raise typer.Exit(1)
     if not save_frame(frame, target):
         typer.echo(f"could not save {target} (see the log)")
@@ -255,7 +255,7 @@ def continuous(
         result = continuous_series(frame, spec, depth=depth)
     except ContractError as exc:
         _fail(str(exc))
-    _write(result, target, spec, source)
+    _write(result, target, spec, source, "price")
     last = result.iloc[-1]
     gaps = int(result["ret"].iloc[1:].isna().sum())
     typer.echo(
@@ -285,7 +285,7 @@ def carry(
         result = roll_yield(frame, spec, near=near, far=far)
     except ContractError as exc:
         _fail(str(exc))
-    _write(result, target, spec, source)
+    _write(result, target, spec, source, "roll_yield")
     last = result.iloc[-1]
     typer.echo(
         f"wrote {len(result)} rows to {target}: {_span(result)}, {int(result['roll_yield'].isna().sum())} NaN row(s)"

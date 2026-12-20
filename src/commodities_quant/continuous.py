@@ -74,9 +74,12 @@ def actual_prices(history: pd.DataFrame | None, spec: ContractSpec) -> pd.DataFr
     other = (roots != spec.root).to_numpy()
     if other.any():
         logger.warning("continuous %s: dropped %d row(s) of other roots", spec.root, int(other.sum()))
+    dates = pd.to_datetime(frame["base_date"], errors="coerce")
+    if dates.dt.tz is not None:  # keep the exchange-local calendar date, drop the zone
+        dates = dates.dt.tz_localize(None)
     out = pd.DataFrame(
         {
-            "base_date": pd.to_datetime(frame["base_date"], errors="coerce").dt.normalize(),
+            "base_date": dates.dt.normalize(),
             "contract": contract,
             "price": pd.to_numeric(frame[column], errors="coerce"),
         }

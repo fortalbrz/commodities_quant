@@ -180,3 +180,8 @@ def test_seed_zs_has_no_nan_returns(instruments) -> None:
     for day, code in zip(out.loc[missing, "base_date"], out.loc[missing, "contract"], strict=True):
         assert not ((seed["base_date"] == day) & (seed["contract"] == code)).any()
     assert out["rolled"].sum() >= 7  # about seven rolls a year over the seed's ~20 months
+
+
+def test_timezone_aware_dates_are_accepted(two) -> None:  # final review, Important 1
+    aware = two.assign(base_date=two["base_date"].dt.tz_localize("UTC"))
+    pd.testing.assert_frame_equal(continuous_series(aware, ZS), continuous_series(two, ZS))

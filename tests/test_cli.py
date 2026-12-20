@@ -504,3 +504,12 @@ def test_config_only_root_continuous_and_carry(monkeypatch, cfg, data):  # Revie
     yields = load_frame(data / "carry" / "zr_carry.parquet")
     assert (yields["near"].iloc[0], yields["far"].iloc[-1]) == ("ZRF27", "ZRK27")
     assert (yields["roll_yield"] < 0).all()  # each deferred contract is 1.0 higher: contango
+
+
+def test_all_nan_output_exits_1(cfg, data):  # final review: nothing usable
+    rows = [(str(d.date()), "ZSF27", 1000.0) for d in pd.bdate_range("2026-11-02", "2026-11-20")]  # no ZSH27 at all
+    assert save_history(hist(rows), data / "curves" / "zs_curve_history.parquet")
+    result = runner.invoke(app, ["carry", "ZS", "--config", str(cfg)])
+    assert result.exit_code == 1, result.output
+    assert "nothing written: no usable ZS roll_yield" in result.stdout
+    assert not (data / "carry" / "zs_carry.parquet").exists()

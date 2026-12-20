@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from commodities_quant import ContractError
+from commodities_quant.contracts import RollRule
 from commodities_quant.rolls import held_contract, held_contracts, roll_schedule
 
 D = dt.date
@@ -96,3 +97,26 @@ def test_schedule_depth_two(instruments) -> None:
     second = roll_schedule(zs, D(2027, 1, 1), D(2027, 6, 30), depth=2)
     assert list(second["roll_date"]) == list(front["roll_date"])
     assert list(second["contract"]) == ["ZSK27", "ZSN27", "ZSQ27", "ZSU27"]
+
+
+def test_timestamps_and_datetimes_are_dates(instruments) -> None:  # final review: Timestamp is a date subclass
+    zs = instruments["ZS"]
+    for day in (pd.Timestamp("2027-06-24"), dt.datetime(2027, 6, 24, 18, 30)):
+        assert held_contract(zs, day) == "ZSQ27"
+        assert held_contracts(zs, [day, D(2027, 6, 23)]) == ["ZSQ27", "ZSN27"]
+    assert list(roll_schedule(zs, pd.Timestamp("2027-06-01"), pd.Timestamp("2027-06-30"))["contract"]) == [
+        "ZSN27",
+        "ZSQ27",
+    ]
+
+
+def test_long_lead_roll_has_enough_contracts(instruments) -> None:  # final review: before_expiry ~ a year or more
+    for lead in (600, 1000):  # sessions: the held contract expires years after the day
+        zs = dataclasses.replace(instruments["ZS"], roll=RollRule(before_expiry=lead))
+        for day in (D(2027, 1, 4), D(2027, 12, 31)):
+            for depth in (1, 2, 9):
+                code = held_contract(zs, day, depth)
+                assert zs.roll_date(code) > day
+        sched = roll_schedule(zs, D(2027, 1, 1), D(2027, 12, 31), depth=3)
+        assert sched.iloc[0]["start"] <= D(2027, 1, 1)
+        assert sched.iloc[-1]["roll_date"] >= D(2027, 12, 31)

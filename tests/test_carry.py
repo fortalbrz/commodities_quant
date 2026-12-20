@@ -85,3 +85,9 @@ def test_empty_input() -> None:
     out = roll_yield(None, ZS)
     assert out.empty
     assert list(out.columns) == list(CARRY_COLUMNS)
+
+
+def test_timezone_aware_dates_are_accepted() -> None:  # final review, Important 1
+    plain = history({"ZSF27": {DAY: 110.0}, "ZSH27": {DAY: 100.0}})
+    aware = plain.assign(base_date=plain["base_date"].dt.tz_localize("America/Chicago"))
+    pd.testing.assert_frame_equal(roll_yield(aware, ZS), roll_yield(plain, ZS))
