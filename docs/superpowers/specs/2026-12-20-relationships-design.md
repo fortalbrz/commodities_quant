@@ -95,7 +95,9 @@ dates.
 Sign convention everywhere: **a positive lag k means x leads y by k rows** (`corr(x[t-k], y[t])`).
 
 - `cross_correlation(x, y, max_lag=10, prewhiten=True, device=None) -> CcfResult`: common dates, returns as given.
-  Prewhitening (Box-Jenkins): an AR(p) fitted to x by OLS, p by BIC in `0..10`, the same filter applied to x and y.
+  Prewhitening (Haugh 1976): each series gets its own AR(p) filter by OLS, p by BIC in `0..10`; under the null of
+  independent series the cross-correlations of the two residual series are independent N(0, 1/n). The same per-series
+  filters are used by `lead_lag_matrix`, so a pair and the matrix agree exactly.
   `CcfResult(lags, ccf, band, best_lag, best_corr, pvalue, llr, n)`: `band = 1.96/sqrt(n)`; `best_lag = argmax |ccf|`;
   `pvalue` is the Šidák p-value of the maximum: `1 - (2 Φ(|r| sqrt(n)) - 1)^(2L+1)` (independent N(0, 1/n) lags under
   the null after prewhitening); `llr` the Huth-Abergel lead-lag ratio `Σ_{k>0} ccf² / Σ_{k<0} ccf²` (> 1: x leads).
@@ -106,8 +108,8 @@ Sign convention everywhere: **a positive lag k means x leads y by k rows** (`cor
   volatilities. Vectorised: `searchsorted` + cumulative sums per θ, all θ at once on `xp`. `HyResult(lags, corr,
   best_lag, best_corr, n_x, n_y)`. Note in the docs: daily settles at different clock times (CBOT vs B3) can show as
   a one-day lead that is only the closing time.
-- `lead_lag_matrix(returns: DataFrame, max_lag=10, device=None) -> LeadLagMatrix`: columns standardised on the
-  common dates; one matrix product per lag gives a `(2L+1, N, N)` tensor; per pair the best lag, its correlation, the
+- `lead_lag_matrix(returns: DataFrame, max_lag=10, prewhiten=True, device=None) -> LeadLagMatrix`: each column
+  prewhitened by its own AR filter (as above), then standardised on the common dates; one matrix product per lag gives a `(2L+1, N, N)` tensor; per pair the best lag, its correlation, the
   Šidák p-value and the lead-lag ratio, as N×N DataFrames. GPU when it pays (`LEADLAG_GPU_PAYS`).
 - `granger(x, y, max_lag=10) -> GrangerResult` (`stats` extra: scipy F distribution): bivariate VAR on the common
   dates, lag order by BIC in `1..max_lag`; F-tests x→y and y→x: `GrangerResult(lag, f_xy, p_xy, f_yx, p_yx, n)`.
@@ -130,9 +132,10 @@ Sign convention everywhere: **a positive lag k means x leads y by k rows** (`cor
   DOLS leads/lags by BIC, HAC kernel covariance) or `johansen` (the first cointegrating vector). `HedgeResult(method,
   beta: Series, alpha, se: Series, spread: Series, half_life, sigma_eq, n)`; `spread = y - alpha - x @ beta`.
 - `phillips_ouliaris(y, x, test_type="zt", trend="c") -> CointTest(stat, pvalue, critical, test)`.
-- `kalman_hedge(y, x, delta=1e-4, warmup=60) -> DataFrame` (CPU; sequential): state `(alpha, beta)` a random walk
-  with covariance `delta/(1-delta) I`; the observation variance is the OLS residual variance of the first `warmup`
-  rows and the filter starts after them (no look-ahead). Columns `alpha, beta, spread` (one-step prediction error),
+- `kalman_hedge(y, x, delta=1e-4, warmup=60) -> DataFrame` (CPU; sequential): x and y are demeaned by their means
+  over the first `warmup` rows (so a constant shift of either series, as appended data gives, leaves every output
+  unchanged); state `(alpha, beta)` a random walk with covariance `delta/(1-delta) I`; the observation variance is the
+  OLS residual variance of the warm-up rows and the filter starts after them (no look-ahead). Columns `alpha, beta, spread` (one-step prediction error),
   `spread_std`, `zscore`.
 
 ### `unitroot.py` (`stats` extra)
@@ -155,10 +158,21 @@ Sign convention everywhere: **a positive lag k means x leads y by k rows** (`cor
   `bootstrap ≤ 9999`, `k_ar_diff ≤ 24`, `depth ≤ MAX_DEPTH`; unknown assets 4xx, missing data 404,
   `DependencyError` 501.
 
+### Invariance to appended data (decided)
+
+Appending data shifts every earlier stored level by a constant. Options with an intercept are invariant (the
+intercept absorbs it): `trend` in `c | ct | ctt`, `det_order` 0 or 1, the demeaned Kalman filter. The library still
+accepts `det_order=-1` and `trend="n"` (documented: meaningful only for series with a true zero); the services, CLI
+and API do not offer them for stored series. Tests pin the invariance by appending rows that cross a roll.
+
 ### Notebook 07
 
 Synthetic data with known answers (a planted lag of 3 rows; a cointegrated triple with known vector; a random walk vs
-an AR(1)); then the stored seed data (crush legs ZS/ZM/ZL; CL vs HO); CLI cells; GPU cells when a GPU is free.
+an AR(1); two calendars with different holidays for Hayashi-Yoshida) carries every claim. The stored seed data is thin
+(builder check: after gaps, tens of usable rows per pair — e.g. 49 common return rows for ZS/ZM/ZL, 84 for ZS/SOY), so
+its cells are illustrative only: they show the commands and their honest output (short-sample warnings, NaN where a
+test cannot run). No data is fetched for M6. With gaps, a lag counts rows of the common dates, not calendar sessions
+(stated in the docs). CLI cells; GPU cells when a GPU is free.
 
 ## Decision table (autonomous calls)
 
@@ -176,6 +190,9 @@ an AR(1)); then the stored seed data (crush legs ZS/ZM/ZL; CL vs HO); CLI cells;
 | 10 | MAIC lags for ADF/DF-GLS/ZA | Ng-Perron: size and power | Different lags than statsmodels' AIC `adf` |
 | 11 | Confirmatory verdict ADF/DF-GLS + KPSS | Standard practice | "inconclusive" often on short samples |
 | 12 | `*_GPU_PAYS = False` until benchmarked | GPU busy now | CPU used where GPU might pay |
+| 13 | Builder check 1: real-data examples illustrative; no data fetch in M6 | Seed data has tens of usable rows; synthetic data proves the methods | Notebook's real-data cells say little |
+| 14 | Builder check 2: invariance only for options with an intercept; stored-series interfaces offer only those; Kalman demeaned by warm-up means | Keeps the anti-goal exact and testable | `det_order=-1` / `trend="n"` unreachable from CLI/API |
+| 15 | Builder check 3: Haugh per-series prewhitening for pairs and the matrix | Valid Šidák p-values; pair and matrix agree exactly | Differs from Box-Jenkins x-filter prewhitening |
 
 ## Left to the builder
 
