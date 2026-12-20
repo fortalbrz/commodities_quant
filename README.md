@@ -25,17 +25,62 @@ series, roll yield, spreads with unit conversion (crush, crack, FOB premium, cal
 
 ![SB futures curve at several base dates](docs/img/zs-futures-curve-at-several-base-dates.png)
 
+<div align="center">
+
 ![SB futures term structure](docs/img/zs-term-structure-surface-stored-history.png)
 
+</div>
+
+![walkthrough](docs/img/walkthrough_diagram.jpeg)
+
 Walkthroughs:
- - [`01_data_layer`](notebooks/01_data_layer.ipynb)
- - [`02_rolls_and_carry`](notebooks/02_rolls_and_carry.ipynb)
- - [`03_spreads_and_seasonality`](notebooks/03_spreads_and_seasonality.ipynb)
- - [`04_signals_and_backtest`](notebooks/04_signals_and_backtest.ipynb)
- - [`05_options_and_risk`](notebooks/05_options_and_risk.ipynb) 
- - [`06_http_api`](notebooks/06_http_api.ipynb)
- - [`07_relationships`](notebooks/07_relationships.ipynb)
- - [`08_deseasonalization`](notebooks/08_deseasonalization.ipynb)
+ - [01 - data layer](notebooks/01_data_layer.ipynb)
+ - [02 - rolls and carry](notebooks/02_rolls_and_carry.ipynb)
+ - [03 - spreads_and_seasonality](notebooks/03_spreads_and_seasonality.ipynb)
+ - [04 - signals_and_backtest](notebooks/04_signals_and_backtest.ipynb)
+ - [05 - options_and_risk](notebooks/05_options_and_risk.ipynb) 
+ - [06 - http_api](notebooks/06_http_api.ipynb)
+ - [07 - relationships](notebooks/07_relationships.ipynb)
+ - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb)
+ - [09 - gallery](notebooks/09_gallery.ipynb): sample charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
+
+ 
+## Gallery
+
+
+
+
+Four of the fourteen figures of [gallery](notebooks/09_gallery.ipynb). Each is a small analysis built from
+public SDK calls; the notebook runs offline (`make nb-09`) and every figure says in its title whether it uses the
+shipped seed data or a seeded synthetic series with a planted answer, so the result can be checked against the truth.
+
+**Seasonality of a spread.** A soybean-crush-like margin year by year (`seasonal_paths`): each grey line is one year
+rebased to 1 January, the band is the middle half of the years, the blue line the median path and the orange line the
+latest year. The median climbs from a January low to a peak in mid-August and gives most of it back by December, and
+the latest year follows that shape but wanders from it: a seasonal is a tendency, not a promise.
+
+![Crush margin by day of year: 14 earlier years, their median path and the latest year](docs/img/crush_margin.png)
+
+**Who moves first.** `lead_lag_matrix` reads "row leads column by k sessions" and keeps only pairs whose Šidák p-value
+is below 1 %. The planted links all appear with the right sign and lag (crude leads heating oil and gasoline by 1
+session and soybean oil by 3, soybeans lead meal and oil by 2) and the two independent series (sugar, natural gas)
+stay blank.
+
+![Lead-lag matrix of eight synthetic commodity return series](docs/img/lags.png)
+
+**A seasonal inside a random walk.** `harmonic_seasonal` works in calendar time, so holidays, random gaps and a
+missing March do not move the phase. Top: the observed log price. Middle: the fitted seasonal on the planted one.
+Bottom: the series with the seasonal removed.
+
+![A seasonal hidden in a random walk, found in calendar time despite holes](docs/img/seanonal.png)
+
+**Volatility and risk.** Top: an implied-volatility surface recovered from Black-76 prices (`implied_vols`,
+`vol_surface`) with a planted skewed smile, and the smile of each expiry. Bottom: the one-day P&L of a book short
+options, with the 99 % VaR of the historical, parametric and Monte Carlo methods and the historical expected
+shortfall (the worst day lost 31,516 USD), and a 20-day bootstrap fan of cumulative
+P&L.
+
+![Implied-volatility surface and smiles, and the VaR and bootstrap fan of a short-option book](docs/img/vold_and_risk.png)
 
 ## Contents
 
