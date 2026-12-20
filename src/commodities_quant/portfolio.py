@@ -8,14 +8,16 @@ that mixes roots (returns) and spreads (price units) gets each in its own units.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import overload
 
 import numpy as np
 import pandas as pd
 
+from commodities_quant.backtest import BacktestResult
 from commodities_quant.errors import ConfigError
 from commodities_quant.panel import AssetPanel, carry_untraded
+from commodities_quant.signals.positions import rolling_sigma
 
 logger = logging.getLogger(__name__)
 
@@ -413,3 +415,108 @@ def apply_limits(
         used = np.abs(carried) @ _rates(margin, out.columns)
         scale = np.minimum(scale, np.where(used > max_margin, max_margin / np.where(used > 0, used, 1.0), 1.0))
     return out.mul(scale, axis=0)
+
+
+def impact_drag(
+    held: pd.DataFrame,
+    panel: AssetPanel,
+    adv: Mapping[str, float],
+    capital: float,
+    y: float = 0.5,
+    sigma_window: int = 60,
+) -> pd.Series:
+    """Daily cost of market impact, as a fraction of capital, under the square-root law.
+
+    Trading ``q`` (a multiple of capital) in asset ``i`` costs ``y * sigma_i * sqrt(|q| * capital / ADV_i)`` per unit
+    of notional traded, so the day's drag is ``sum_i |q_i| * y * sigma_i * sqrt(|q_i| * capital / ADV_i)``. ``sigma``
+    is the trailing daily volatility of the unit pnl (point in time). Roll trades are not included.
+
+    Args:
+        held: Positions held per day (``BacktestResult.held``), multiples of capital in notional.
+        panel: The assets.
+        adv: Average daily traded notional per asset, in the capital's currency (every asset needs one, > 0).
+        capital: Capital in the same currency (> 0).
+        y: Impact coefficient (order one; 0.5 to 1 in the literature).
+        sigma_window: Rows of the volatility estimate.
+
+    Returns:
+        Series on the panel index (NaN where the volatility is not yet defined and something traded).
+    """
+    if not capital > 0 or not y >= 0:
+        raise ConfigError(f"need capital > 0 and y >= 0; got {capital}, {y}")
+    cols = panel.pnl.columns
+    volume = np.array([float(adv.get(str(c), np.nan)) for c in cols])
+    if not (np.isfinite(volume) & (volume > 0)).all():
+        bad = [str(c) for c, v in zip(cols, volume, strict=True) if not (np.isfinite(v) and v > 0)]
+        raise ConfigError(f"missing or non-positive ADV for {', '.join(bad)}")
+    h = held.reindex(index=panel.pnl.index, columns=cols).fillna(0.0).to_numpy(dtype=float)
+    q = np.abs(np.diff(h, axis=0, prepend=0.0))  # the first row trades its whole position
+    cost = np.where(q > 0, q * y * rolling_sigma(panel, sigma_window).to_numpy() * np.sqrt(q * capital / volume), 0.0)
+    return pd.Series(cost.sum(axis=1), index=panel.pnl.index, name="impact")
+
+
+def capacity_curve(
+    result: BacktestResult,
+    panel: AssetPanel,
+    adv: Mapping[str, float],
+    capitals: Sequence[float],
+    y: float = 0.5,
+    sigma_window: int = 60,
+) -> pd.DataFrame:
+    """Sharpe and return net of impact for a range of capital.
+
+    Args:
+        result: A backtest (its ``frame['net']`` and ``held``).
+        panel: The assets.
+        adv: Average daily traded notional per asset.
+        capitals: Capital levels (> 0, non-empty), in the ADV's currency.
+        y: Impact coefficient.
+        sigma_window: Rows of the volatility estimate.
+
+    Returns:
+        Frame ``capital, sharpe, ann_return, impact_drag`` (the last: annual drag), sorted by capital.
+    """
+    caps = sorted(float(c) for c in capitals)
+    if not caps or caps[0] <= 0:
+        raise ConfigError("capitals must be a non-empty list of positive numbers")
+    net = result.frame.set_index("base_date")["net"]
+    rows = []
+    for c in caps:
+        drag = impact_drag(result.held, panel, adv, c, y, sigma_window).reindex(net.index).fillna(0.0)
+        after = net - drag
+        sd = float(after.std())
+        rows.append(
+            {
+                "capital": c,
+                "sharpe": float(after.mean() / sd * np.sqrt(TRADING_DAYS)) if sd > 0 else float("nan"),
+                "ann_return": float(after.mean() * TRADING_DAYS),
+                "impact_drag": float(drag.mean() * TRADING_DAYS),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def capacity(curve: pd.DataFrame, fraction: float = 0.5) -> float:
+    """The capital at which the Sharpe ratio falls to ``fraction`` of its smallest-capital value (log interpolation).
+
+    Args:
+        curve: A :func:`capacity_curve` frame.
+        fraction: Share of the first Sharpe ratio kept, in ``(0, 1)``.
+
+    Returns:
+        The capital, or NaN if the Sharpe never falls that far on the grid (or the first one is not positive).
+    """
+    if not 0.0 < fraction < 1.0:
+        raise ConfigError(f"fraction must be in (0, 1), got {fraction}")
+    cap, sharpe = curve["capital"].to_numpy(dtype=float), curve["sharpe"].to_numpy(dtype=float)
+    if len(cap) < 2 or not sharpe[0] > 0:
+        return float("nan")
+    level = fraction * sharpe[0]
+    below = np.flatnonzero(sharpe <= level)
+    if len(below) == 0:
+        return float("nan")
+    k = int(below[0])
+    if k == 0:
+        return float(cap[0])
+    w = (sharpe[k - 1] - level) / (sharpe[k - 1] - sharpe[k])
+    return float(np.exp(np.log(cap[k - 1]) + w * (np.log(cap[k]) - np.log(cap[k - 1]))))
