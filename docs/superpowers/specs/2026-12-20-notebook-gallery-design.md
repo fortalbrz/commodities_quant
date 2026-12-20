@@ -99,3 +99,25 @@ fit, wording of the "what to see" lines, and the parameters of the synthetic ser
 | 4 | Data | Seed where it is long enough, seeded synthetic elsewhere, labelled | Honest and offline |
 | 5 | Static images for GitHub rendering | Not now | Needs a headless Chrome (kaleido); same as 01-08 |
 | 6 | Colour | `cq` colour way, blue-white-orange diverging, sequential Blues | Colour-blind safe |
+
+## Builder-check answers (defaults taken, autonomous period)
+
+1. **Seed or synthetic.** The seed covers 1-2 years, so only (a) term structures and (b) roll-yield heatmap are real
+   seed data (title ends "(seed data)"). Every other figure uses a seeded synthetic series and its title ends
+   "(synthetic, seeded)". (n) uses the seed ZS/CL constant-maturity PCA if the seed has enough contracts per date,
+   otherwise the notebook-08 synthetic curve; its title says which. (c) is a synthetic 15-year crush-like margin, so
+   the expanding band (`min_years=3`) is non-empty.
+2. **Monte Carlo fan (l).** Drop "Monte Carlo"; the fan is a bootstrap of the synthetic book's daily pnl (seeded
+   numpy, 1,000 paths, 20 days) computed in the notebook as visible, commented code. `monte_carlo_var` supplies only
+   the VaR / ES lines. The title says "bootstrap".
+3. **Figure test.** The gallery build sets `pio.renderers.default = "plotly_mimetype+notebook_connected"` after the
+   setup cell, so each figure's JSON is stored as `application/vnd.plotly.v1+json` next to the HTML. The test reads
+   that JSON, counts one output per figure (14; (f) is one figure with two stacked subplots, (k) is one figure with
+   a 3-D surface and a 2-D smile subplot), requires `layout.title.text`, and requires a titled axis (any `xaxis*` or
+   `yaxis*` or `scene.*axis` title) or a colorbar title. Synthetic figures need "synthetic" in the title; seed figures
+   need "seed data".
+4. **(h) contribution.** Computed in the notebook as `(positions.shift(1) * panel.pnl).sum()` per asset; plain pandas.
+5. **(n) root/tenor.** See 1; tenors are the constant-maturity grid the SDK returns; raw and deseasonalized
+   loadings side by side.
+6. **Time budget.** A guideline, not a test: the whole notebook should run in about 60 s on the CPU; the sweep
+   grid of (g) is 8 lookbacks x 6 skips.
