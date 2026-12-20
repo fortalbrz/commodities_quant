@@ -25,16 +25,19 @@ when :data:`CURVE_SEASON_GPU_PAYS`).
 
 from __future__ import annotations
 
+import importlib
 import logging
+import warnings
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from commodities_quant.backend import array_module, to_numpy
-from commodities_quant.contracts import ContractSpec, parse_code
-from commodities_quant.errors import ConfigError
+from commodities_quant.contracts import ContractSpec, listed_contracts, parse_code
+from commodities_quant.errors import ConfigError, DependencyError
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,9 @@ CURVE_SEASON_MAX_BYTES = 2**28
 #: Seasonal bases.
 BASES = ("months", "fourier")
 _MONTHS = np.arange(1, 13)
+#: Fewest curve dates for the Sørensen model.
+SORENSEN_MIN_DATES = 100
+_FACTOR_PARAMS = ("kappa", "sigma_chi", "sigma_xi", "rho", "mu", "lam", "mu_star")
 
 
 @dataclass(frozen=True)
@@ -345,3 +351,208 @@ def expanding_premium(
     premium[:, ~np.isin(_MONTHS, listed)] = np.nan
     premium[before < min_dates] = np.nan
     return pd.DataFrame(premium, index=all_days.rename("base_date"), columns=pd.Index(_MONTHS, name="month"))
+
+
+@dataclass(frozen=True)
+class SorensenFit:
+    """The Sørensen (2002) two-factor model with a deterministic seasonal.
+
+    Attributes:
+        params: ``kappa, sigma_chi, sigma_xi, rho, mu, lam, mu_star``, seasonal ``a1, b1, ...`` and the measurement
+            standard deviation ``s1..sJ`` of each position.
+        se: Standard errors (same index).
+        premium: Seasonal premium per delivery month (index 1..12; NaN for months not listed).
+        factors: Filtered short-term ``chi`` and long-term ``xi`` factors per date.
+        loglike: Log-likelihood.
+        converged: Whether the optimizer converged.
+        nobs: Curve dates.
+    """
+
+    params: pd.Series
+    se: pd.Series
+    premium: pd.Series
+    factors: pd.DataFrame
+    loglike: float
+    converged: bool
+    nobs: int
+
+
+def _module(name: str) -> ModuleType:
+    try:
+        return importlib.import_module(name)
+    except ImportError as exc:
+        raise DependencyError(
+            f"curve seasonality needs {name.split('.', maxsplit=1)[0]}: pip install 'commodities-quant[stats]'"
+        ) from exc
+
+
+def _seasonal_waves(months: np.ndarray, harmonics: int) -> np.ndarray:
+    """``[cos 2πm/12, sin 2πm/12, ...]`` per month (last axis 2 x harmonics)."""
+    k = np.arange(1, harmonics + 1)
+    angle = 2 * np.pi * months[..., None] * k / 12
+    out = np.empty((*months.shape, 2 * harmonics))
+    out[..., 0::2], out[..., 1::2] = np.cos(angle), np.sin(angle)
+    return out
+
+
+def _a_tau(tau: np.ndarray, kappa: float, sc: float, sx: float, rho: float, lam: float, mu_star: float) -> np.ndarray:
+    """Schwartz-Smith deterministic term of the log futures price."""
+    decay = 1 - np.exp(-kappa * tau)
+    variance = (1 - np.exp(-2 * kappa * tau)) * sc**2 / (2 * kappa) + sx**2 * tau + 2 * decay * rho * sc * sx / kappa
+    return mu_star * tau - decay * lam / kappa + 0.5 * variance
+
+
+def _sorensen_model(mlemodel: ModuleType, endog: np.ndarray, tau: np.ndarray, waves: np.ndarray, dt: np.ndarray) -> Any:
+    """A statsmodels ``MLEModel`` of the Sørensen model on positions ``endog (T, J)``."""
+    n_seasonal, n_pos = waves.shape[-1], endog.shape[1]
+    names = [*_FACTOR_PARAMS, *[f"{p}{k}" for k in range(1, n_seasonal // 2 + 1) for p in ("a", "b")],
+             *[f"s{j}" for j in range(1, n_pos + 1)]]  # fmt: skip
+    tau0 = np.nan_to_num(tau)
+
+    class Sorensen(mlemodel.MLEModel):  # type: ignore[misc, name-defined]
+        def __init__(self) -> None:
+            super().__init__(endog, k_states=2, k_posdef=2, initialization="diffuse")
+            self["selection"] = np.eye(2)
+
+        @property
+        def param_names(self) -> list[str]:
+            return names
+
+        @property
+        def start_params(self) -> np.ndarray:
+            return np.array([1.0, 0.2, 0.2, 0.0, 0.0, 0.0, 0.0, *np.zeros(n_seasonal), *np.full(n_pos, 0.01)])
+
+        def transform_params(self, unconstrained: np.ndarray) -> np.ndarray:
+            out = np.array(unconstrained, dtype=float)
+            out[[0, 1, 2]] = np.exp(unconstrained[[0, 1, 2]])
+            out[3] = np.tanh(unconstrained[3])
+            out[-n_pos:] = np.exp(unconstrained[-n_pos:])
+            return out
+
+        def untransform_params(self, constrained: np.ndarray) -> np.ndarray:
+            out = np.array(constrained, dtype=float)
+            out[[0, 1, 2]] = np.log(constrained[[0, 1, 2]])
+            out[3] = np.arctanh(constrained[3])
+            out[-n_pos:] = np.log(constrained[-n_pos:])
+            return out
+
+        def update(self, params: np.ndarray, **kwargs: Any) -> None:
+            params = super().update(params, **kwargs)
+            kappa, sc, sx, rho, mu, lam, mu_star = params[:7]
+            seasonal = waves @ params[7 : 7 + n_seasonal]  # (T, J)
+            design = np.empty((n_pos, 2, len(dt)))
+            design[:, 0, :], design[:, 1, :] = np.exp(-kappa * tau0).T, 1.0
+            self["design"] = design
+            self["obs_intercept"] = (_a_tau(tau0, kappa, sc, sx, rho, lam, mu_star) + seasonal).T
+            self["obs_cov"] = np.diag(params[-n_pos:] ** 2)
+            decay = np.exp(-kappa * dt)
+            transition = np.zeros((2, 2, len(dt)))
+            transition[0, 0], transition[1, 1] = decay, 1.0
+            self["transition"] = transition
+            self["state_intercept"] = np.vstack([np.zeros(len(dt)), mu * dt])
+            cov = np.empty((2, 2, len(dt)))
+            cov[0, 0] = sc**2 * (1 - decay**2) / (2 * kappa)
+            cov[1, 1] = sx**2 * dt
+            cov[0, 1] = cov[1, 0] = rho * sc * sx * (1 - decay) / kappa
+            self["state_cov"] = cov
+
+    return Sorensen()
+
+
+def _positions(history: pd.DataFrame, spec: ContractSpec, max_contracts: int, max_tau: float) -> tuple[Any, ...]:
+    """Dates, log prices ``(T, J)``, tau and delivery months of the first ``max_contracts`` listed contracts."""
+    points = history[history["last_price"] > 0]
+    days = pd.DatetimeIndex(np.unique(pd.to_datetime(points["base_date"]).to_numpy()))
+    keys = pd.MultiIndex.from_arrays([pd.to_datetime(points["base_date"]), points["contract"].astype(str)])
+    price = pd.Series(points["last_price"].to_numpy(float), index=keys)
+    price = price[~price.index.duplicated()]
+    maturity = points.drop_duplicates("contract").set_index("contract")["maturity"]
+    y = np.full((len(days), max_contracts), np.nan)
+    tau = np.full_like(y, np.nan)
+    month = np.ones_like(y)
+    for t, day in enumerate(days):
+        for j, code in enumerate(listed_contracts(day.date(), max_contracts, spec)):
+            mat = maturity.get(code)
+            mat = pd.Timestamp(spec.maturity(code)) if mat is None or pd.isna(mat) else pd.Timestamp(mat)
+            tau[t, j] = (mat - day).days / 365.25
+            month[t, j] = parse_code(code).month
+            value = price.get((day, code))
+            if value is not None and 0 < tau[t, j] <= max_tau:
+                y[t, j] = np.log(value)
+    return days, y, tau, month
+
+
+def _nan_sorensen(names: list[str], days: pd.DatetimeIndex) -> SorensenFit:
+    nan = pd.Series(np.nan, index=names)
+    premium = pd.Series(np.nan, index=pd.Index(_MONTHS, name="month"), name="premium")
+    factors = pd.DataFrame(np.nan, index=days, columns=["chi", "xi"])
+    return SorensenFit(nan, nan.copy(), premium, factors, np.nan, False, len(days))
+
+
+def sorensen(
+    history: pd.DataFrame,
+    spec: ContractSpec,
+    harmonics: int = 2,
+    max_contracts: int = 8,
+    max_tau: float = 2.0,
+    maxiter: int = 500,
+) -> SorensenFit:
+    """Sørensen (2002) / Schwartz-Smith (2000) two-factor model with a seasonal, by maximum likelihood (``stats``).
+
+    ``ln F(t,T) = e^{-kappa tau} chi_t + xi_t + A(tau) + s(m) + e``: ``chi`` an Ornstein-Uhlenbeck short-term factor,
+    ``xi`` a Brownian long-term factor with drift ``mu``, ``A`` the closed form (risk premium ``lam``, risk-neutral
+    drift ``mu_star``), ``s`` Fourier in the delivery month. Position j is the j-th listed live contract on each date
+    (NaN when not priced or beyond ``max_tau``), with its own measurement variance. The Kalman filter steps by the
+    calendar gap between dates. CPU only (a sequential filter).
+
+    Args:
+        history: Stored long format.
+        spec: The product.
+        harmonics: Fourier pairs of the seasonal (1..6).
+        max_contracts: Positions (1..12).
+        max_tau: Longest time to maturity (years).
+        maxiter: Optimizer iterations.
+
+    Returns:
+        The fit; NaN parameters and ``converged`` False with fewer than :data:`SORENSEN_MIN_DATES` dates, a flat
+        curve or a failed optimization (logged).
+
+    Raises:
+        ConfigError: ``harmonics`` outside 1..6 or ``max_contracts`` outside 1..12.
+    """
+    if not 1 <= harmonics <= 6:
+        raise ConfigError(f"harmonics must be in 1..6, got {harmonics}")
+    if not 1 <= max_contracts <= 12:
+        raise ConfigError(f"max_contracts must be in 1..12, got {max_contracts}")
+    mlemodel = _module("statsmodels.tsa.statespace.mlemodel")
+    names = [*_FACTOR_PARAMS, *[f"{p}{k}" for k in range(1, harmonics + 1) for p in ("a", "b")],
+             *[f"s{j}" for j in range(1, max_contracts + 1)]]  # fmt: skip
+    days, y, tau, month = _positions(history, spec, max_contracts, max_tau)
+    if len(days) < SORENSEN_MIN_DATES or not np.nanstd(y) > 0:
+        logger.warning(
+            "sorensen: %d curve date(s) (need %d) or a flat curve; NaN result", len(days), SORENSEN_MIN_DATES
+        )
+        return _nan_sorensen(names, days)
+    gaps = np.diff(days.to_numpy()).astype("timedelta64[D]").astype(float) / 365.25
+    dt = np.concatenate([[1 / 252], gaps])
+    model = _sorensen_model(mlemodel, y, tau, _seasonal_waves(month, harmonics), dt)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # optimizer and covariance chatter; convergence is checked below
+            res = model.fit(disp=False, maxiter=maxiter)
+            se = np.asarray(res.bse, dtype=float)
+    except (ValueError, np.linalg.LinAlgError) as exc:
+        logger.warning("sorensen: estimation failed (%s); NaN result", exc)
+        return _nan_sorensen(names, days)
+    converged = bool(res.mle_retvals.get("converged", False))
+    if not converged:
+        logger.warning("sorensen: maximum likelihood did not converge in %d iterations", maxiter)
+    params = np.asarray(res.params, dtype=float)
+    seasonal = _seasonal_waves(_MONTHS.astype(float), harmonics) @ params[7 : 7 + 2 * harmonics]
+    premium = np.where(np.isin(_MONTHS, spec.months), seasonal, np.nan)
+    return SorensenFit(
+        pd.Series(params, index=names), pd.Series(se, index=names),
+        pd.Series(premium, index=pd.Index(_MONTHS, name="month"), name="premium"),
+        pd.DataFrame(np.asarray(res.filtered_state).T, index=days, columns=["chi", "xi"]),
+        float(res.llf), converged, len(days),
+    )  # fmt: skip

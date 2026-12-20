@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 
 import numpy as np
 import pandas as pd
@@ -10,6 +11,8 @@ import pytest
 
 from commodities_quant import curve_seasonality as cs
 from commodities_quant.backend import gpu_available
+from commodities_quant.contracts import listed_contracts, parse_code
+from commodities_quant.errors import DependencyError
 from commodities_quant.instruments import load_instruments
 from tests.conftest import seasonal_history
 
@@ -181,3 +184,84 @@ def test_deseasonalize_curve_with_expanding() -> None:
     month = {"H": 3, "K": 5, "N": 7, "U": 9, "Z": 12}[row["contract"][2]]
     assert row["seasonal"] == pytest.approx(expanding.loc[row["base_date"], month])
     assert out.loc[out["base_date"] == history["base_date"].min(), "seasonal"].isna().all()
+
+
+# --- Sørensen two-factor seasonal model -----------------------------------------------------------------------------
+
+TRUE = {"kappa": 1.5, "sigma_chi": 0.3, "sigma_xi": 0.15, "rho": 0.3, "mu": 0.0, "lam": 0.05, "mu_star": 0.01}
+
+
+def _a_tau(tau: np.ndarray, p: dict[str, float]) -> np.ndarray:
+    k, sc, sx, rho = p["kappa"], p["sigma_chi"], p["sigma_xi"], p["rho"]
+    return (p["mu_star"] * tau - (1 - np.exp(-k * tau)) * p["lam"] / k
+            + 0.5 * ((1 - np.exp(-2 * k * tau)) * sc**2 / (2 * k) + sx**2 * tau
+                     + 2 * (1 - np.exp(-k * tau)) * rho * sc * sx / k))  # fmt: skip
+
+
+def _simulate_sorensen(spec, years: int = 3, a1: float = 0.03, positions: int = 6, seed: int = 0) -> pd.DataFrame:
+    """Stored-format history simulated from the Sørensen model with s(m) = a1 cos(2πm/12)."""
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2019-01-02", periods=261 * years)
+    k, sc, sx, rho = TRUE["kappa"], TRUE["sigma_chi"], TRUE["sigma_xi"], TRUE["rho"]
+    chi, xi, rows = 0.0, 4.0, []
+    for i, day in enumerate(days):
+        if i:
+            dt = (day - days[i - 1]).days / 365.25
+            decay = np.exp(-k * dt)
+            cov = np.array([[sc**2 * (1 - decay**2) / (2 * k), rho * sc * sx * (1 - decay) / k],
+                            [rho * sc * sx * (1 - decay) / k, sx**2 * dt]])  # fmt: skip
+            shock = np.linalg.cholesky(cov) @ rng.standard_normal(2)
+            chi, xi = decay * chi + shock[0], xi + TRUE["mu"] * dt + shock[1]
+        for code in listed_contracts(day.date(), positions, spec):
+            maturity = pd.Timestamp(spec.maturity(code))
+            tau = (maturity - day).days / 365.25
+            month = parse_code(code).month
+            log_price = (np.exp(-k * tau) * chi + xi + _a_tau(np.array(tau), TRUE)
+                         + a1 * np.cos(2 * np.pi * month / 12) + 0.005 * rng.standard_normal())  # fmt: skip
+            rows.append((day, code, maturity, float(np.exp(log_price))))
+    return pd.DataFrame(rows, columns=["base_date", "contract", "maturity", "last_price"]).astype(
+        {"base_date": "datetime64[ns]", "maturity": "datetime64[ns]", "last_price": "float64"}
+    )
+
+
+@pytest.fixture(scope="module")
+def sorensen_case() -> tuple[pd.DataFrame, cs.SorensenFit]:
+    history = _simulate_sorensen(CL)
+    return history, cs.sorensen(history, CL, harmonics=1, max_contracts=6)
+
+
+def test_sorensen_recovers_parameters(sorensen_case) -> None:
+    _, fit = sorensen_case
+    assert fit.converged
+    assert fit.params["kappa"] == pytest.approx(TRUE["kappa"], rel=0.35)
+    expected = 0.03 * np.cos(2 * np.pi * np.arange(1, 13) / 12)
+    np.testing.assert_allclose(fit.premium.to_numpy(), expected, atol=0.01)
+    assert list(fit.factors.columns) == ["chi", "xi"]
+    assert np.isfinite(fit.loglike)
+    assert {"kappa", "sigma_chi", "sigma_xi", "rho", "mu", "lam", "mu_star", "a1", "b1", "s1", "s6"} <= set(
+        fit.params.index
+    )
+
+
+def test_sorensen_premium_matches_seasonal_premium(sorensen_case) -> None:
+    history, fit = sorensen_case
+    reduced = cs.seasonal_premium(history, CL, basis="fourier", harmonics=1)
+    np.testing.assert_allclose(fit.premium.to_numpy(), reduced.premium.to_numpy(), atol=0.01)
+
+
+def test_sorensen_short_history_nan(caplog) -> None:
+    short = _simulate_sorensen(CL, years=1).pipe(lambda h: h[h["base_date"] < h["base_date"].unique()[40]])
+    flat = short.assign(last_price=100.0)
+    with caplog.at_level(logging.WARNING):
+        for frame in (short, flat):
+            fit = cs.sorensen(frame, CL, harmonics=1, max_contracts=6)
+            assert not fit.converged
+            assert fit.params.isna().all()
+            assert fit.premium.isna().all()
+    assert "sorensen" in caplog.text
+
+
+def test_sorensen_missing_extra(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "statsmodels.tsa.statespace.mlemodel", None)
+    with pytest.raises(DependencyError, match=r"commodities-quant\[stats\]"):
+        cs.sorensen(seasonal_history(ZC, years=1), ZC)
