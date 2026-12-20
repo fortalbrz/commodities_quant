@@ -433,6 +433,132 @@ CELLS = [
     first half's 1.0 and far from the second's 1.5, so a fixed hedge leaves the spread drifting after the break; the
     filter is at 1.39 a hundred sessions after it and 1.51 by the end.
     """),
+    # ---------------------------------------------------------------------------------------------------------------
+    md("""
+    ---
+    ## 5. Options and risk  *(synthetic, seeded)*
+
+    **Question.** What does the volatility surface of a futures option look like, and how bad can a book of futures
+    and options get in a day?
+
+    **Why synthetic.** The surface is built from Black-76 prices with a planted smile, so the SDK has to recover it;
+    the risk book is two roots with a seeded fat-tailed (Student-t) history, so the tails are known to be heavy.
+
+    **Reading the figures.** On the left, the implied volatility by log-moneyness `k = ln(K/F)` and time to expiry;
+    on the right the smile of each expiry, quotes as dots and the interpolated surface as lines. The risk figure
+    has the one-day P&L of the book on the left, with the 99 % VaR of three methods and the historical ES as
+    vertical lines, and on the right a 20-day bootstrap fan of cumulative P&L.
+    """),
+    code("""
+    from commodities_quant.options import black76_price, implied_vols
+    from commodities_quant.risk import book, historical_var, monte_carlo_var, parametric_var, revalue
+    from commodities_quant.surface import vol_surface
+
+    DATE = pd.Timestamp("2026-12-08")
+    EXPIRIES = {"ZSF27": (pd.Timestamp("2026-12-24"), 1050.0), "ZSH27": (pd.Timestamp("2027-02-19"), 1065.0),
+                "ZSK27": (pd.Timestamp("2027-04-23"), 1075.0)}
+    ATM = {"ZSF27": 0.24, "ZSH27": 0.22, "ZSK27": 0.21}
+
+
+    def smile(k, atm, skew=-0.08, curve=0.35):
+        return atm + skew * k + curve * k**2
+
+
+    rows = []
+    for contract, (expiry, fwd) in EXPIRIES.items():
+        t = (expiry - DATE).days / 365
+        for strike in np.round(fwd * np.exp(np.linspace(-0.25, 0.25, 11)), 1):
+            vol = smile(np.log(strike / fwd), ATM[contract])
+            for kind in ("C", "P"):
+                rows.append((DATE, "ZS", contract, expiry, strike, kind,
+                             float(black76_price(fwd, strike, t, vol, is_call=kind == "C")), fwd))
+    quotes = pd.DataFrame(rows, columns=["base_date", "underlying", "contract", "expiry", "strike", "kind", "price",
+                                         "forward"])
+    surf = vol_surface(implied_vols(quotes))
+    print(f"{len(quotes)} quotes -> {len(surf.expiries)} expiries; arbitrage violations: {len(surf.arbitrage())}")
+    """),
+    code("""
+    # (k) The implied-volatility surface and its smiles.
+    kk = np.linspace(-0.25, 0.25, 51)
+    tt = np.linspace(float(surf.t.min()), float(surf.t.max()), 30)
+    zz = np.array([surf.vol(kk, t) for t in tt])  # rows: expiry, columns: moneyness
+    fig = psub.make_subplots(rows=1, cols=2, specs=[[{"type": "scene"}, {"type": "xy"}]], column_widths=[0.55, 0.45],
+                             horizontal_spacing=0.04)
+    fig.add_trace(go.Surface(x=kk, y=tt, z=zz, colorscale=SEQ, showscale=True,
+                             colorbar=dict(title="Implied vol", x=0.5, len=0.7, tickformat=".0%"),
+                             hovertemplate="k %{x:.2f}, t %{y:.2f} y<br>vol %{z:.1%}<extra></extra>"), row=1, col=1)
+    for i, (e, t_e, ks, vs) in enumerate(zip(surf.expiries, surf.t, surf.ks, surf.vols, strict=True)):
+        label = f"{e:%b %Y}, t = {t_e:.2f} y"
+        fig.add_trace(go.Scatter(x=kk, y=surf.vol(kk, float(t_e)), mode="lines", line=dict(color=COLORS[i], width=2.4),
+                                 name=label, legendgroup=label), row=1, col=2)
+        fig.add_trace(go.Scatter(x=ks, y=vs, mode="markers", marker=dict(color=COLORS[i], size=7), name=label,
+                                 legendgroup=label, showlegend=False), row=1, col=2)
+    fig.update_scenes(xaxis_title="k = ln(K / F)", yaxis_title="Time to expiry (years)", zaxis_title="Implied vol",
+                      zaxis_tickformat=".0%")
+    fig.update_xaxes(title_text="k = ln(K / F)", row=1, col=2)
+    fig.update_yaxes(title_text="Implied vol", tickformat=".0%", row=1, col=2)
+    fig.update_layout(title="Implied-volatility surface of ZS options and the smile of each expiry (synthetic, seeded)",
+                      hovermode="closest", legend=dict(orientation="h", y=-0.08, yanchor="top"))
+    show(fig, 520)
+    """),
+    code("""
+    # (l) One-day P&L of a futures-and-options book, three VaRs, and a 20-day bootstrap fan.
+    rng = np.random.default_rng(42)
+    days = pd.bdate_range(end="2026-12-08", periods=2000)
+    z = rng.standard_t(4, size=(2000, 2)) / np.sqrt(2.0)
+    z[:, 1] = 0.4 * z[:, 0] + np.sqrt(1 - 0.4**2) * z[:, 1]
+    hist = pd.DataFrame(z * [0.012, 0.02], index=days, columns=["A", "B"])  # daily log returns, Student-t(4)
+    exp1, exp2 = days[-1] + pd.Timedelta(days=45), days[-1] + pd.Timedelta(days=120)
+    two = book(pd.DataFrame({
+        "underlying": ["A", "A", "A", "B", "B"], "kind": ["F", "C", "P", "F", "C"],
+        "strike": [np.nan, 10.5, 9.5, np.nan, 75.0], "expiry": [pd.NaT, exp1, exp2, pd.NaT, exp1],
+        "quantity": [50_000.0, -100_000.0, 40_000.0, -2_000.0, 3_000.0], "forward": [10.0, 10.0, 10.0, 70.0, 70.0],
+        "vol": [np.nan, 0.25, 0.28, np.nan, 0.35],
+    }), days[-1], {"A": "US$/bu", "B": "US$/bbl"})
+    pnl = np.asarray(revalue(two, hist.to_numpy(), 1, np))  # the book revalued on every historical day
+    var = {"historical": historical_var(two, hist, 0.99, 1, 2000), "parametric": parametric_var(two, hist, 0.99, 1, 2000),
+           "Monte Carlo": monte_carlo_var(two, hist, 0.99, 1, 2000, n_paths=200_000, device="cpu")}
+    # Bootstrap fan: 1,000 paths of 20 days, each day drawn with replacement from the 2,000 historical daily P&Ls.
+    draws = np.random.default_rng(7).integers(0, len(pnl), size=(1000, 20))
+    paths = np.cumsum(pnl[draws], axis=1)
+    band = {q: np.quantile(paths, q, axis=0) for q in (0.05, 0.25, 0.5, 0.75, 0.95)}
+    fig = psub.make_subplots(rows=1, cols=2, column_widths=[0.55, 0.45], horizontal_spacing=0.09,
+                             subplot_titles=("One-day P&L (2,000 historical days)", "20-day bootstrap of cumulative P&L"))
+    fig.add_trace(go.Histogram(x=pnl, nbinsx=80, marker_color="rgba(37,125,224,0.55)", showlegend=False,
+                               hovertemplate="P&L %{x:,.0f}<br>%{y} days<extra></extra>"), row=1, col=1)
+    for (name, res), color in zip(var.items(), (COLORS[1], COLORS[2], COLORS[6]), strict=True):
+        fig.add_vline(x=-res.var, line=dict(color=color, width=2.4), row=1, col=1,
+                      annotation=dict(text=f"{name} VaR {res.var:,.0f}", textangle=-90, font=dict(color=color, size=11)))
+    fig.add_vline(x=-var["historical"].es, line=dict(color=COLORS[7], width=2.4, dash="dash"), row=1, col=1,
+                  annotation=dict(text=f"historical ES {var['historical'].es:,.0f}", textangle=-90,
+                                  font=dict(color=COLORS[7], size=11)))
+    day = np.arange(1, 21)
+    fig.add_trace(go.Scatter(x=day, y=band[0.95], line=dict(width=0), hoverinfo="skip", showlegend=False), row=1, col=2)
+    fig.add_trace(go.Scatter(x=day, y=band[0.05], line=dict(width=0), fill="tonexty", fillcolor="rgba(37,125,224,0.18)",
+                             name="5-95 %", hoverinfo="skip", showlegend=False), row=1, col=2)
+    fig.add_trace(go.Scatter(x=day, y=band[0.75], line=dict(width=0), hoverinfo="skip", showlegend=False), row=1, col=2)
+    fig.add_trace(go.Scatter(x=day, y=band[0.25], line=dict(width=0), fill="tonexty", fillcolor="rgba(37,125,224,0.32)",
+                             name="25-75 %", hoverinfo="skip", showlegend=False), row=1, col=2)
+    fig.add_trace(go.Scatter(x=day, y=band[0.5], line=dict(color=COLORS[0], width=2.6), name="median",
+                             showlegend=False, hovertemplate="day %{x}: %{y:,.0f}<extra>median</extra>"), row=1, col=2)
+    fig.update_xaxes(title_text="P&L of one day (USD)", row=1, col=1)
+    fig.update_yaxes(title_text="Days", row=1, col=1)
+    fig.update_xaxes(title_text="Days ahead", row=1, col=2)
+    fig.update_yaxes(title_text="Cumulative P&L (USD)", row=1, col=2)
+    fig.update_layout(title="Risk of a short-option book: 99 % VaR by three methods and a bootstrap fan "
+                            "(synthetic, seeded)", hovermode="closest")
+    show(fig, 500)
+    print({k: (round(v.var), round(v.es)) for k, v in var.items()})
+    """),
+    md("""
+    **What to see.** The surface is a skewed smile (the planted one): about 28 % at the low-strike wing, 24 % at the
+    money and 24 % at the high-strike wing for the nearest expiry, and the nearest expiry is the most expensive. In
+    the risk figure the three one-day VaRs (2,900 to 3,400 USD) sit close together while the historical ES (5,500)
+    lies far beyond them, because the Student-t history has fatter tails than a normal: the worst day lost 31,500 USD
+    against a best day of 8,800. The bootstrap fan opens with the horizon and its median drifts up, as the short
+    options earn their time decay; its 5-95 % band is wide (about -9,300 to +11,700 after 20 days) and hides the
+    long left tail that the histogram shows.
+    """),
 ]
 
 
