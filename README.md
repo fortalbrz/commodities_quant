@@ -1,24 +1,41 @@
 # commodities-quant
 
+![logo](docs/img/logo.jpeg)
+
 **Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.**
 
 > Machine-readable docs for LLMs and agents: [`llms.txt`](llms.txt), [`llms-full.txt`](llms-full.txt),
 > [`AGENTS.md`](AGENTS.md).
 
-Status: **alpha, 0.1.0** ([changelog](CHANGELOG.md), [roadmap](docs/roadmap.md)). Futures curves for any listed
-product from free sources (Yahoo, B3), a generic constant-position backfill, roll schedules, tradable continuous
-series, roll yield, spreads with unit conversion (crush, crack, FOB premium, calendar), seasonal profiles,
-mean-reversion statistics, carry / momentum / value / seasonal signals, a point-in-time backtest with roll costs,
-performance statistics, GPU-batched parameter sweeps, Black-76 options with implied vols and surfaces, VaR / ES of
-futures-and-options books, lead-lag, unit-root and cointegration statistics (Johansen with bootstrap p-values, efficient
-hedge ratios), deseasonalization of series and of whole futures curves (a premium per delivery month), a CLI and a local
-HTTP API. Walkthroughs:
-[`01_data_layer`](notebooks/01_data_layer.ipynb), [`02_rolls_and_carry`](notebooks/02_rolls_and_carry.ipynb),
-[`03_spreads_and_seasonality`](notebooks/03_spreads_and_seasonality.ipynb),
-[`04_signals_and_backtest`](notebooks/04_signals_and_backtest.ipynb),
-[`05_options_and_risk`](notebooks/05_options_and_risk.ipynb), [`06_http_api`](notebooks/06_http_api.ipynb),
-[`07_relationships`](notebooks/07_relationships.ipynb),
-[`08_deseasonalization`](notebooks/08_deseasonalization.ipynb).
+*Status*: **alpha, 0.1.0**  ([changelog](CHANGELOG.md), [roadmap](docs/roadmap.md)). 
+
+- Futures curves for any listed product from free sources (Yahoo, B3), 
+- A generic constant-position backfill, roll schedules, tradable continuous
+series, roll yield, spreads with unit conversion (crush, crack, FOB premium, calendar), 
+- Seasonal profiles, mean-reversion statistics, 
+- Xarry / momentum / value / seasonal signals, 
+- ooint-in-time backtest with roll costs, 
+- performance statistics, 
+- GPU-batched parameter sweeps, 
+- Black-76 options with implied vols and surfaces, 
+- VaR / ES of futures-and-options books, 
+- lead-lag, unit-root and cointegration statistics (Johansen with bootstrap p-values, efficient hedge ratios), 
+- seseasonalization of series and of whole futures curves (a premium per delivery month)
+- CLI and a local HTTP API. 
+
+![SB futures curve at several base dates](docs/img/zs-futures-curve-at-several-base-dates.png)
+
+![SB futures term structure](docs/img/zs-term-structure-surface-stored-history.png)
+
+Walkthroughs:
+ - [`01_data_layer`](notebooks/01_data_layer.ipynb)
+ - [`02_rolls_and_carry`](notebooks/02_rolls_and_carry.ipynb)
+ - [`03_spreads_and_seasonality`](notebooks/03_spreads_and_seasonality.ipynb)
+ - [`04_signals_and_backtest`](notebooks/04_signals_and_backtest.ipynb)
+ - [`05_options_and_risk`](notebooks/05_options_and_risk.ipynb) 
+ - [`06_http_api`](notebooks/06_http_api.ipynb)
+ - [`07_relationships`](notebooks/07_relationships.ipynb)
+ - [`08_deseasonalization`](notebooks/08_deseasonalization.ipynb)
 
 ## Contents
 
@@ -39,11 +56,10 @@ HTTP API. Walkthroughs:
 ## Install
 
 ```bash
-# Not on PyPI yet (0.1.0 is built and checked; publishing is pending): install from GitHub.
-uv add "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # core + CLI + stats + HTTP API
-uv add "commodities-quant[gpu] @ git+https://github.com/fortalbrz/commodities_quant"   # + CuPy (CUDA 13, driver >= 580)
+uv add "commodities-quant[all]   # core + CLI + stats + HTTP API
+uv add "commodities-quant[gpu]   # + CuPy (CUDA 13, driver >= 580)
 # extras: cli (typer + rich), stats (statsmodels + arch: unit roots, cointegration, Granger, MSTL, UC, Sorensen), api (FastAPI + uvicorn),
-#         all (cli + stats + api), gpu
+# all (cli + stats + api), gpu
 ```
 
 ## Quick start
@@ -189,7 +205,10 @@ the ASGI app (see [`06_http_api`](notebooks/06_http_api.ipynb)).
 
 ## Author
 
-- **Jorge Albuquerque** — GitHub: [fortalbrz/commodities_quant](https://github.com/fortalbrz/commodities_quant)
+
+**[Jorge Albuquerque](mailto:quantamentalguy@gmail.com)**, Ph.D. [ [LinkedIn](https://www.linkedin.com/in/jorgealbuquerque) ] [ [X](https://x.com/quantamentalguy) ]
+
+  - GitHub: [fortalbrz/commodities_quant](https://github.com/fortalbrz/commodities_quant)
 
 ## License
 
