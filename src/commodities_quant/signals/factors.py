@@ -1,4 +1,4 @@
-"""Statistical commodity factors: skewness and idiosyncratic volatility (both: lower is better, so the score is negated).
+"""Statistical commodity factors: skewness and idiosyncratic volatility (lower is better: scores are negated).
 
 Skewness: assets with negative return skewness earn a premium for bearing crash risk. Idiosyncratic volatility: assets
 whose volatility is not explained by the commodity market earn less. Both use trailing windows of the unit pnl.
