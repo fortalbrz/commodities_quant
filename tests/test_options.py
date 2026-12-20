@@ -297,3 +297,13 @@ def test_converged_quotes_not_reevaluated(monkeypatch) -> None:
     assert 0.9 * n < loop[0] <= n  # unbracketed quotes start frozen
     assert sum(loop) < 15 * n  # every pass over all n quotes would be len(loop) * n
     assert min(loop) < n // 100
+
+
+def test_year_fraction_broadcasts_scalar_start() -> None:  # final review, Important 1
+    from commodities_quant.options import year_fraction
+
+    np.testing.assert_allclose(year_fraction("2026-01-01", ["2026-02-01", "2026-03-01"]), [31 / 365, 59 / 365])
+    ends = pd.Series(pd.to_datetime(["2026-01-11", "2026-01-21"]), index=[7, 9])
+    starts = pd.Series(pd.to_datetime(["2026-01-01", "2026-01-01"]), index=[0, 1])
+    np.testing.assert_allclose(year_fraction(starts, ends), [10 / 365, 20 / 365])
+    assert float(year_fraction("2026-01-01", "2026-01-02")[0]) == pytest.approx(1 / 365)

@@ -44,6 +44,8 @@ MIN_DATES = 30
 MC_GPU_PAYS = False
 #: Paths per random block; block ``b`` always uses the stream ``SeedSequence(seed, spawn_key=(b,))``.
 MC_BLOCK = 65_536
+#: Peak bytes of :func:`revalue` per scenario row and position (about 33 x 8 measured; margin included).
+MC_BYTES_PER_POSITION = 8 * 40
 
 
 @dataclass(frozen=True)
@@ -258,9 +260,10 @@ def risk_returns(frames: Mapping[str, pd.DataFrame], as_of: Any, window: int = 5
     for root, frame in frames.items():
         series = pd.Series(frame["ret"].to_numpy(dtype=float), index=pd.DatetimeIndex(frame["base_date"]))
         last = series[series.index <= as_of].groupby(level=0).last()
-        cols[root] = pd.Series(np.log1p(last.to_numpy()), index=last.index)
+        with np.errstate(divide="ignore", invalid="ignore"):  # ret <= -1 -> -inf / NaN, dropped below
+            cols[root] = pd.Series(np.log1p(last.to_numpy()), index=last.index)
     table = pd.concat(cols, axis=1).sort_index()
-    keep = table.notna().all(axis=1)
+    keep = pd.Series(np.isfinite(table.to_numpy(dtype=float)).all(axis=1), index=table.index)
     if (~keep).any():
         logger.warning("risk_returns: %d date(s) dropped (a root without a finite return)", int((~keep).sum()))
     table = table[keep]
@@ -273,8 +276,11 @@ def _scenario_returns(book_: Book, returns: pd.DataFrame, window: int) -> np.nda
     missing = [r for r in book_.roots if r not in returns.columns]
     if missing:
         raise ConfigError(f"no returns for root(s) {', '.join(missing)}")
-    table = returns.loc[returns.index <= book_.as_of, list(book_.roots)].dropna()
-    return table.tail(window).to_numpy(dtype=float)
+    table = returns.loc[returns.index <= book_.as_of, list(book_.roots)]
+    finite = np.isfinite(table.to_numpy(dtype=float)).all(axis=1)
+    if not finite.all():
+        logger.warning("risk: %d date(s) without a finite return for every root dropped", int((~finite).sum()))
+    return table[finite].tail(window).to_numpy(dtype=float)
 
 
 def revalue(book_: Book, x: Any, horizon: int, xp: ModuleType) -> Any:
@@ -314,6 +320,13 @@ def _nan_result(method: str, book_: Book, level: float, horizon: int, n: int, no
     return RiskResult(method, level, horizon, math.nan, math.nan, n, book_.currency, book_.as_of, note)
 
 
+def _result(method: str, book_: Book, level: float, horizon: int, n: int, var: float, es: float) -> RiskResult:
+    """The result, or a NaN result with a note when the estimate is not finite (overflowing scenarios)."""
+    if not (math.isfinite(var) and math.isfinite(es)):
+        return _nan_result(method, book_, level, horizon, n, "non-finite P&L in the scenarios (returns too large?)")
+    return RiskResult(method, level, horizon, var, es, n, book_.currency, book_.as_of)
+
+
 def historical_var(
     book_: Book, returns: pd.DataFrame, level: float = 0.99, horizon: int = 1, window: int = 500
 ) -> RiskResult:
@@ -339,8 +352,9 @@ def historical_var(
         )
     csum = np.vstack([np.zeros((1, x.shape[1])), np.cumsum(x, axis=0)])
     scen = csum[horizon:] - csum[:-horizon]
-    var, es = var_es(revalue(book_, scen, horizon, np), level)
-    return RiskResult("historical", level, horizon, var, es, n, book_.currency, book_.as_of)
+    with np.errstate(over="ignore", invalid="ignore"):
+        var, es = var_es(revalue(book_, scen, horizon, np), level)
+    return _result("historical", book_, level, horizon, n, var, es)
 
 
 def _dollar_deltas(book_: Book) -> np.ndarray:
@@ -378,7 +392,7 @@ def parametric_var(
     z = float(norm_ppf(np.array(level), np))
     var = z * sigma
     es = sigma * float(norm_pdf(np.array(z), np)) / (1.0 - level)
-    return RiskResult("parametric", level, horizon, var, es, n, book_.currency, book_.as_of)
+    return _result("parametric", book_, level, horizon, n, var, es)
 
 
 def _sqrt_cov(cov: np.ndarray) -> np.ndarray:
@@ -426,7 +440,7 @@ def monte_carlo_var(
         n_paths: Paths (>= 1; anything else is a ``ConfigError``).
         seed: Seed of the random streams.
         device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`MC_GPU_PAYS` else ``"cpu"``.
-        max_bytes: Memory budget of one chunk of blocks.
+        max_bytes: Memory budget of one revaluation call (rows of a block are revalued in slices that fit).
 
     Returns:
         The result; NaN with a note below :data:`MIN_DATES` dates.
@@ -443,13 +457,13 @@ def monte_carlo_var(
         return _nan_result("monte_carlo", book_, level, horizon, n, f"needs at least {MIN_DATES} dates, has {n}")
     a = _sqrt_cov(np.atleast_2d(np.cov(x.T, ddof=1)) * horizon)
     xp = array_module(("auto" if MC_GPU_PAYS else "cpu") if device is None else device)
-    n_blocks = math.ceil(n_paths / MC_BLOCK)
-    per_path = 8 * (a.shape[0] + 16 * len(book_.forward))
-    per_chunk = max(1, max_bytes // (MC_BLOCK * per_path))
+    # revalue keeps about MC_BYTES_PER_POSITION bytes per path and position alive (measured with tracemalloc)
+    rows = max(1, max_bytes // (8 * a.shape[0] + MC_BYTES_PER_POSITION * len(book_.forward)))
     parts = []
-    for first in range(0, n_blocks, per_chunk):
-        blocks = range(first, min(first + per_chunk, n_blocks))
-        scen = np.vstack([_scenario_block(a, seed, b, min(MC_BLOCK, n_paths - b * MC_BLOCK)) for b in blocks])
-        parts.append(to_numpy(revalue(book_, scen, horizon, xp)))
+    for b in range(math.ceil(n_paths / MC_BLOCK)):
+        scen = _scenario_block(a, seed, b, min(MC_BLOCK, n_paths - b * MC_BLOCK))
+        for i in range(0, scen.shape[0], rows):  # rows are independent: chunking never changes a result
+            with np.errstate(over="ignore", invalid="ignore"):
+                parts.append(to_numpy(revalue(book_, scen[i : i + rows], horizon, xp)))
     var, es = var_es(np.concatenate(parts), level)
-    return RiskResult("monte_carlo", level, horizon, var, es, n_paths, book_.currency, book_.as_of)
+    return _result("monte_carlo", book_, level, horizon, n_paths, var, es)

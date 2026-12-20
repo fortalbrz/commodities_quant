@@ -249,14 +249,18 @@ def year_fraction(start: Any, end: Any) -> np.ndarray:
     """ACT/365 year fraction between dates.
 
     Args:
-        start: Start dates (scalar, Series or array-like).
+        start: Start dates (scalar, Series or array-like), broadcast against ``end`` by position.
         end: End dates.
 
     Returns:
         ``(end - start).days / 365`` as float64.
     """
-    days = (pd.to_datetime(pd.Series(end)) - pd.to_datetime(pd.Series(start))).dt.days
-    return days.to_numpy(dtype=float) / DAYS_PER_YEAR
+
+    def dates(value: Any) -> np.ndarray:  # positional, never index-aligned
+        return pd.DatetimeIndex(np.atleast_1d(pd.to_datetime(value))).to_numpy()
+
+    days = np.floor((dates(end) - dates(start)) / np.timedelta64(1, "D"))  # whole days, like Timedelta.days
+    return days / DAYS_PER_YEAR
 
 
 def load_option_quotes(path: Path) -> pd.DataFrame:

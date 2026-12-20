@@ -245,3 +245,55 @@ def test_non_pd_covariance(caplog) -> None:
     with pytest.raises(ConfigError, match="n_paths"):
         monte_carlo_var(book(futures(), AS_OF, UNITS), r, n_paths=0)
     assert math.isnan(monte_carlo_var(book(futures(), AS_OF, UNITS), returns(20), n_paths=100).var)
+
+
+# --- final review fixes ----------------------------------------------------------------------------------------------
+
+
+def test_mc_memory_bounded_by_max_bytes() -> None:  # final review, Important 2
+    import tracemalloc
+
+    exp = AS_OF + pd.Timedelta(days=90)
+    many = pd.DataFrame({"underlying": "A", "kind": "C", "strike": np.linspace(8, 12, 50), "expiry": exp,
+                         "quantity": 1.0, "forward": 10.0, "vol": 0.3})  # fmt: skip
+    b = book(many, AS_OF, UNITS)
+    budget = 2**22  # about 260 rows of 50 options per revaluation call
+    ref = monte_carlo_var(b, returns(), n_paths=20_000, seed=2, device="cpu", max_bytes=2**31)
+    tracemalloc.start()
+    res = monte_carlo_var(b, returns(), n_paths=20_000, seed=2, device="cpu", max_bytes=budget)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert (res.var, res.es) == (ref.var, ref.es)
+    assert peak < 2 * budget + 8 * 20_000 * 4  # budget plus the host scenario block and the pnl vector
+
+
+@pytest.mark.parametrize("bad", [-1.0, np.inf, -1.5])
+def test_non_finite_returns_dropped(bad, caplog) -> None:  # final review, Important 3
+    a = pd.DataFrame({"base_date": DAYS, "ret": np.random.default_rng(1).normal(0, 0.01, 600)})
+    a.loc[300, "ret"] = bad
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = risk_returns({"A": a}, AS_OF, window=1000)
+    assert len(out) == 599
+    assert np.isfinite(out.to_numpy()).all()
+    assert "1 date(s) dropped" in caplog.text
+
+
+def test_non_finite_scenarios_give_a_note() -> None:  # final review, Important 3
+    r = returns()
+    r.iloc[200, 0] = -np.inf  # a caller's own returns frame
+    b = book(futures(), AS_OF, UNITS)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        results = [historical_var(b, r, 0.99, horizon=2), parametric_var(b, r), monte_carlo_var(b, r, n_paths=1000)]
+    for res in results:
+        assert math.isfinite(res.var)
+    assert results[0].n_scenarios == 500 - 2 + 1  # the bad date is dropped, then the last 500 dates are used
+    nan_book = book(futures().assign(forward=[10.0, 70.0]), AS_OF, UNITS)
+    huge = r.copy()
+    huge.iloc[-50:, 0] = 800.0  # exp overflows to inf
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = historical_var(nan_book, huge, 0.99)
+    assert math.isnan(res.var) or math.isfinite(res.var)
+    assert (res.note != "") == (not math.isfinite(res.var))
