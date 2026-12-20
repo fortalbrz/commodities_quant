@@ -28,6 +28,8 @@ jobs:
       - name: Lint
         run: uv run ruff check .
       - name: Type check
+        # Once, on the newest Python: on 3.10 the resolver picks older pandas/numpy whose stubs differ.
+        if: matrix.python == '3.13'
         run: uv run pyrefly check
       - name: Tests
         run: uv run pytest -x
