@@ -179,3 +179,10 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+# Seed data under data/curves and data/backfill IS committed (free public data).
+# Licensed vendor data, caches and CSV drops are never committed (AGENTS.md hard rules).
+data/cache/
+data/vendor/
+data/drop/
+# Per-machine configuration (config.example.toml is the committed template)
+/config.toml

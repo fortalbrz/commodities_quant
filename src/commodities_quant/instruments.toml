@@ -1,0 +1,149 @@
+# Built-in instrument metadata for commodities-quant.
+#
+# One table per product root. A product is DATA: add or override any table from config.toml under
+# [instruments.<ROOT>] (keys merge one by one; an `expiry` override replaces the whole rule).
+#
+# Keys
+#   name             human-readable name (default: the root)
+#   exchange         listing exchange (informational)                                   [required]
+#   calendar         us | b3 | weekdays                                                  [required]
+#   months           listed delivery months as month codes, e.g. "FHKNQUX"               [required]
+#   expiry           last-trading-day rule (see below)                                   [required]
+#   unit             price unit, e.g. "USc/bu"                                           [required]
+#   currency         price currency (default "USD")
+#   symbols          provider -> symbol template; fields {root} {month} {yy} {yyyy} {code}
+#   providers        default provider order; the first wins when two providers disagree
+#   backfill         whether the proxy backfill applies (needs a regular listing; default true)
+#   position_prefix  label of constant positions, e.g. "SB" -> SB01, SB02 ... (default: the root)
+#   mirror           { root, factor, tick? }: a cross-listing converted into this product (price = mirror * factor)
+#
+# Expiry rules (counted in sessions of `calendar`; `month` = contract month + month_offset)
+#   { rule = "business_days_before", day, n, month_offset = 0, n_if_holiday? }
+#       the n-th session strictly before day `day` of `month` (n_if_holiday replaces n when that day is closed)
+#   { rule = "business_days_before_month_end", n, month_offset = 0 }
+#       the last session of `month`, then n sessions back (n = 0: the last session)
+#   { rule = "day_of_month", day, month_offset = 0 }
+#       day `day` of `month`, moved forward to the next session if it has none
+
+# --- Soybeans: verified against stored settlement data (data/curves) --------------------------------------------
+
+[ZS]
+name = "Soybeans"
+exchange = "CBOT"
+calendar = "us"
+months = "FHKNQUX"
+unit = "USc/bu"
+currency = "USD"
+# Trading terminates on the business day prior to the 15th calendar day of the contract month.
+expiry = { rule = "business_days_before", day = 15, n = 1 }
+symbols = { yahoo = "{root}{month}{yy}.CBT" }
+providers = ["yahoo", "b3_mirror"]
+position_prefix = "SB"
+# B3 mini soybean SJC is ZS in US$ per 60 kg bag with 27.216 kg per bushel: ZS (USc/bu) = SJC * 100 * 27.216 / 60.
+# Rounding to the 0.25 c tick recovers the exact CME settlement (fitted on 2958 SJC/ZS pairs).
+mirror = { root = "SJC", factor = 45.36, tick = 0.25 }
+
+[SJC]
+name = "Soybeans (B3 mini, CME cross-listing)"
+exchange = "B3"
+calendar = "b3"
+months = "FHKNQUX"
+unit = "US$/bag"
+currency = "USD"
+# Maturity: 2nd B3 session before the contract month.
+expiry = { rule = "business_days_before", day = 1, n = 2 }
+symbols = { b3 = "{code}" }
+providers = ["b3"]
+
+[SOY]
+name = "Soybeans FOB Santos (Platts, B3)"
+exchange = "B3"
+calendar = "b3"
+# Parsing and maturities accept every month; the listing is sparse and irregular (H, K, X seen), so curves are
+# ranked from the data and the proxy backfill does not apply.
+months = "FGHJKMNQUVXZ"
+unit = "US$/t"
+currency = "USD"
+# Maturity: the 16th of the month before the contract month, moved to the next session.
+expiry = { rule = "day_of_month", day = 16, month_offset = -1 }
+symbols = { b3 = "{code}" }
+providers = ["b3"]
+backfill = false
+
+# --- Other starter instruments -------------------------------------------------------------------------------------
+# Listed months confirmed on 2026-12-19 by probing Yahoo for every 2027 month (absent months return HTTP 404).
+# Rules quoted from the sources below; check them against the current exchange rulebook before relying on expiries.
+# "us" is the CBOT grain holiday calendar; NYMEX and ICE US closures are approximated by it.
+
+[ZC]
+name = "Corn"
+exchange = "CBOT"
+calendar = "us"
+months = "HKNUZ"
+unit = "USc/bu"
+# CBOT: "No trades in corn, wheat, and soybean futures deliverable in the current month shall be made after the
+# business day preceding the 15th calendar day of that month." (CBOT filing, 2007-03-29:
+# https://www.cftc.gov/sites/default/files/files/submissions/filings/CBOTWheatAmendments.pdf)
+expiry = { rule = "business_days_before", day = 15, n = 1 }
+symbols = { yahoo = "{root}{month}{yy}.CBT" }
+providers = ["yahoo"]
+
+[ZW]
+name = "Chicago SRW wheat"
+exchange = "CBOT"
+calendar = "us"
+months = "HKNUZ"
+unit = "USc/bu"
+# Same CBOT rule as corn and soybeans (source above).
+expiry = { rule = "business_days_before", day = 15, n = 1 }
+symbols = { yahoo = "{root}{month}{yy}.CBT" }
+providers = ["yahoo"]
+
+[KC]
+name = "Coffee C"
+exchange = "ICE US"
+calendar = "us"
+months = "HKNUZ"
+unit = "USc/lb"
+# ICE: last trading day "One business day prior to last notice day"; last notice day "Seven business days prior to
+# the last business day of the delivery month" (https://www.ice.com/products/15/Coffee-C-Futures).
+expiry = { rule = "business_days_before_month_end", n = 8 }
+symbols = { yahoo = "{root}{month}{yy}.NYB" }
+providers = ["yahoo"]
+
+[SB]
+name = "Sugar No. 11"
+exchange = "ICE US"
+calendar = "us"
+months = "HKNV"
+unit = "USc/lb"
+# ICE: "Last business day of the month preceding the delivery month"
+# (https://www.ice.com/products/23/Sugar-No-11-Futures).
+expiry = { rule = "business_days_before_month_end", n = 0, month_offset = -1 }
+symbols = { yahoo = "{root}{month}{yy}.NYB" }
+providers = ["yahoo"]
+
+[CL]
+name = "WTI crude oil"
+exchange = "NYMEX"
+calendar = "us"
+months = "FGHJKMNQUVXZ"
+unit = "US$/bbl"
+# NYMEX 200102.F: trading ends "the third business day prior to the twenty-fifth calendar day of the month preceding
+# the delivery month"; if the 25th is not a business day, "the third business day prior to the last business day
+# preceding the twenty-fifth calendar day" (i.e. four sessions before the 25th). (NYMEX filing, 2012-11-14:
+# https://www.cftc.gov/sites/default/files/stellent/groups/public/@rulesandproducts/documents/ifdocs/rul111412nymex001.pdf)
+expiry = { rule = "business_days_before", day = 25, n = 3, month_offset = -1, n_if_holiday = 4 }
+symbols = { yahoo = "{root}{month}{yy}.NYM" }
+providers = ["yahoo"]
+
+[NG]
+name = "Henry Hub natural gas"
+exchange = "NYMEX"
+calendar = "us"
+months = "FGHJKMNQUVXZ"
+unit = "US$/MMBtu"
+# NYMEX 220102.F: trading ends "the third business day prior to the first day of the delivery month" (source above).
+expiry = { rule = "business_days_before", day = 1, n = 3 }
+symbols = { yahoo = "{root}{month}{yy}.NYM" }
+providers = ["yahoo"]

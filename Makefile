@@ -1,0 +1,56 @@
+# commodities-quant: common tasks. `make help` lists them. Requires uv (https://docs.astral.sh/uv/).
+.DEFAULT_GOAL := help
+UV ?= uv
+RUN := $(UV) run
+
+.PHONY: help sync fmt lint typecheck test check ci cov live graph build clean publish notebooks nb-01
+
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+sync: ## Install dependencies (core + dev + all extras)
+	$(UV) sync --all-extras
+
+# ---- quality gate (CI failure fix order: fmt -> lint -> typecheck -> test) ----
+fmt: ## Format code
+	$(RUN) ruff format .
+
+lint: ## Lint and auto-fix
+	$(RUN) ruff check . --fix
+
+typecheck: ## Static type check (pyrefly)
+	$(RUN) pyrefly check
+
+test: ## Offline tests (stop on first failure, 90 % coverage gate)
+	$(RUN) pytest -x
+
+check ci: fmt lint typecheck test ## Full CI order
+
+cov: ## Offline tests with an HTML coverage report
+	$(RUN) pytest --cov-report=html
+
+live: ## Live tests (real services; opt-in)
+	$(RUN) pytest -m live --no-cov -s
+
+# ---- notebooks (generators execute headless and store the outputs; every feature ships one) ----
+NB := $(UV) run --group notebooks --all-extras python notebooks/_build
+
+nb-01: ## notebooks/01_data_layer.ipynb (offline, about 30 s)
+	$(NB)/01_data_layer.py
+
+notebooks: nb-01 ## Rebuild every notebook
+
+# ---- knowledge graph: scope to src/ ----
+graph: ## Build the graphify knowledge graph of src/
+	graphify update src
+
+# ---- packaging ----
+build: ## Build sdist and wheel
+	$(UV) build
+
+clean: ## Remove caches and build output
+	rm -rf build dist .pytest_cache .ruff_cache htmlcov .coverage *.egg-info src/*.egg-info
+	find . -name __pycache__ -type d -not -path "./.venv/*" -prune -exec rm -rf {} +
+
+publish: build ## Publish to PyPI using the UV_PUBLISH_TOKEN environment variable
+	$(UV) publish

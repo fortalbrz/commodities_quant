@@ -1,0 +1,38 @@
+{
+  "chart": {
+    "result": [
+      {
+        "meta": {
+          "symbol": "ZSF27.CBT",
+          "gmtoffset": -18000,
+          "exchangeTimezoneName": "America/New_York"
+        },
+        "timestamp": [
+          1796274000,
+          1796360400,
+          1796619600,
+          1796706000
+        ],
+        "indicators": {
+          "quote": [
+            {
+              "close": [
+                1100.25,
+                null,
+                1105.5,
+                1110.0
+              ],
+              "open": [
+                1,
+                2,
+                3,
+                4
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "error": null
+  }
+}

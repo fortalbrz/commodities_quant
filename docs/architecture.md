@@ -1,0 +1,66 @@
+# Architecture
+
+`commodities-quant` is one Python library with two thin shells, a Typer CLI and a FastAPI service, that contain no
+business logic. Products are metadata (`instruments.toml` merged with `config.toml`); market data enters through
+providers (`curve_history(spec, start, end)`) and is stored locally as Parquet. Curves, spreads,
+signals, backtests, options and risk are pure functions over pandas objects (host side) and `xp` arrays (NumPy or CuPy).
+Heavy numerics run on an NVIDIA GPU whenever one is usable.
+
+```
+ CLI (typer) ──┐                                   ┌── providers/<name>.py (yahoo, b3, b3_mirror, csv; paid: M1b)
+ HTTP (fastapi)┼──► core: curves · spreads ·       │
+ Python API ───┘          seasonality · signals ·  ├── storage.py          (Parquet in data_dir)
+                          backtest · options · risk│
+                               │                   └── instruments.toml ──► contracts.py (specs, expiry rules)
+                               ▼
+                 backend.array_module() ──► CuPy (GPU) │ NumPy (CPU)
+```
+
+## Design rules
+| Rule | Consequence |
+|---|---|
+| **One core, thin shells** | CLI and API parse input, call the library, format output. |
+| **Point in time** | A value at `t` uses only data known at `t`; positions formed at `t` earn returns from `t+1`. Roll dates come from calendars, not from future volume. |
+| **Tradable P&L** | P&L uses the held contract's prices × multiplier. Back-adjusted continuous series are for signals and charts only. |
+| **GPU for heavy array work** | Numerical kernels take `xp = array_module(device)` and use the NumPy API shared with CuPy. Host-side pandas does alignment and calendars; data moves to the device once per batch (`xp.asarray`) and back once (`to_numpy`). |
+| **GPU where it pays** | GPU targets wide work: Monte Carlo risk, option grids and implied-vol batches, backtest parameter sweeps, large cross sections. Short per-series time-series work stays in pandas on the CPU. cuDF is not used: RAPIDS has no native Windows support. |
+| **Pure / immutable** | Value objects are frozen dataclasses; no module-level mutable state; per-worker RNG from `SeedSequence`. |
+| **Two error tiers** | Fatal errors (`BackendError`, config, auth) raise before work starts; per-contract or per-symbol failures return as sentinel results. |
+| **Lazy heavy imports** | `cupy` is imported only in `backend.py`; vendor SDKs only in their adapter; `typer`/`fastapi` only in the shells. |
+| **Products are data** | Roots, months, expiry rules, units, symbols and provider lists live in `instruments.toml` / `config.toml`; no code special-cases a root. |
+| **Paid-vendor data stays local** | Paid-vendor downloads live in `data/vendor/` (git-ignored) and are never committed; the API never returns them raw and binds `127.0.0.1` by default. Free seed data (Yahoo, B3) is committed. |
+
+## Modules (`src/commodities_quant/`)
+| Module | Responsibility | Status |
+|---|---|---|
+| `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError`, `ContractError`. | M0, M1a |
+| `backend.py` | `array_module(device)`, `gpu_available()`, `to_numpy()`; device precedence argument > `COMMODITIES_QUANT_DEVICE` > `auto`. | M0 |
+| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`. | M1a |
+| `config.py` | `Settings` (TOML + env): `data_dir`, `device`, provider options, instruments; `load_settings`. | M1a |
+| `calendars.py` | Exchange holiday calendars `us`, `b3`, `weekdays`. | M1a |
+| `contracts.py` | `ContractSpec`, parametric `ExpiryRule`, `Mirror`, month codes, symbol templates, listing. | M1a |
+| `instruments.py`, `instruments.toml` | Built-in product metadata and the override merge. | M1a |
+| `models.py`, `storage.py` | History schema, sentinel results, schema-checked atomic Parquet, merge. | M1a |
+| `providers/` | `Provider` / `HistorySource` protocols; Yahoo, B3, B3 mirror, CSV; registry. | M1a |
+| `providers/<vendor>.py` | Paid providers (Bloomberg, LSEG, Databento), lazy SDK import, own extra. | M1b |
+| `fetch.py` | Priority fetch across a root's providers. | M1a |
+| `curves.py` | `CurveService` (curve snapshots, histories). Roll schedules, continuous series, carry, roll yield: M1b. | M1a, M1b |
+| `backfill.py` | Proxy backfill into constant positions `<prefix>01..nn`. | M1a |
+| `spreads.py`, `seasonality.py`, `stats.py` | Spreads with unit conversion; seasonal profiles; ADF, Engle-Granger, half-life (`stats` extra). | M2 |
+| `signals/` | Carry, momentum, value, seasonality → score/position panels. | M3 |
+| `backtest.py`, `performance.py` | Vectorised backtest, costs, statistics; parameter sweeps batched on `xp`. | M3 |
+| `options.py` | Black-76 price, Greeks, implied vol on `xp`; vol surfaces. | M4 |
+| `risk.py` | Historical, parametric and Monte Carlo VaR/ES (Monte Carlo on GPU). | M4 |
+| `api.py` | FastAPI app (`api` extra). | M5 |
+
+## Decisions log
+- 2026-12-19 — CuPy (`gpu` extra, `cupy-cuda13x[ctk]`) is the GPU layer, with NumPy fallback through `array_module` —
+  one code path for both devices; RAPIDS/cuDF is not available on native Windows; driver 610 supports CUDA 13.
+- 2026-12-19 — Dependencies only when imported: core is numpy; `cli` (typer) and `gpu` (CuPy) are extras. Each later
+  library is added in the change that first uses it.
+- 2026-12-19 — Free data first (M1a): Yahoo and B3 behind a `Provider` protocol; paid vendors (M1b) plug into the same
+  protocol from `config.toml`, each in its own extra.
+- 2026-12-19 — Products are metadata, not code: `instruments.toml` + `config.toml [instruments]` give root, listing
+  months, calendar, expiry rule, unit, symbols and provider priority; soybeans were only the first worked example.
+- 2026-12-19 — Expiry rules are parametric (`business_days_before`, `business_days_before_month_end`, `day_of_month`)
+  and pinned by tests to published exchange dates and to the maturities stored in the seed data.

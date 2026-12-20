@@ -1,0 +1,137 @@
+# commodities-quant - full reference for LLMs and agents
+
+<summary>
+Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
+Status: alpha, milestone M1a (free data layer). Implemented today: the CPU/GPU compute backend, the error hierarchy,
+metadata-driven products (any root from instruments.toml / config.toml), free providers (Yahoo, B3, B3 mirror, CSV),
+Parquet storage, the curve service, the generic proxy backfill and the CLI. Planned: docs/architecture.md,
+docs/roadmap.md. Walkthrough: notebooks/01_data_layer.ipynb.
+Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
+</summary>
+
+<install>
+pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # PyPI on release (M5)
+core: numpy, pandas, pyarrow, requests (+ tomli on Python 3.10).  extras: cli (typer), all (cli), gpu (cupy-cuda13x[ctk]; NVIDIA GPU, CUDA 13, driver >= 580; not in `all`;
+skipped on macOS). Dependencies are added only when code uses them.
+</install>
+
+<python_api>
+import commodities_quant as cq
+
+cq.array_module(device: str | None = None) -> module
+  Array namespace to compute with: `cupy` on GPU, `numpy` on CPU.
+  device: "auto" (GPU if usable, else CPU) | "cpu" | "gpu" (GPU or raise); case-insensitive.
+  None -> env COMMODITIES_QUANT_DEVICE -> "auto". Precedence: argument > env > "auto".
+  Raises BackendError: unknown device name, or "gpu" requested while no GPU is usable.
+
+cq.gpu_available() -> bool
+  True when CuPy imports and sees >= 1 CUDA device. Never raises (missing extra / driver / device -> False).
+
+cq.to_numpy(array) -> numpy.ndarray
+  CuPy array -> host copy (one device-to-host transfer); anything else -> numpy.asarray(array) (no copy for ndarray).
+
+cq.__version__ -> str
+
+# --- products are metadata (instruments.py, contracts.py, calendars.py) ---
+from commodities_quant.instruments import load_instruments, get_spec
+load_instruments(overrides: Mapping[root, table] | None = None) -> Mapping[str, ContractSpec]   (read-only)
+  Built-in src/commodities_quant/instruments.toml merged key by key with overrides (config [instruments]).
+  Built-ins: ZS ZC ZW (CBOT), KC SB (ICE US), CL NG (NYMEX), SJC SOY (B3). Raises ConfigError on a bad table.
+get_spec(instruments, root) -> ContractSpec   case-insensitive; ContractError for an unknown root.
+
+from commodities_quant.contracts import ContractSpec, ExpiryRule, Mirror, listed_contracts, parse_code, ...
+ContractSpec (frozen): root, name, exchange, calendar ("us" | "b3" | "weekdays"), months (tuple[int]), expiry_rule,
+  unit, currency="USD", symbols {provider: template}, providers (priority order), backfill=True,
+  position_prefix (default root; ZS uses "SB"), mirror: Mirror | None.
+  .maturity(code) -> date   .expiry(year, month) -> date   .code(year, month) -> str   .contract(code) -> ContractId
+  .symbol(provider, code) -> str   .parse_symbol(provider, symbol) -> code | None   .is_session(day) -> bool
+ExpiryRule(kind, day=1, n=0, month_offset=0, n_if_holiday=None)   kinds (RULE_KINDS):
+  business_days_before (n sessions before `day` of delivery month + month_offset; n_if_holiday when `day` is a
+  holiday), business_days_before_month_end (n sessions before the last session), day_of_month (next session on/after).
+Mirror(spec, factor, tick=None): price of the target = source price * factor, rounded to tick.
+Symbol template fields (TEMPLATE_FIELDS): {root} {month} {yy} {yyyy} {code}.
+contract_code(root, year, month) -> "ZSF27";  parse_code(code) -> ContractId(root, year, month) (ContractError);
+same_month_previous_year("ZSN29") -> "ZSN28";  listed_contracts(base_date, n, spec) -> first n unexpired codes.
+MONTH_CODES {1: "F", ..., 12: "Z"};  CODE_MONTHS inverse.
+calendars: CALENDARS {"us", "b3", "weekdays"} -> is_session(day); us_holidays(year), b3_holidays(year), easter(year).
+
+# --- configuration (config.py) ---
+from commodities_quant.config import load_settings, Settings
+load_settings(path=None) -> Settings   (ConfigError on unknown keys / bad values)
+Settings(data_dir, device, instruments, provider_options, source)   frozen
+  .spec(root) -> ContractSpec   .history_path(root) -> data_dir/curves/<root>_curve_history.parquet
+  .backfill_path(root) -> data_dir/backfill/<root>_backfilled.parquet
+
+# --- storage and models (storage.py, models.py) ---
+HISTORY_COLUMNS = (base_date datetime64[ns], contract str, maturity datetime64[ns], last_price float64)
+save_history(df, path, *, force=False) -> bool   schema-checked atomic write; refuses to overwrite an unreadable file
+load_history(path) -> DataFrame   empty typed frame when missing / unreadable / invalid (logged), never raises
+merge_history(old, new, prefer="new" | "old") -> DataFrame   unique on (base_date, contract), sorted
+save_frame / load_frame: same for any frame.   empty_history() -> typed empty frame.
+CurveResult(ok, curve, error="")   ContractQuote(contract, maturity, last_price)
+
+# --- providers (providers/) ---
+from commodities_quant.providers import YahooProvider, B3Provider, B3MirrorProvider, CsvProvider, PROVIDERS, build_provider
+Protocol Provider: name; curve_history(spec, start, end) -> HISTORY_COLUMNS frame (empty + one warning when the root
+  has no symbol for this provider). HistorySource: history(code, spec) -> Series indexed by date.
+YahooProvider(session=None, timeout=20, retries=3, backoff=1, ...)   name "yahoo"; needs symbols.yahoo; .history(code, spec)
+B3Provider(session=None, base_url=..., pause=0.3, timeout=60, retries=3, backoff=2, ...)   name "b3"; daily settlement
+  file on B3 sessions; .day(date, spec); .failed_dates (re-fetch later)
+B3MirrorProvider(b3=None, **b3_options)   name "b3_mirror"; converts the spec's mirror (e.g. SJC) into the spec's
+  contracts (factor, tick, maturities and holidays of the target)
+CsvProvider(path)   name "csv"; columns base_date, contract, maturity, last_price (maturity recomputed from the spec)
+PROVIDERS {"yahoo", "b3", "b3_mirror", "csv"};  build_provider(name, options, factories=PROVIDERS) (ConfigError)
+
+# --- fetch and curves (fetch.py, curves.py) ---
+fetch_history(spec, start, end, settings, factories=PROVIDERS) -> FetchResult(history, failed_dates, errors)
+  Builds every provider in spec.providers first (ConfigError stops before any download), runs them in order; the
+  earlier provider wins on (base_date, contract), later ones fill gaps; a raising provider -> "name: msg" in errors.
+CurveService(source: HistorySource, spec)
+  .get_curve(base_date, n=12) -> CurveResult   .latest_curve(today, n=12, max_lookback=7) -> CurveResult
+  .build_history(start, end, n=12) -> HISTORY_COLUMNS frame
+
+# --- backfill (backfill.py) ---
+backfill_history(history, spec, n_positions=None, tolerance_bdays=5) -> DataFrame RESULT_COLUMNS
+  (base_date, position "<prefix>01".., contract, maturity, price, source "actual" | "backfilled").
+  Positions rank unexpired contracts of the true listing (spec.months); before a contract's first print it is
+  extended with its same-month-previous-year proxy scaled at the anchor. ContractError when spec.backfill is false
+  (e.g. SOY); rows of other roots are dropped with a warning; bad rows are counted and dropped, never raised.
+to_wide(result, value="price") -> base_date x positions.   backfill_files(in_path, out_path, spec, n_positions=None)
+</python_api>
+
+<cli>
+commodities-quant --version | -v/--verbose      (extra `cli`; no arguments prints help)
+commodities-quant fetch ROOT [--start D] [--end D] [--config F] [--out F]
+  start defaults to the day after the last stored date (30 days back when none); fresh rows win over stored ones;
+  "already up to date" exits 0
+commodities-quant backfill ROOT [--n-positions 18] [--config F] [--input F] [--output F]
+commodities-quant show ROOT [--date D] [--backfilled] [--config F] [--input F]   prints unit and currency
+commodities-quant instruments [--config F]
+Exit codes: 0 ok, 1 nothing fetched / file missing / save failed, 2 bad arguments or configuration.
+</cli>
+
+<config>
+Env vars (.env.example):
+  COMMODITIES_QUANT_DEVICE = auto | cpu | gpu   compute device; overrides config.toml `device`; default auto
+  COMMODITIES_QUANT_CONFIG = path               config file when no --config / path argument is given
+  COMMODITIES_QUANT_HOME = path                 default data_dir is $COMMODITIES_QUANT_HOME/data (else ./data)
+Config file (config.toml, template config.example.toml): keys data_dir, device, [providers.<name>] (constructor
+  options), [instruments.<ROOT>] (add a product or override keys of a built-in one). Search order: argument >
+  $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults. Relative data_dir and path-like provider
+  options (path, *_path, *_dir) resolve next to the file.
+</config>
+
+<errors>
+CommoditiesQuantError: base of everything raised by the package.
+  BackendError: invalid device choice, or "gpu" required but no usable CUDA device.
+  ConfigError: invalid config.toml / instrument table, unknown provider or provider options, no providers for a root.
+  ContractError (also ValueError): malformed contract code, unknown root, code of another root, backfill disabled.
+Data problems (HTTP errors, missing files, bad rows) are never raised: they are logged and returned as empty frames,
+failed_dates or errors entries.
+</errors>
+
+<concurrency>
+Functions are pure; no module-level mutable state. Kernels written against `xp` run unchanged on NumPy or CuPy.
+Keep data on one device per batch: xp.asarray once, compute, to_numpy once. GPU results match CPU within each
+function's stated tolerance (summation order differs); seeded random streams differ between devices.
+</concurrency>

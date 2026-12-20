@@ -1,0 +1,36 @@
+# commodities-quant configuration. Copy to ./config.toml (git-ignored) or point COMMODITIES_QUANT_CONFIG at a copy.
+# Search order: load_settings(path) / --config > $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults.
+# NO secrets here: paid-provider credentials are environment variables.
+
+# data_dir = "data"        # holds curves/ and backfill/; relative to THIS file's directory.
+#                          # Default without the key: $COMMODITIES_QUANT_HOME/data, else ./data.
+# device = "auto"          # auto | cpu | gpu (COMMODITIES_QUANT_DEVICE overrides)
+
+# --- Provider options: [providers.<name>] = constructor options ------------------------------------------------
+# [providers.yahoo]
+# timeout = 20.0
+# retries = 3
+#
+# [providers.b3]
+# timeout = 30.0
+# pause = 0.3
+#
+# [providers.b3_mirror]      # options of its B3 downloader
+# timeout = 30.0
+#
+# [providers.csv]
+# path = "data/drop/curves.csv"
+
+# --- Instruments: add a product or override keys of a built-in one (see instruments.toml in the package) ---------
+# [instruments.ZS]           # override one key; the others keep their built-in values
+# providers = ["yahoo", "b3_mirror", "csv"]
+#
+# [instruments.ZR]           # a new product: no code needed
+# name = "Rough rice"
+# exchange = "CBOT"
+# calendar = "us"            # us | b3 | weekdays
+# months = "FHKNUX"
+# unit = "US$/cwt"
+# expiry = { rule = "business_days_before", day = 15, n = 1 }
+# symbols = { yahoo = "{root}{month}{yy}.CBT" }
+# providers = ["yahoo"]
