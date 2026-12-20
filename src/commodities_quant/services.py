@@ -57,7 +57,17 @@ from commodities_quant.risk import (
     validate_portfolio,
 )
 from commodities_quant.seasonality import seasonal_profile
-from commodities_quant.signals import carry_signal, momentum, seasonal_signal, ts_sign, value, vol_target
+from commodities_quant.signals import (
+    carry_signal,
+    idio_vol,
+    momentum,
+    seasonal_signal,
+    skewness,
+    trend_ensemble,
+    ts_sign,
+    value,
+    vol_target,
+)
 from commodities_quant.spreads import SpreadSpec, spread_series
 from commodities_quant.stats import CointResult, engle_granger
 from commodities_quant.storage import load_frame, load_history
@@ -362,9 +372,17 @@ def seasonal(
 
 # --- backtests and sweeps --------------------------------------------------------------------------------------------
 
-SIGNALS = ("momentum", "carry", "value", "seasonal")
-#: Default window per signal (rows); seasonal has none.
-DEFAULT_LOOKBACK = {"momentum": 252, "value": 1260, "carry": 1, "seasonal": 0}
+SIGNALS = ("momentum", "carry", "value", "seasonal", "skewness", "idio_vol", "trend")
+#: Default window per signal (rows); seasonal and trend (fixed EWMAC speeds) have none.
+DEFAULT_LOOKBACK = {
+    "momentum": 252,
+    "value": 1260,
+    "carry": 1,
+    "seasonal": 0,
+    "skewness": 252,
+    "idio_vol": 252,
+    "trend": 0,
+}
 
 
 @dataclass(frozen=True)
@@ -461,13 +479,16 @@ def asset_frames(settings: Settings, assets: list[str], depth: int = 1) -> Asset
 def _score(
     name: str, panel: AssetPanel, yields: dict[str, pd.DataFrame], lookback: int, skip: int, by: str, min_years: int
 ) -> pd.DataFrame:
-    if name == "momentum":
-        return momentum(panel, lookback, skip)
-    if name == "value":
-        return value(panel, lookback)
-    if name == "carry":
-        return carry_signal(yields, panel, window=lookback)
-    return seasonal_signal(panel, by=by, min_years=min_years)
+    scores = {
+        "momentum": lambda: momentum(panel, lookback, skip),
+        "value": lambda: value(panel, lookback),
+        "carry": lambda: carry_signal(yields, panel, window=lookback),
+        "skewness": lambda: skewness(panel, lookback),
+        "idio_vol": lambda: idio_vol(panel, lookback),
+        "trend": lambda: trend_ensemble(panel).forecast,
+        "seasonal": lambda: seasonal_signal(panel, by=by, min_years=min_years),
+    }
+    return scores[name]()
 
 
 def _costs(panel: AssetPanel, spread_names: frozenset[str], cost_bps: float) -> dict[str, float]:
@@ -492,7 +513,7 @@ def backtest_run(
 
     Args:
         settings: Configuration.
-        signal: ``momentum``, ``carry``, ``value`` or ``seasonal``.
+        signal: One of :data:`SIGNALS` (``trend`` is the Carver EWMAC ensemble forecast; ``idio_vol`` needs two roots).
         assets: Roots and/or spread names.
         lookback: Signal window (default: :data:`DEFAULT_LOOKBACK`).
         skip: Momentum: most recent rows left out.
