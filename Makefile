@@ -3,7 +3,7 @@
 UV ?= uv
 RUN := $(UV) run
 
-.PHONY: help sync fmt lint typecheck test check ci cov live graph build clean publish notebooks nb-01
+.PHONY: help sync fmt lint typecheck test check ci cov live graph build clean publish notebooks nb-01 nb-02
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -38,7 +38,10 @@ NB := $(UV) run --group notebooks --all-extras python notebooks/_build
 nb-01: ## notebooks/01_data_layer.ipynb (offline, about 30 s)
 	$(NB)/01_data_layer.py
 
-notebooks: nb-01 ## Rebuild every notebook
+nb-02: ## notebooks/02_rolls_and_carry.ipynb (offline, about 20 s)
+	$(NB)/02_rolls_and_carry.py
+
+notebooks: nb-01 nb-02 ## Rebuild every notebook
 
 # ---- knowledge graph: scope to src/ ----
 graph: ## Build the graphify knowledge graph of src/
