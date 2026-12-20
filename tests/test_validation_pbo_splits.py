@@ -205,12 +205,12 @@ def test_splits_invalid_arguments() -> None:
     for kwargs in ({"n_splits": 1}, {"n_splits": 200}, {"horizon": -1}, {"embargo": -1}):
         with pytest.raises(ConfigError):
             purged_kfold(100, **kwargs)
-    for kwargs in (
-        {"train_size": 0, "test_size": 5},
-        {"train_size": 10, "test_size": 0},
-        {"train_size": 10, "test_size": 5, "step": 0},
-        {"train_size": 10, "test_size": 5, "horizon": 10},
-        {"train_size": 98, "test_size": 5},  # the first window does not fit
+    for train, test, step, horizon in (
+        (0, 5, None, 0),
+        (10, 0, None, 0),
+        (10, 5, 0, 0),
+        (10, 5, None, 10),
+        (98, 5, None, 0),  # the first window does not fit
     ):
         with pytest.raises(ConfigError):
-            walk_forward(100, **kwargs)
+            walk_forward(100, train, test, step=step, horizon=horizon)
