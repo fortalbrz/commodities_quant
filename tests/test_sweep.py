@@ -77,8 +77,10 @@ def test_sweep_returns_matches_sweep_rows() -> None:
     rets = sweep_returns(PANEL, **GRID, target=0.1, costs=COSTS, device="cpu")
     table = momentum_sweep(PANEL, **GRID, target=0.1, costs=COSTS, device="cpu")
     assert rets.shape == (len(PANEL.pnl), len(table))
-    for i, row in table.iterrows():
-        stats = performance(rets.iloc[:, i])
+    values = np.asarray(rets, dtype=float)
+    for i in range(len(table)):
+        row = table.iloc[i]
+        stats = performance(pd.Series(values[:, i], index=rets.index))
         for field in ("sharpe", "ann_return", "max_drawdown", "n_days"):
             assert getattr(stats, field) == pytest.approx(row[field], rel=1e-9, abs=1e-12), (i, field)
 
@@ -89,12 +91,13 @@ def test_sweep_returns_grid_order_and_nan_prefix() -> None:
     assert list(rets.columns.names) == ["lookback", "skip", "vol_window"]
     assert rets.columns.tolist() == [tuple(r) for r in table[["lookback", "skip", "vol_window"]].to_numpy().tolist()]
     assert rets.index.equals(PANEL.pnl.index)
-    longest = rets.iloc[:, rets.columns.get_loc((63, 5, 60))]  # a long lookback starts later than a short one
-    shortest = rets.iloc[:, rets.columns.get_loc((21, 0, 20))]
-    assert longest.first_valid_index() > shortest.first_valid_index()
-    first = longest.first_valid_index()
-    assert longest.loc[:first].iloc[:-1].isna().all()
-    assert np.isfinite(longest.loc[first:]).all()
+    values = np.asarray(rets, dtype=float)
+    keys = table[["lookback", "skip", "vol_window"]].to_numpy().tolist()
+    first = [int(np.argmax(np.isfinite(values[:, j]))) for j in range(values.shape[1])]
+    long_, short = keys.index([63, 5, 60]), keys.index([21, 0, 20])
+    assert first[long_] > first[short]  # a long lookback starts later than a short one
+    assert np.isnan(values[: first[long_], long_]).all()
+    assert np.isfinite(values[first[long_] :, long_]).all()
 
 
 def test_sweep_returns_invalid_and_empty() -> None:

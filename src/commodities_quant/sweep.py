@@ -139,8 +139,7 @@ def momentum_sweep(
     Returns:
         One row per valid combination in grid order, :data:`SWEEP_COLUMNS`.
 
-    Raises:
-        ConfigError: On a vol window < 2, a lookback < 1 or a target <= 0.
+    A vol window < 2, a lookback < 1 or a target <= 0 raises :class:`~commodities_quant.errors.ConfigError`.
     """
     out, _ = _sweep(panel, lookbacks, skips, vol_windows, target, costs, device, max_bytes, keep_net=False)
     return out
@@ -175,12 +174,9 @@ def sweep_returns(
         One row per panel row and one column per valid combination, in grid order, with a ``MultiIndex`` named
         ``(lookback, skip, vol_window)``; NaN before the combination's first held row.
 
-    Raises:
-        ConfigError: On a vol window < 2, a lookback < 1 or a target <= 0.
+    A vol window < 2, a lookback < 1 or a target <= 0 raises :class:`~commodities_quant.errors.ConfigError`.
     """
-    frame = _sweep(panel, lookbacks, skips, vol_windows, target, costs, device, max_bytes, keep_net=True)[1]
-    assert frame is not None
-    return frame
+    return _sweep(panel, lookbacks, skips, vol_windows, target, costs, device, max_bytes, keep_net=True)[1]
 
 
 def _sweep(
@@ -193,7 +189,7 @@ def _sweep(
     device: str | None,
     max_bytes: int,
     keep_net: bool,
-) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The statistics table and (when ``keep_net``) the returns frame of every valid combination."""
     if any(w < 2 for w in vol_windows):
         raise ConfigError(f"every vol_window must be >= 2, got {list(vol_windows)}")
@@ -227,5 +223,7 @@ def _sweep(
     for k in STAT_FIELDS:
         out[k] = np.concatenate(parts[k])
     out["n_days"] = out["n_days"].astype(int)
-    frame = pd.DataFrame(np.concatenate(nets, axis=1), index=panel.pnl.index, columns=index) if keep_net else None
+    frame = (
+        pd.DataFrame(np.concatenate(nets, axis=1), index=panel.pnl.index, columns=index) if keep_net else pd.DataFrame()
+    )
     return out, frame
