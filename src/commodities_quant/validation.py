@@ -24,7 +24,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from commodities_quant.special import norm_cdf, norm_ppf
+from commodities_quant.errors import ConfigError
+from commodities_quant.special import erfc, norm_cdf, norm_ppf
 
 logger = logging.getLogger(__name__)
 
@@ -236,3 +237,104 @@ def deflated_sharpe(
         kurtosis=g4,
         trial_variance=variance,
     )
+
+
+# --- multiple testing ----------------------------------------------------------------------------------------------
+
+_METHODS = ("bonferroni", "holm", "bh", "bhy")
+
+
+def adjust_pvalues(pvalues: Any, method: str = "holm") -> np.ndarray:
+    """Multiple-testing adjusted p-values.
+
+    ``bonferroni`` and ``holm`` control the family-wise error rate (Holm is uniformly less conservative);
+    ``bh`` (Benjamini-Hochberg, independent or positively dependent tests) and ``bhy`` (Benjamini-Yekutieli, any
+    dependence: ``bh`` times ``c(m) = sum 1/i``) control the false discovery rate.
+
+    Args:
+        pvalues: Raw p-values in [0, 1]; NaN is passed through and not counted in the number of tests.
+        method: ``bonferroni``, ``holm``, ``bh`` or ``bhy`` (case-insensitive).
+
+    Returns:
+        Adjusted p-values in the input order, clipped to 1.
+
+    Raises:
+        ConfigError: On an unknown method or a p-value outside [0, 1].
+    """
+    name = method.strip().lower()
+    if name not in _METHODS:
+        raise ConfigError(f"unknown method {method!r}; expected one of {', '.join(_METHODS)}")
+    p = np.asarray(pvalues, dtype=float).ravel()
+    ok = np.isfinite(p)
+    if ((p[ok] < 0) | (p[ok] > 1)).any():
+        raise ConfigError("p-values must lie in [0, 1]")
+    out = np.full(p.shape, np.nan)
+    m = int(ok.sum())
+    if m == 0:
+        return out
+    order = np.argsort(p[ok], kind="stable")
+    ps = p[ok][order]
+    rank = np.arange(1, m + 1)
+    if name == "bonferroni":
+        adj = ps * m
+    elif name == "holm":
+        adj = np.maximum.accumulate(ps * (m - rank + 1))
+    else:
+        scale = m / rank * (np.sum(1.0 / rank) if name == "bhy" else 1.0)
+        adj = np.minimum.accumulate((ps * scale)[::-1])[::-1]
+    back = np.empty(m)
+    back[order] = np.minimum(adj, 1.0)
+    out[ok] = back
+    return out
+
+
+def haircut_sharpe(annual_sharpes: Any, n_obs: Any, method: str = "holm", periods: int = 252) -> np.ndarray:
+    """Share of each Sharpe ratio that does not survive the number of trials (Harvey, Liu and Zhu 2016).
+
+    Each Sharpe ratio gives ``t = SR sqrt(n)`` (per period) and the two-sided p-value ``2 (1 - Phi(|t|))``; the
+    p-values of all the trials are adjusted together (:func:`adjust_pvalues`), turned back into a t-statistic
+    ``t_adj = Phi^-1(1 - p_adj / 2)`` and the haircut is ``1 - t_adj / t``. This two-sided plain-t scale is the paper's;
+    it differs from the one-sided :func:`sharpe_pvalue`.
+
+    Args:
+        annual_sharpes: Annualised Sharpe ratio of every trial (the family of tests).
+        n_obs: Returns behind each (scalar or one per trial).
+        method: Adjustment, as in :func:`adjust_pvalues`.
+        periods: Periods per year.
+
+    Returns:
+        The haircut of each trial in [0, 1] (1 = nothing survives); NaN for a Sharpe ratio that is not finite or not
+        positive.
+    """
+    sr = np.asarray(annual_sharpes, dtype=float)
+    n = np.broadcast_to(np.asarray(n_obs, dtype=float), sr.shape)
+    t = sr / math.sqrt(periods) * np.sqrt(n)
+    p2 = np.where(np.isfinite(t), erfc(np.abs(np.where(np.isfinite(t), t, 0.0)) / math.sqrt(2.0), np), np.nan)
+    p_adj = adjust_pvalues(p2, method)
+    half = np.where(p_adj > 0, p_adj, 0.5) / 2.0
+    t_adj = np.where(p_adj > 0, -norm_ppf(half, np), np.abs(t))
+    ratio = t_adj / np.where(t > 0, t, 1.0)
+    return np.where(np.isfinite(sr) & (sr > 0), np.clip(1.0 - ratio, 0.0, 1.0), np.nan)
+
+
+def hlz_hurdle(n_tests: int, level: float = 0.05) -> float:
+    """Two-sided t-statistic a single claim needs when ``n_tests`` were tried (Bonferroni).
+
+    ``Phi^-1(1 - level / (2 n_tests))``: about 1.96 for one test and 3.48 for 100. The step-wise methods have no single
+    hurdle because their thresholds depend on the whole vector of p-values.
+
+    Args:
+        n_tests: Number of tests tried (>= 1).
+        level: Family-wise level in (0, 1).
+
+    Returns:
+        The t-statistic hurdle.
+
+    Raises:
+        ConfigError: On ``n_tests < 1`` or a level outside (0, 1).
+    """
+    if n_tests < 1:
+        raise ConfigError(f"n_tests must be >= 1, got {n_tests}")
+    if not 0 < level < 1:
+        raise ConfigError(f"level must be in (0, 1), got {level}")
+    return float(-norm_ppf(level / (2.0 * n_tests), np))

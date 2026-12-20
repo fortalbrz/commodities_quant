@@ -10,11 +10,15 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from commodities_quant import ConfigError
 from commodities_quant.validation import (
     DeflatedSharpe,
     _moments,
+    adjust_pvalues,
     deflated_sharpe,
     expected_max_sharpe,
+    haircut_sharpe,
+    hlz_hurdle,
     min_track_record,
     probabilistic_sharpe,
     sharpe_pvalue,
@@ -174,3 +178,101 @@ def test_deflated_sharpe_degenerate_is_nan(caplog) -> None:  # Review Focus 1
     assert got.column is None
     allflat = deflated_sharpe(pd.DataFrame(np.zeros((100, 3))))
     assert math.isnan(allflat.dsr)
+
+
+# --- multiple testing --------------------------------------------------------------------------------------------
+
+P4 = [0.01, 0.04, 0.03, 0.005]
+
+
+def test_adjusters_hand_worked() -> None:
+    c4 = 1 + 1 / 2 + 1 / 3 + 1 / 4
+    np.testing.assert_allclose(adjust_pvalues(P4, "bonferroni"), [0.04, 0.16, 0.12, 0.02], rtol=1e-12)
+    np.testing.assert_allclose(adjust_pvalues(P4, "holm"), [0.03, 0.06, 0.06, 0.02], rtol=1e-12)
+    np.testing.assert_allclose(adjust_pvalues(P4, "bh"), [0.02, 0.04, 0.04, 0.02], rtol=1e-12)
+    np.testing.assert_allclose(adjust_pvalues(P4, "bhy"), np.array([0.02, 0.04, 0.04, 0.02]) * c4, rtol=1e-12)
+    assert list(adjust_pvalues(P4, "BH")) == list(adjust_pvalues(P4, "bh"))  # case-insensitive
+
+
+def test_adjusters_cap_at_one_and_keep_order() -> None:
+    out = adjust_pvalues([0.4, 0.6, 0.9], "bonferroni")
+    np.testing.assert_allclose(out, [1.0, 1.0, 1.0])
+    assert adjust_pvalues([0.2], "holm")[0] == pytest.approx(0.2)
+    assert adjust_pvalues([], "holm").size == 0
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs"), [("bonferroni", "bonferroni"), ("holm", "holm"), ("bh", "fdr_bh"), ("bhy", "fdr_by")]
+)
+def test_adjusters_match_statsmodels(ours, theirs) -> None:
+    multitest = pytest.importorskip("statsmodels.stats.multitest")
+    rng = np.random.default_rng(21)
+    for _ in range(50):
+        p = rng.uniform(size=int(rng.integers(2, 60))) ** 2
+        expected = multitest.multipletests(p, method=theirs)[1]
+        np.testing.assert_allclose(adjust_pvalues(p, ours), expected, rtol=1e-10, atol=1e-12)
+
+
+def test_adjust_nan_passthrough_and_bad_input() -> None:
+    got = adjust_pvalues([0.01, np.nan, 0.04, 0.03], "holm")
+    assert np.isnan(got[1])
+    np.testing.assert_allclose(got[[0, 2, 3]], adjust_pvalues([0.01, 0.04, 0.03], "holm"))
+    with pytest.raises(ConfigError, match="method"):
+        adjust_pvalues(P4, "sidak")
+    with pytest.raises(ConfigError, match="p-values"):
+        adjust_pvalues([0.1, 1.5], "holm")
+
+
+def _hundred(t_values: dict[int, float], n_obs: int = 750, periods: int = 252) -> np.ndarray:
+    """Annual Sharpe ratios of 100 trials: the ones in ``t_values`` have that t-statistic, the rest are pure noise (t 0)."""
+    out = np.zeros(100) + 1e-9
+    for i, t in t_values.items():
+        out[i] = t / math.sqrt(n_obs) * math.sqrt(periods)
+    return out
+
+
+def test_haircut_single_test_is_zero() -> None:
+    annual = np.array([4.0 / math.sqrt(750) * math.sqrt(252)])
+    assert haircut_sharpe(annual, 750, "bonferroni")[0] == pytest.approx(0.0, abs=1e-6)
+    assert haircut_sharpe(annual, 750, "holm")[0] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_haircut_bonferroni_matches_hlz_formula() -> None:
+    annual = _hundred({0: 4.0, 1: 5.0, 2: 3.0})
+    got = haircut_sharpe(annual, 750, "bonferroni")
+    for i, t in ((0, 4.0), (1, 5.0), (2, 3.0)):
+        p2 = 2 * (1 - N.cdf(t))
+        t_adj = N.inv_cdf(1 - min(100 * p2, 1.0) / 2)
+        assert got[i] == pytest.approx(1 - t_adj / t, abs=1e-6), t
+    assert got[1] < got[0] < got[2]  # a stronger Sharpe loses a smaller share
+
+
+def test_haircut_total_loss_and_undefined() -> None:
+    annual = _hundred({0: 0.5})
+    annual[1] = -1.0
+    got = haircut_sharpe(annual, 750, "holm")
+    assert got[0] == pytest.approx(1.0)  # adjusted p-value 1: nothing survives
+    assert np.isnan(got[1])  # a non-positive Sharpe has nothing to keep
+    assert ((got[np.isfinite(got)] >= 0) & (got[np.isfinite(got)] <= 1)).all()
+
+
+def test_haircut_methods_order_and_scalars() -> None:
+    annual = _hundred({0: 4.5, 1: 4.0, 2: 3.6})
+    bonf, holm, bhy = (haircut_sharpe(annual, 750, m) for m in ("bonferroni", "holm", "bhy"))
+    assert holm[0] == pytest.approx(bonf[0])  # rank 1: Holm = Bonferroni
+    assert (holm[:3] <= bonf[:3] + 1e-12).all()
+    assert bhy[2] > 0
+    arr = haircut_sharpe(annual, np.full(100, 750), "holm")
+    np.testing.assert_allclose(arr, holm)
+
+
+def test_hlz_hurdle() -> None:
+    assert hlz_hurdle(1) == pytest.approx(1.959964, abs=1e-5)
+    assert hlz_hurdle(100) == pytest.approx(N.inv_cdf(1 - 0.05 / 200), abs=1e-6)
+    assert hlz_hurdle(100) == pytest.approx(3.48, abs=0.02)
+    assert hlz_hurdle(10) < hlz_hurdle(1000)
+    assert hlz_hurdle(100, level=0.01) > hlz_hurdle(100, level=0.05)
+    with pytest.raises(ConfigError, match="n_tests"):
+        hlz_hurdle(0)
+    with pytest.raises(ConfigError, match="level"):
+        hlz_hurdle(10, level=1.5)
