@@ -12,6 +12,7 @@ import pytest
 
 pytest.importorskip("arch")
 from commodities_quant import cointegration
+from commodities_quant.backend import gpu_available
 from commodities_quant.errors import DependencyError
 
 
@@ -137,7 +138,7 @@ def _system(seed: int = 10, n: int = 500, ratio: float = 1.5) -> pd.DataFrame:
 
 
 @pytest.mark.parametrize("det_order", [-1, 0, 1])
-@pytest.mark.parametrize("k_ar_diff", [0, 1, 2, 3])
+@pytest.mark.parametrize("k_ar_diff", [1, 2, 3])
 def test_johansen_matches_statsmodels(det_order: int, k_ar_diff: int) -> None:
     import warnings
 
@@ -157,6 +158,25 @@ def test_johansen_matches_statsmodels(det_order: int, k_ar_diff: int) -> None:
     np.testing.assert_allclose(res.crit_max, ref.cvm, rtol=1e-12)
     assert np.isnan(res.pvalue_trace).all()
     assert res.bootstrap == 0
+
+
+@pytest.mark.parametrize("det_order", [-1, 0, 1])
+def test_johansen_no_lagged_differences(det_order: int) -> None:
+    """k_ar_diff = 0: the reduced-rank regression of the differences on the previous row's level (Johansen 1991)."""
+    levels = _system()
+    res = cointegration.johansen(levels, det_order=det_order, k_ar_diff=0, bootstrap=0)
+    x = levels.to_numpy().copy()
+    if det_order > -1:
+        vander = np.vander(np.linspace(-1, 1, len(x)), det_order + 1)
+        x -= vander @ np.linalg.lstsq(vander, x, rcond=None)[0]
+    dx, lag = np.diff(x, axis=0), x[:-1]
+    if det_order > -1:
+        dx, lag = dx - dx.mean(axis=0), lag - lag.mean(axis=0)
+    t = len(dx)
+    s00, s0k, skk = dx.T @ dx / t, dx.T @ lag / t, lag.T @ lag / t
+    eig = np.sort(np.linalg.eigvals(np.linalg.solve(skk, s0k.T @ np.linalg.solve(s00, s0k))).real)[::-1]
+    np.testing.assert_allclose(res.eigenvalues, eig, rtol=1e-8)
+    np.testing.assert_allclose(res.trace, -t * np.cumsum(np.log(1 - eig)[::-1])[::-1], rtol=1e-8)
 
 
 def test_johansen_rank() -> None:
@@ -212,3 +232,65 @@ def test_johansen_hedge() -> None:
     res = cointegration.hedge_ratio(levels["a"], levels["b"], method="johansen")
     assert abs(res.beta["b"] - 1.5) < 0.05
     assert np.isnan(res.se["b"])  # no standard error for the normalised vector
+
+
+# --- Johansen bootstrap -------------------------------------------------------------------------------------------
+
+
+def _walks(seed: int, n: int = 300, m: int = 2) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    return pd.DataFrame(np.cumsum(rng.standard_normal((n, m)), axis=0), columns=[f"w{i}" for i in range(m)])
+
+
+def test_bootstrap_pvalues_range() -> None:
+    res = cointegration.johansen(_system(), k_ar_diff=1, bootstrap=99, seed=0)
+    done = res.pvalue_trace[np.isfinite(res.pvalue_trace)]
+    assert len(done) >= 1
+    assert res.bootstrap == 99
+    assert ((done >= 1 / 100) & (done <= 1)).all()
+
+
+def test_bootstrap_rank() -> None:
+    res = cointegration.johansen(_system(), k_ar_diff=1, bootstrap=199, seed=0)
+    assert res.rank == 1
+    assert res.pvalue_trace[0] <= 0.05 < res.pvalue_trace[1]
+    assert np.isnan(res.pvalue_trace[2])  # sequential: stops at the first rank not rejected
+
+
+def test_bootstrap_null_rank0() -> None:
+    res = cointegration.johansen(_walks(20), k_ar_diff=1, bootstrap=199, seed=0)
+    assert res.rank == 0
+    assert res.pvalue_trace[0] > 0.05
+
+
+def test_bootstrap_seeded() -> None:
+    levels = _walks(21)
+    first = cointegration.johansen(levels, k_ar_diff=1, bootstrap=99, seed=3)
+    again = cointegration.johansen(levels, k_ar_diff=1, bootstrap=99, seed=3)
+    other = cointegration.johansen(levels, k_ar_diff=1, bootstrap=99, seed=4)
+    assert np.isfinite(first.pvalue_trace[0])
+    np.testing.assert_array_equal(first.pvalue_trace, again.pvalue_trace)
+    assert first.pvalue_trace[0] != other.pvalue_trace[0]
+
+
+@pytest.mark.parametrize("det_order", [-1, 0, 1])
+@pytest.mark.parametrize("k_ar_diff", [0, 2])
+def test_bootstrap_cases_run(det_order: int, k_ar_diff: int) -> None:
+    res = cointegration.johansen(_system(n=200), det_order=det_order, k_ar_diff=k_ar_diff, bootstrap=19, seed=1)
+    assert np.isfinite(res.pvalue_trace[0])
+
+
+def test_bootstrap_size() -> None:
+    rejected = 0
+    for seed in range(100):
+        res = cointegration.johansen(_walks(1000 + seed, n=200), k_ar_diff=1, bootstrap=99, seed=seed)
+        rejected += res.pvalue_trace[0] <= 0.05
+    assert 0.01 <= rejected / 100 <= 0.12
+
+
+@pytest.mark.skipif(not gpu_available(), reason="no usable GPU")
+def test_bootstrap_gpu_equals_cpu() -> None:
+    levels = _system(n=200)
+    cpu = cointegration.johansen(levels, k_ar_diff=1, bootstrap=49, seed=0, device="cpu")
+    gpu = cointegration.johansen(levels, k_ar_diff=1, bootstrap=49, seed=0, device="gpu")
+    np.testing.assert_allclose(cpu.pvalue_trace, gpu.pvalue_trace, rtol=1e-9)

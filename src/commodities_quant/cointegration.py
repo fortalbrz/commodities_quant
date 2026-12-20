@@ -21,10 +21,12 @@ import logging
 import math
 from dataclasses import dataclass
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from commodities_quant.backend import array_module, to_numpy
 from commodities_quant.errors import ConfigError, DependencyError
 from commodities_quant.leadlag import var_order
 from commodities_quant.stats import MIN_PAIRS, half_life
@@ -35,6 +37,8 @@ logger = logging.getLogger(__name__)
 HEDGE_METHODS = ("ols", "dols", "fmols", "ccr", "johansen")
 #: Columns a Johansen system accepts (the reach of the Osterwald-Lenum critical-value tables).
 JOHANSEN_MAX_SERIES = 12
+#: The GPU pays for the Johansen bootstrap (False until benchmarked on an idle GPU).
+JOHANSEN_GPU_PAYS = False
 #: Asymptotic critical-value columns: 90 %, 95 %, 99 %.
 _LEVELS = {0.10: 0, 0.05: 1, 0.01: 2}
 
@@ -309,7 +313,7 @@ def _moments(levels: np.ndarray, det_order: int, k: int) -> tuple[np.ndarray, np
     z = np.hstack([dx[k - i : len(dx) - i] for i in range(1, k + 1)]) if k else np.empty((len(dx), 0))
     z = _detrend(z, f)
     r0t = _resid(_detrend(dx[k:], f), z)
-    rkt = _resid(_detrend(endog[1 : len(endog) - k], f), z)
+    rkt = _resid(_detrend(endog[k : len(endog) - 1], f), z)  # the previous row's level
     t = rkt.shape[0]
     return r0t.T @ r0t / t, rkt.T @ r0t / t, rkt.T @ rkt / t, t
 
@@ -354,12 +358,23 @@ def johansen(
     bootstrap: int = 399,
     seed: int = 0,
     level: float = 0.05,
+    device: str | None = None,
 ) -> JohansenResult:
     """Johansen's trace and maximum-eigenvalue tests and the cointegrating vectors of 2 to 12 level series.
 
     The statistics equal statsmodels' ``coint_johansen`` (same detrending on ``linspace(-1, 1)``, same lagged
     differences); the eigenproblem is solved in its symmetric form through a Cholesky factor of ``Skk``, which gives
-    real eigenvalues and no complex warning. Critical values are Osterwald-Lenum's (statsmodels' tables).
+    real eigenvalues and no complex warning. Critical values are Osterwald-Lenum's (statsmodels' tables). The level
+    regressor is the previous row's level, as in Johansen (1991). statsmodels uses the level ``k_ar_diff`` rows back:
+    the same statistics when ``k_ar_diff >= 1`` (the lagged differences in between are partialled out), but the
+    current row when ``k_ar_diff = 0``, which is not the VECM.
+
+    The p-values come from the wild bootstrap of Cavaliere, Rahbek and Taylor (2012), which keeps its size in small
+    samples and under heteroskedasticity: for each rank r in turn, the VECM restricted to rank r is fitted,
+    ``bootstrap`` samples are rebuilt recursively from its residuals times Rademacher signs (seeded by ``seed + r``),
+    and the p-value is the share of bootstrap trace statistics at least as large as the observed one. The rank is the
+    first r whose p-value exceeds ``level``; later p-values stay NaN. All replicates are simulated and tested at once
+    on the device.
 
     Args:
         levels: One level series per column (log prices or spread values); rows with a missing value are dropped.
@@ -368,6 +383,9 @@ def johansen(
         bootstrap: Bootstrap replications for the p-values (0: none).
         seed: Seed of the bootstrap.
         level: Test level for the rank (0.10, 0.05 or 0.01 for the asymptotic rank).
+        device: Device of the bootstrap: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if
+            :data:`JOHANSEN_GPU_PAYS` else ``"cpu"``. The draws come from the CPU generator, so the p-values do not
+            depend on the device.
 
     Returns:
         The result; NaN statistics with too few rows or collinear series (logged).
@@ -399,17 +417,117 @@ def johansen(
         return _nan_johansen(cols, det_order, k, t, seed)
     eigenvalues, vectors = _eigen(s00, sk0, skk)
     trace, max_eig = _statistics(eigenvalues, t)
+    pvalues = np.full(m, np.nan)
+    rank = None
     crit_trace = np.array([tables.c_sjt(m - i, det_order) for i in range(m)], dtype=float)
     crit_max = np.array([tables.c_sja(m - i, det_order) for i in range(m)], dtype=float)
     rank_asymptotic = _rank(trace, crit_trace[:, _LEVELS[level]])
+    if bootstrap:
+        xp = array_module(device if device is not None else ("auto" if JOHANSEN_GPU_PAYS else "cpu"))
+        endog = _detrend(data, det_order)
+        for r in range(m):
+            try:
+                stars = _bootstrap_trace(endog, vectors[:, :r], det_order, k, r, bootstrap, seed + r, xp)
+            except np.linalg.LinAlgError as exc:
+                logger.warning("johansen: bootstrap of rank %d failed (%s); asymptotic rank kept", r, exc)
+                pvalues[:] = np.nan
+                rank = None
+                break
+            pvalues[r] = (1 + int(np.sum(stars >= trace[r] - 1e-12 * abs(trace[r])))) / (bootstrap + 1)
+            if pvalues[r] > level:
+                rank = r
+                break
+        else:
+            rank = m
     beta = vectors / vectors[0]
     alpha = sk0.T @ beta @ np.linalg.inv(beta.T @ skk @ beta)
     names = [f"ci{i + 1}" for i in range(m)]
     return JohansenResult(
-        trace, max_eig, crit_trace, crit_max, np.full(m, np.nan), rank_asymptotic, rank_asymptotic, eigenvalues,
-        pd.DataFrame(beta, index=cols, columns=names), pd.DataFrame(alpha, index=cols, columns=names), k, det_order,
-        t, 0, seed,
+        trace, max_eig, crit_trace, crit_max, pvalues, rank_asymptotic if rank is None else rank, rank_asymptotic,
+        eigenvalues, pd.DataFrame(beta, index=cols, columns=names), pd.DataFrame(alpha, index=cols, columns=names), k,
+        det_order, t, bootstrap if np.isfinite(pvalues[0]) else 0, seed,
     )  # fmt: skip
+
+
+def _lagged_diffs(dx: Any, k: int, xp: Any) -> Any:
+    """``(..., T, m k)``: the differences 1..k rows back, aligned with ``dx[..., k:, :]``."""
+    n = dx.shape[-2]
+    if not k:
+        return xp.zeros((*dx.shape[:-2], n, 0))
+    return xp.concatenate([dx[..., k - i : n - i, :] for i in range(1, k + 1)], axis=-1)
+
+
+def _restricted_vecm(endog: np.ndarray, beta: np.ndarray, det_order: int, k: int) -> tuple[np.ndarray, ...]:
+    """OLS fit of the VECM of rank ``beta.shape[1]``: drift, ``Pi = alpha beta'``, ``Gamma`` and residuals."""
+    dx = np.diff(endog, axis=0)
+    level = endog[k : len(endog) - 1]
+    regressors = [level @ beta, _lagged_diffs(dx, k, np)]
+    if det_order > -1:
+        regressors.insert(0, np.ones((len(level), 1)))
+    design = np.hstack(regressors)
+    target = dx[k:]
+    coef = np.linalg.lstsq(design, target, rcond=None)[0] if design.shape[1] else np.zeros((0, target.shape[1]))
+    resid = target - design @ coef
+    c = 1 if det_order > -1 else 0
+    r = beta.shape[1]
+    drift = coef[0] if c else np.zeros(target.shape[1])
+    pi = (beta @ coef[c : c + r]).T  # (m, m): dx gets Pi @ level
+    gamma = coef[c + r :]  # (m k, m)
+    return drift, pi, gamma, resid
+
+
+def _simulate(endog: np.ndarray, fit: tuple[np.ndarray, ...], k: int, signs: Any, xp: Any) -> Any:
+    """Bootstrap samples ``(B, n, m)`` rebuilt recursively from the fitted VECM and the signed residuals."""
+    drift, pi, gamma, resid = (xp.asarray(a) for a in fit)
+    n, m = endog.shape
+    b = signs.shape[0]
+    shocks = signs[:, :, None] * resid[None, :, :]  # (B, T, m)
+    out = xp.zeros((b, n, m))
+    out[:, : k + 1] = xp.asarray(endog[: k + 1])
+    for s in range(k + 1, n):
+        step = drift + out[:, s - 1] @ pi.T + shocks[:, s - k - 1]
+        if k:
+            step += xp.concatenate([out[:, s - i] - out[:, s - i - 1] for i in range(1, k + 1)], axis=-1) @ gamma
+        out[:, s] = out[:, s - 1] + step
+    return out
+
+
+def _partial(y: Any, z: Any, xp: Any) -> Any:
+    if z.shape[-1] == 0:
+        return y
+    zt = xp.swapaxes(z, -1, -2)
+    return y - z @ xp.linalg.solve(zt @ z, zt @ y)
+
+
+def _bootstrap_trace(
+    endog: np.ndarray, beta: np.ndarray, det_order: int, k: int, r: int, draws: int, seed: int, xp: Any
+) -> np.ndarray:
+    """Trace statistics of rank ``r`` on ``draws`` wild-bootstrap samples of the rank-``r`` VECM."""
+    fit = _restricted_vecm(endog, beta, det_order, k)
+    t = fit[3].shape[0]
+    signs = xp.asarray(np.random.default_rng(seed).choice([-1.0, 1.0], size=(draws, t)))
+    sample = _simulate(endog, fit, k, signs, xp)
+    n = sample.shape[1]
+    if det_order > -1:
+        vander = np.vander(np.linspace(-1.0, 1.0, n), det_order + 1)
+        proj = xp.asarray(vander @ np.linalg.pinv(vander))
+        sample -= proj @ sample
+    dx = sample[:, 1:] - sample[:, :-1]
+    z = _lagged_diffs(dx, k, xp)
+    level = sample[:, k : n - 1]
+    dx = dx[:, k:]
+    if det_order > -1:
+        z, level, dx = (a - a.mean(axis=1, keepdims=True) for a in (z, level, dx))
+    r0, rk = _partial(dx, z, xp), _partial(level, z, xp)
+    r0t, rkt = xp.swapaxes(r0, -1, -2), xp.swapaxes(rk, -1, -2)
+    s00, sk0, skk = r0t @ r0 / t, rkt @ r0 / t, rkt @ rk / t
+    chol = xp.linalg.cholesky(skk)
+    inner = xp.linalg.solve(chol, sk0 @ xp.linalg.solve(s00, xp.swapaxes(sk0, -1, -2)))
+    sym = xp.swapaxes(xp.linalg.solve(chol, xp.swapaxes(inner, -1, -2)), -1, -2)
+    values = xp.linalg.eigvalsh((sym + xp.swapaxes(sym, -1, -2)) / 2)  # ascending
+    values = xp.clip(values, 0.0, 1.0 - 1e-15)
+    m = values.shape[-1]
+    return to_numpy(-t * xp.sum(xp.log1p(-values[:, : m - r]), axis=-1))
 
 
 def _johansen_hedge(yv: pd.Series, xf: pd.DataFrame) -> tuple[pd.Series, float, pd.Series]:
