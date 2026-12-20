@@ -99,3 +99,15 @@ Positions are `vol_target(ts_sign(score), panel)` or `vol_target(cs_rank(risk_ad
   on representative sizes and record the result in the spec before keeping a GPU path.
 - Recorded: `uv run python scripts/bench_sweep.py` (momentum sweep, N=20 assets, T=5000 rows, P=256 combinations,
   end to end, RTX 5060 Ti): CPU 1.41 s, GPU 0.12 s, equal within 1e-9; hence `SWEEP_GPU_PAYS = True`.
+
+## Releasing
+- The version lives only in `src/commodities_quant/__init__.py` (`__version__`); hatch reads it. Add the release's
+  section to `CHANGELOG.md`.
+- `make dist-check` builds the sdist and wheel, runs `twine check`, installs the wheel with `[cli,api]` in a scratch
+  environment and runs `commodities-quant --version` and `serve --help`. The sdist carries `src`, `tests` and the
+  top-level docs only; tests that need the seed data or the docs skip without them.
+- Publishing uses PyPI trusted publishing: register this repository and `.github/workflows/release.yml` (environment
+  `pypi`) as a trusted publisher of `commodities-quant` once, then push a tag `vX.Y.Z` equal to `__version__`. No
+  token is stored anywhere.
+- New endpoints go in `api.py` and call a `services` function; the CLI command for the same thing calls the same
+  function. Never return a path, a traceback or a secret in a response.

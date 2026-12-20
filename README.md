@@ -5,20 +5,23 @@
 > Machine-readable docs for LLMs and agents: [`llms.txt`](llms.txt), [`llms-full.txt`](llms-full.txt),
 > [`AGENTS.md`](AGENTS.md).
 
-Status: **alpha, M3 (signals and backtesting)**. Futures curves for any listed product from free sources (Yahoo,
-B3), a generic constant-position backfill, roll schedules, tradable continuous series, roll yield, spreads with unit
-conversion (crush, crack, FOB premium, calendar), seasonal profiles, mean-reversion statistics, carry / momentum / value / seasonal signals, a point-in-time backtest with
-roll costs, performance statistics, GPU-batched parameter sweeps and a CLI; the research
-features arrive milestone by milestone ([roadmap](docs/roadmap.md)). Walkthroughs:
+Status: **alpha, 0.1.0** ([changelog](CHANGELOG.md), [roadmap](docs/roadmap.md)). Futures curves for any listed
+product from free sources (Yahoo, B3), a generic constant-position backfill, roll schedules, tradable continuous
+series, roll yield, spreads with unit conversion (crush, crack, FOB premium, calendar), seasonal profiles,
+mean-reversion statistics, carry / momentum / value / seasonal signals, a point-in-time backtest with roll costs,
+performance statistics, GPU-batched parameter sweeps, Black-76 options with implied vols and surfaces, VaR / ES of
+futures-and-options books, a CLI and a local HTTP API. Walkthroughs:
 [`01_data_layer`](notebooks/01_data_layer.ipynb), [`02_rolls_and_carry`](notebooks/02_rolls_and_carry.ipynb),
 [`03_spreads_and_seasonality`](notebooks/03_spreads_and_seasonality.ipynb),
-[`04_signals_and_backtest`](notebooks/04_signals_and_backtest.ipynb).
+[`04_signals_and_backtest`](notebooks/04_signals_and_backtest.ipynb),
+[`05_options_and_risk`](notebooks/05_options_and_risk.ipynb), [`06_http_api`](notebooks/06_http_api.ipynb).
 
 ## Contents
 
 1. [Why](#why)
 2. [Install](#install)
 3. [Quick start](#quick-start)
+4. [HTTP API](#http-api)
 
 ## Why
 
@@ -32,10 +35,10 @@ features arrive milestone by milestone ([roadmap](docs/roadmap.md)). Walkthrough
 ## Install
 
 ```bash
-# Not on PyPI yet (published when the roadmap is complete): install from GitHub.
-uv add "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # core (numpy) + CLI
+# Not on PyPI yet (0.1.0 is built and checked; publishing is pending): install from GitHub.
+uv add "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # core + CLI + stats + HTTP API
 uv add "commodities-quant[gpu] @ git+https://github.com/fortalbrz/commodities_quant"   # + CuPy (CUDA 13, driver >= 580)
-# extras: cli (typer), stats (statsmodels: ADF, Engle-Granger), all (cli + stats), gpu
+# extras: cli (typer), stats (statsmodels: ADF, Engle-Granger), api (FastAPI + uvicorn), all (cli + stats + api), gpu
 ```
 
 ## Quick start
@@ -151,6 +154,24 @@ print(cq.gpu_available(), cq.to_numpy(log_returns))
 
 Force a device with `array_module("cpu")` / `array_module("gpu")` or the `COMMODITIES_QUANT_DEVICE` environment
 variable. Command line (extra `cli`): `commodities-quant --help`.
+
+## HTTP API
+
+`commodities-quant serve [--port 8765]` (extra `api`) serves the library on `http://127.0.0.1:8765` only, with
+interactive docs at `/docs`. Routes call the same `commodities_quant.services` functions as the command line, so the
+numbers are the library's:
+
+```bash
+curl http://127.0.0.1:8765/v1/continuous/ZS?start=2026-11-01           # stored data: GET
+curl -X POST http://127.0.0.1:8765/v1/options/price \
+     -H "content-type: application/json" -d '{"f": 19, "k": 19, "t": 0.75, "sigma": 0.28, "r": 0.1}'   # {"price": 1.7011...}
+```
+
+GET `/v1/health`, `instruments`, `spreads`, `history/{root}`, `curves/{root}`, `continuous/{root}`, `carry/{root}`,
+`spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `sweep`, `options/price`, `options/iv`,
+`options/surface`, `risk`. Frames come back as records with ISO dates and `null` for NaN; errors are
+`{"error", "detail"}` with 400 / 404 (stored data absent) / 422 / 501 / 500. In Python, `create_app(settings)` returns
+the ASGI app (see [`06_http_api`](notebooks/06_http_api.ipynb)).
 
 ## Author
 
