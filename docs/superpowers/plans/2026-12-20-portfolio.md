@@ -1,0 +1,23 @@
+# Portfolio construction implementation plan
+
+> **For agentic workers:** executing-plans, inline; TDD per task; ledger at `.superpowers/sdd/2026-12-20-portfolio/progress.md`.
+
+**Goal:** shrunk covariance, risk weights, correlation-aware sizing, buffers, limits, capacity, service hooks, notebook 12.
+**Spec:** `docs/superpowers/specs/2026-12-20-portfolio-design.md`.
+
+## Global Constraints
+ruff/pyrefly clean, coverage >= 90 %, `ConfigError` only for bad arguments (data problems: NaN + log), no look-ahead,
+frames on the panel index, no new dependencies, deterministic.
+
+## Review Focus
+1. Look-ahead in the rolling covariance. 2. Singular / one-asset / all-NaN assets. 3. Sign handling in ERC/HRP.
+4. Buffer with NaN positions and sign flips. 5. Limits when margin rates are missing for an asset.
+
+### Task 1: covariance (`portfolio.py`: `ledoit_wolf`, `covariance_at`)
+### Task 2: weights (`inverse_vol`, `risk_parity`, `hrp`)
+### Task 3: sizing (`portfolio_positions`)
+### Task 4: buffer, limits, margin (`buffer`, `apply_limits`, `margin_usage`)
+### Task 5: capacity (`impact_drag`, `capacity_curve`)
+### Task 6: service / CLI / API (`sizing`, `buffer`, `max_gross`)
+### Task 7: notebook 12, figure test, docs sync
+### Task 8: gate, review, one fix pass, PR (base feat/commodity-signals)
