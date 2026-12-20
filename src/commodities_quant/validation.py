@@ -434,7 +434,7 @@ class _Sample:
     """The common sample of several trials: the rows where every kept column is finite."""
 
     values: np.ndarray
-    columns: list[Any]
+    columns: pd.Index
     index: pd.Index
 
 
@@ -452,7 +452,7 @@ def _common_sample(frame: pd.DataFrame) -> _Sample:
     if flat.any():
         logger.info("validation: %d column(s) with no variance left out", int(flat.sum()))
         kept = kept.loc[:, ~flat]
-    return _Sample(kept.to_numpy(dtype=float), list(kept.columns), kept.index)
+    return _Sample(kept.to_numpy(dtype=float), kept.columns, kept.index)
 
 
 # --- Reality Check and SPA -----------------------------------------------------------------------------------------
@@ -915,3 +915,141 @@ def walk_forward(
         )
         start += stride
     return out
+
+
+# --- the report ------------------------------------------------------------------------------------------------------
+
+_TABLE_COLUMNS = ["annual_sharpe", "psr", "pvalue", "p_holm", "p_bhy", "haircut_holm", "haircut_bhy"]
+
+#: Thresholds of the verdict (conventions: a 95 % deflated probability, a majority of combinations, 5 % SPA level).
+_DSR_MIN, _PBO_MAX, _SPA_MAX = 0.95, 0.5, 0.05
+
+
+@dataclass(frozen=True)
+class ValidationReport:
+    """Everything :func:`validate_trials` says about a set of trials.
+
+    Attributes:
+        table: One row per trial, indexed like the input columns: ``annual_sharpe`` and its ``psr`` (probability the
+            true Sharpe is positive), one-sided ``pvalue``, ``p_holm`` / ``p_bhy`` (that p-value adjusted over all
+            trials) and the Harvey-Liu-Zhu ``haircut_holm`` / ``haircut_bhy`` (fraction of the Sharpe that does not
+            survive). All computed on the common sample, so the Sharpe ratios differ from a sweep's own-start ones.
+        best: The trial with the highest Sharpe ratio (None when undefined).
+        dsr: :func:`deflated_sharpe` of the best trial.
+        pbo: :func:`pbo` of the trials.
+        spa: :func:`reality_check` of the trials against zero.
+        ci: :func:`bootstrap_ci` of the best trial.
+        n_trials: Trials tested (columns with a defined Sharpe ratio on the common sample).
+        n_obs: Rows of the common sample.
+        first_row: Index label of the first row of the common sample.
+        verdict: ``"robust"`` (``dsr >= 0.95``, ``pbo < 0.5`` and ``spa.p_consistent < 0.05``), ``"overfit"`` (none of
+            them) or ``"inconclusive"`` (some, or an undefined statistic).
+    """
+
+    table: pd.DataFrame
+    best: Any
+    dsr: DeflatedSharpe
+    pbo: PBOResult
+    spa: SPAResult
+    ci: BootstrapCI
+    n_trials: int
+    n_obs: int
+    first_row: Any
+    verdict: str
+
+
+def _verdict(dsr: float, pbo_value: float, spa_p: float) -> str:
+    """``robust`` when all three criteria hold, ``overfit`` when none does, else ``inconclusive`` (also for NaN)."""
+    if not all(np.isfinite([dsr, pbo_value, spa_p])):
+        return "inconclusive"
+    holds = (dsr >= _DSR_MIN, pbo_value < _PBO_MAX, spa_p < _SPA_MAX)
+    if all(holds):
+        return "robust"
+    return "overfit" if not any(holds) else "inconclusive"
+
+
+def validate_trials(
+    returns: pd.DataFrame | pd.Series,
+    n_trials: int | None = None,
+    n_boot: int = 1000,
+    mean_block: float | None = None,
+    n_blocks: int = 16,
+    seed: int = 0,
+    periods: int = PERIODS_PER_YEAR,
+    device: str | None = None,
+) -> ValidationReport:
+    """Is the best of these trials more than luck? Deflated Sharpe, PBO, SPA, adjusted p-values, a bootstrap interval.
+
+    Columns without any finite value or without variance are left out, then everything is computed on the **common
+    sample**: the rows where every remaining trial is finite (the trials of a sweep start at different rows; theory
+    needs one sample length for all of them). Fewer than 2 trials or fewer than ``2 * n_blocks`` rows give NaN
+    statistics and the verdict ``"inconclusive"``, never an exception.
+
+    Args:
+        returns: Daily net returns, one column per trial (e.g. :func:`commodities_quant.sweep.sweep_returns`).
+        n_trials: Trials to deflate the Sharpe ratio for (default: the trials tested); pass an effective count for a
+            grid of correlated trials.
+        n_boot: Bootstrap replicates (Reality Check / SPA and the interval).
+        mean_block: Mean block length of the stationary bootstrap (default ``max(2, round(n ** (1/3)))``).
+        n_blocks: Blocks of the cross-validation of :func:`pbo` (even, 4 to :data:`MAX_BLOCKS`).
+        seed: Seed of the bootstrap.
+        periods: Periods per year.
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`VALIDATION_GPU_PAYS` else ``"cpu"``.
+
+    Returns:
+        The report.
+    """
+    frame = returns.to_frame() if isinstance(returns, pd.Series) else returns
+    sample = _common_sample(frame)
+    n, k = sample.values.shape
+    clean = pd.DataFrame(sample.values, index=sample.index, columns=sample.columns)
+    first = sample.index[0] if n else None
+    if k < 2 or n < 2 * n_blocks:
+        logger.warning("validate_trials: %d usable trial(s) and %d row(s); the report is NaN", k, n)
+        nan = math.nan
+        block = float(mean_block) if mean_block is not None else float(_default_block(max(n, 1)))
+        return ValidationReport(
+            table=pd.DataFrame(np.nan, index=sample.columns, columns=_TABLE_COLUMNS),
+            best=None,
+            dsr=DeflatedSharpe(None, nan, nan, nan, nan, nan, nan, k, n, nan, nan, nan),
+            pbo=pbo(clean, n_blocks, device),
+            spa=_nan_spa(n_boot, block, n, k),
+            ci=_nan_ci(0.95, n_boot, block, n),
+            n_trials=k,
+            n_obs=n,
+            first_row=first,
+            verdict="inconclusive",
+        )
+    moments = np.array([_moments(sample.values[:, j]) for j in range(k)])  # sharpe, n, skew, kurtosis
+    sr, obs, skew, kurt = moments.T
+    psr = probabilistic_sharpe(sr, obs, skew, kurt, 0.0)
+    annual = sr * math.sqrt(periods)
+    pvalue = 1.0 - psr
+    table = pd.DataFrame(
+        {
+            "annual_sharpe": annual,
+            "psr": psr,
+            "pvalue": pvalue,
+            "p_holm": adjust_pvalues(pvalue, "holm"),
+            "p_bhy": adjust_pvalues(pvalue, "bhy"),
+            "haircut_holm": haircut_sharpe(annual, obs, "holm", periods),
+            "haircut_bhy": haircut_sharpe(annual, obs, "bhy", periods),
+        },
+        index=sample.columns,
+    )
+    dsr = deflated_sharpe(clean, n_trials, periods)
+    spa = reality_check(clean, None, n_boot, mean_block, seed, device)
+    ci = bootstrap_ci(clean[dsr.column], n_boot, mean_block, 0.95, seed, periods, device)
+    result = pbo(clean, n_blocks, device)
+    return ValidationReport(
+        table=table,
+        best=dsr.column,
+        dsr=dsr,
+        pbo=result,
+        spa=spa,
+        ci=ci,
+        n_trials=k,
+        n_obs=n,
+        first_row=first,
+        verdict=_verdict(dsr.dsr, result.pbo, spa.p_consistent),
+    )
