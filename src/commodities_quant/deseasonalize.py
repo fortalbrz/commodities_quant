@@ -17,15 +17,18 @@ columns in chunks under :data:`DESEASON_MAX_BYTES`.
 
 from __future__ import annotations
 
+import importlib
 import logging
+import warnings
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from commodities_quant.backend import array_module, to_numpy
-from commodities_quant.errors import ConfigError
+from commodities_quant.errors import ConfigError, DependencyError
 
 logger = logging.getLogger(__name__)
 
@@ -324,3 +327,149 @@ def expanding_harmonic(
         seasonal = np.einsum("cnk,nk->cn", coef[..., 1:], waves)
         out[:, a : a + size] = np.where(ok, seasonal, np.nan).T
     return pd.DataFrame(out, index=data.index, columns=data.columns)
+
+
+def _module(name: str) -> ModuleType:
+    try:
+        return importlib.import_module(name)
+    except ImportError as exc:
+        raise DependencyError(
+            f"deseasonalization needs {name.split('.', maxsplit=1)[0]}: pip install 'commodities-quant[stats]'"
+        ) from exc
+
+
+def _series(series: pd.Series) -> pd.Series:
+    if not isinstance(series.index, pd.DatetimeIndex):
+        raise ConfigError(
+            f"deseasonalization needs a datetime index (DatetimeIndex), got {type(series.index).__name__}"
+        )
+    return series.sort_index().astype(float).dropna()
+
+
+def mstl(series: pd.Series, periods: tuple[int, ...] = (5, 252), robust: bool = True) -> pd.DataFrame:
+    """MSTL decomposition (Bandara, Hyndman and Bergmeir) on the session index (``stats`` extra).
+
+    The periods count **rows** (sessions), not days, so the annual phase is approximate where sessions are missing;
+    :func:`harmonic_seasonal` works in calendar time.
+
+    Args:
+        series: Levels on a DatetimeIndex; NaN rows are dropped.
+        periods: Seasonal periods in rows (default a week of 5 and a year of 252 sessions).
+        robust: Robust LOESS.
+
+    Returns:
+        Columns ``trend``, ``seasonal_<period>`` per period and ``resid`` on the observed rows; NaN with fewer than
+        two of the longest period (logged).
+    """
+    sm = _module("statsmodels.tsa.seasonal")
+    data = _series(series)
+    columns = ["trend", *[f"seasonal_{p}" for p in periods], "resid"]
+    if len(data) < 2 * max(periods):
+        logger.warning("mstl: %d row(s), fewer than two periods of %d; NaN result", len(data), max(periods))
+        return pd.DataFrame(np.nan, index=data.index, columns=columns)
+    res = sm.MSTL(data.to_numpy(), periods=periods, stl_kwargs={"robust": robust}).fit()
+    seasonal = np.asarray(res.seasonal).reshape(len(data), -1)
+    return pd.DataFrame(np.column_stack([res.trend, seasonal, res.resid]), index=data.index, columns=columns)
+
+
+def unobserved_seasonal(
+    series: pd.Series, harmonics: int = 2, period: int = 252, params: np.ndarray | None = None
+) -> pd.DataFrame:
+    """Stochastic trigonometric seasonal of an unobserved-components model (``stats`` extra).
+
+    Local linear trend plus ``freq_seasonal`` of ``harmonics`` at ``period`` sessions, estimated by maximum
+    likelihood. The filtered seasonal on a row uses only rows up to it *given the parameters*; the parameters are
+    estimated on the whole sample unless ``params`` is given (e.g. from an earlier window).
+
+    Args:
+        series: Levels on a DatetimeIndex; NaN rows are dropped.
+        harmonics: Harmonics of the seasonal.
+        period: Period in rows (sessions).
+        params: Fixed parameters (skip the estimation).
+
+    Returns:
+        Columns ``filtered`` and ``smoothed`` (the seasonal) on the observed rows, the parameters in
+        ``attrs["params"]``; NaN with fewer than two periods or when the estimation fails (logged).
+    """
+    st = _module("statsmodels.tsa.statespace.structural")
+    data = _series(series)
+    empty = pd.DataFrame(np.nan, index=data.index, columns=["filtered", "smoothed"])
+    if len(data) < 2 * period:
+        logger.warning("unobserved seasonal: %d row(s), fewer than two periods of %d; NaN result", len(data), period)
+        return empty
+    model = st.UnobservedComponents(data.to_numpy(), level="local linear trend",
+                                    freq_seasonal=[{"period": period, "harmonics": harmonics}])  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # optimizer chatter; convergence is checked below
+        res = model.smooth(params) if params is not None else model.fit(disp=False)
+    if params is None and not res.mle_retvals.get("converged", False):
+        logger.warning("unobserved seasonal: maximum likelihood did not converge; NaN result")
+        return empty
+    part = res.freq_seasonal[0]
+    out = pd.DataFrame({"filtered": part["filtered"], "smoothed": part["smoothed"]}, index=data.index)
+    out.attrs["params"] = np.asarray(res.params)
+    return out
+
+
+def seasonality_tests(series: pd.Series, harmonics: int = 2) -> pd.DataFrame:
+    """Is there a seasonal? Three tests on the differences of the levels (``stats`` extra).
+
+    ``kruskal_month``: Kruskal-Wallis across calendar months (robust). ``harmonic_wald``: joint Wald test of the
+    harmonic coefficients of :func:`harmonic_seasonal` (``on="differences"``) with a HAC covariance. ``month_f``:
+    F test of month dummies (X-13's stable seasonality test) with an HC1 covariance.
+
+    Args:
+        series: Levels on a DatetimeIndex.
+        harmonics: Harmonics of the Wald test.
+
+    Returns:
+        Rows ``kruskal_month, harmonic_wald, month_f``; columns ``stat, pvalue, df, reject_5``; NaN rows when the
+        series spans less than two years (logged).
+    """
+    stats = _module("scipy.stats")
+    lm = _module("statsmodels.regression.linear_model")
+    data = _series(series)
+    index = ["kruskal_month", "harmonic_wald", "month_f"]
+    table = pd.DataFrame(np.nan, index=index, columns=["stat", "pvalue", "df"])
+    years = calendar_years(pd.DatetimeIndex(data.index))
+    if len(data) < 2 or np.ptp(years) < 2.0 or len(data) <= 2 * (2 * harmonics + 1) + 12:
+        logger.warning("seasonality tests: %d row(s) spanning less than two years; NaN result", len(data))
+        table["reject_5"] = False
+        return table
+    change = np.diff(data.to_numpy())
+    months = pd.DatetimeIndex(data.index[1:]).month.to_numpy()
+    groups = [change[months == m] for m in np.unique(months)]
+    kw = stats.kruskal(*groups)
+    table.loc["kruskal_month"] = [kw.statistic, kw.pvalue, len(groups) - 1]
+    waves = _harmonics(years, harmonics)
+    design = np.column_stack([np.diff(years), np.diff(waves, axis=0)])
+    maxlags = int(4 * (len(change) / 100) ** (2 / 9))
+    fit = lm.OLS(change, design).fit(cov_type="HAC", cov_kwds={"maxlags": maxlags})
+    restriction = np.eye(design.shape[1])[1:]
+    wald = fit.wald_test(restriction, use_f=False, scalar=True)
+    table.loc["harmonic_wald"] = [float(wald.statistic), float(wald.pvalue), restriction.shape[0]]
+    dummies = (months[:, None] == np.unique(months)[None, :]).astype(float)
+    mfit = lm.OLS(change, dummies).fit(cov_type="HC1")
+    contrast = np.eye(dummies.shape[1])[1:] - np.eye(dummies.shape[1])[0]
+    ftest = mfit.f_test(contrast)
+    table.loc["month_f"] = [float(np.squeeze(ftest.fvalue)), float(ftest.pvalue), contrast.shape[0]]
+    table["reject_5"] = table["pvalue"] < 0.05
+    return table
+
+
+def season_verdict(table: pd.DataFrame) -> str:
+    """Read :func:`seasonality_tests` together.
+
+    Args:
+        table: Its result.
+
+    Returns:
+        ``"seasonal"`` when the harmonic Wald test and one other reject at 5 %, ``"not seasonal"`` when none does,
+        else ``"inconclusive"`` (also when the tests could not run).
+    """
+    if "pvalue" in table and table["pvalue"].isna().all():
+        return "inconclusive"
+    reject = table["reject_5"].astype(bool)
+    if reject["harmonic_wald"] and (reject["kruskal_month"] or reject["month_f"]):
+        return "seasonal"
+    return "not seasonal" if not reject.any() else "inconclusive"

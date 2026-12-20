@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 
 import numpy as np
 import pandas as pd
@@ -10,7 +11,7 @@ import pytest
 
 from commodities_quant import deseasonalize
 from commodities_quant.backend import gpu_available
-from commodities_quant.errors import ConfigError
+from commodities_quant.errors import ConfigError, DependencyError
 
 TWO_PI = 2 * np.pi
 
@@ -180,3 +181,75 @@ def test_expanding_nan_before_min_years() -> None:
     assert first is not None
     assert (first - frame.index[0]).days >= 3 * 365
     assert out.loc[: frame.index[0] + pd.Timedelta(days=3 * 365 - 5), "x"].isna().all()
+
+
+# --- MSTL, unobserved components, tests (stats extra) ---------------------------------------------------------------
+
+
+def test_mstl_columns_and_reconstruction() -> None:
+    series = _planted(seed=10, years=5)
+    out = deseasonalize.mstl(series)
+    assert list(out.columns) == ["trend", "seasonal_5", "seasonal_252", "resid"]
+    np.testing.assert_allclose(out.sum(axis=1), series, atol=1e-8)
+
+
+def test_uc_filtered_has_no_lookahead() -> None:
+    series = _planted(seed=11, years=3)
+    first = deseasonalize.unobserved_seasonal(series)
+    params = first.attrs["params"]
+    cut = 500
+    altered = series.copy()
+    altered.iloc[cut + 1 :] += np.random.default_rng(2).standard_normal(len(series) - cut - 1) * 0.05
+    a = deseasonalize.unobserved_seasonal(series, params=params)
+    b = deseasonalize.unobserved_seasonal(altered, params=params)
+    np.testing.assert_allclose(a["filtered"].iloc[: cut + 1], b["filtered"].iloc[: cut + 1], atol=1e-10)
+    assert list(first.columns) == ["filtered", "smoothed"]
+
+
+def test_tests_size_and_power() -> None:
+    size = sum(bool(deseasonalize.seasonality_tests(_walk(100 + s, sigma=0.002)).at["harmonic_wald", "reject_5"])
+               for s in range(100))  # fmt: skip
+    assert size <= 10
+    power = sum(deseasonalize.season_verdict(deseasonalize.seasonality_tests(_planted(seed=200 + s))) == "seasonal"
+                for s in range(30))  # fmt: skip
+    assert power >= 27
+    table = deseasonalize.seasonality_tests(_planted())
+    assert list(table.index) == ["kruskal_month", "harmonic_wald", "month_f"]
+    assert list(table.columns) == ["stat", "pvalue", "df", "reject_5"]
+
+
+def test_verdict_rules() -> None:
+    def table(k: bool, h: bool, m: bool) -> pd.DataFrame:
+        return pd.DataFrame({"reject_5": [k, h, m]}, index=["kruskal_month", "harmonic_wald", "month_f"])
+
+    assert deseasonalize.season_verdict(table(True, True, False)) == "seasonal"
+    assert deseasonalize.season_verdict(table(False, False, False)) == "not seasonal"
+    assert deseasonalize.season_verdict(table(True, False, True)) == "inconclusive"
+    assert deseasonalize.season_verdict(table(False, True, False)) == "inconclusive"
+
+
+@pytest.mark.parametrize("module", ["statsmodels.tsa.seasonal", "statsmodels.tsa.statespace.structural", "scipy.stats"])
+def test_missing_stats_extra(monkeypatch, module: str) -> None:
+    monkeypatch.setitem(sys.modules, module, None)
+    call = {
+        "statsmodels.tsa.seasonal": lambda: deseasonalize.mstl(_planted()),
+        "statsmodels.tsa.statespace.structural": lambda: deseasonalize.unobserved_seasonal(_planted()),
+        "scipy.stats": lambda: deseasonalize.seasonality_tests(_planted()),
+    }[module]
+    with pytest.raises(DependencyError, match=r"commodities-quant\[stats\]"):
+        call()
+
+
+def test_short_series_nan_frames(caplog) -> None:
+    short = _planted(seed=12).iloc[:300]
+    with caplog.at_level(logging.WARNING):
+        m = deseasonalize.mstl(short)
+        u = deseasonalize.unobserved_seasonal(short.iloc[:100])
+        t = deseasonalize.seasonality_tests(short)
+    assert m.isna().all().all()
+    assert u.isna().all().all()
+    assert t["pvalue"].isna().all()
+    assert deseasonalize.season_verdict(t) == "inconclusive"
+    assert "mstl" in caplog.text
+    assert "unobserved" in caplog.text
+    assert "seasonality tests" in caplog.text
