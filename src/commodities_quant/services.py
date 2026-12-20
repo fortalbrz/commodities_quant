@@ -18,10 +18,21 @@ import pandas as pd
 
 from commodities_quant.backtest import BacktestResult, backtest
 from commodities_quant.carry import roll_yield
+from commodities_quant.cointegration import (
+    HEDGE_METHODS,
+    JOHANSEN_MAX_SERIES,
+    CointTest,
+    HedgeResult,
+    JohansenResult,
+    hedge_ratio,
+    johansen,
+    phillips_ouliaris,
+)
 from commodities_quant.config import Settings
 from commodities_quant.continuous import continuous_series
 from commodities_quant.contracts import MONTH_CODES
-from commodities_quant.errors import ConfigError, DataNotFoundError
+from commodities_quant.errors import ConfigError, DataNotFoundError, DependencyError
+from commodities_quant.leadlag import CcfResult, GrangerResult, HyResult, cross_correlation, granger, hayashi_yoshida
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
 from commodities_quant.performance import PerformanceStats, performance
@@ -38,9 +49,11 @@ from commodities_quant.risk import (
 from commodities_quant.seasonality import seasonal_profile
 from commodities_quant.signals import carry_signal, momentum, seasonal_signal, ts_sign, value, vol_target
 from commodities_quant.spreads import SpreadSpec, spread_series
+from commodities_quant.stats import CointResult, engle_granger
 from commodities_quant.storage import load_frame, load_history
 from commodities_quant.surface import VolSurface, vol_surface
 from commodities_quant.sweep import momentum_sweep
+from commodities_quant.unitroot import unit_root, verdict
 
 
 @dataclass(frozen=True)
@@ -673,3 +686,244 @@ def risk_run(
                                       device=device),
     }  # fmt: skip
     return RiskRun(the_book, [run[m]() for m in RISK_METHODS[choice]], when)
+
+
+#: Largest lead-lag window (rows) the services accept.
+MAX_LAG = 60
+#: Largest bootstrap the services accept.
+MAX_BOOTSTRAP = 9999
+#: Largest number of lagged differences in a Johansen VECM the services accept.
+MAX_K_AR_DIFF = 24
+#: Series kinds: levels (cointegration, unit roots) or returns (lead-lag).
+RELATIONSHIP_KINDS = ("levels", "returns")
+#: Deterministic terms offered for stored series (both keep an intercept, see the M6 spec on appended data).
+STORED_DET_ORDERS = (0, 1)
+STORED_TRENDS = ("c", "ct")
+
+
+def relationship_series(
+    settings: Settings, assets: list[str], kind: str = "levels", depth: int = 1
+) -> tuple[pd.DataFrame, dict[str, str]]:
+    """Levels or returns of roots and spreads, one column per asset, on the union of their dates (NaN kept).
+
+    Roots: ``log(ratio_adjusted)`` levels and ``log1p(ret)`` returns; spreads (which can be negative): their
+    ``difference_adjusted`` levels and ``pnl`` returns. Appended data shifts earlier levels by a constant only.
+
+    Args:
+        settings: Configuration.
+        assets: Roots and/or spread names.
+        kind: ``levels`` or ``returns``.
+        depth: Roll-cycle depth.
+
+    Returns:
+        The frame and the skipped assets with their reasons.
+
+    Raises:
+        ConfigError: An unknown ``kind``.
+    """
+    if kind not in RELATIONSHIP_KINDS:
+        raise ConfigError(f"kind must be one of {', '.join(RELATIONSHIP_KINDS)}, got {kind!r}")
+    loaded = asset_frames(settings, assets, depth)
+    columns: dict[str, pd.Series] = {}
+    for name, frame in loaded.frames.items():
+        indexed = frame.set_index("base_date")
+        if name in loaded.spread_names:
+            columns[name] = indexed["difference_adjusted" if kind == "levels" else "pnl"]
+        elif kind == "levels":
+            columns[name] = pd.Series(np.log(indexed["ratio_adjusted"].to_numpy(float)), index=indexed.index)
+        else:
+            columns[name] = pd.Series(np.log1p(indexed["ret"].to_numpy(float)), index=indexed.index)
+    out = pd.DataFrame(columns).astype(float)
+    out.index.name = "base_date"
+    return out, loaded.skipped
+
+
+def _require(settings: Settings, assets: list[str], kind: str, depth: int) -> pd.DataFrame:
+    """The requested series, every one present (a missing one is a ``DataNotFoundError`` naming it)."""
+    frame, skipped = relationship_series(settings, assets, kind, depth)
+    if skipped:
+        raise DataNotFoundError("; ".join(f"{name}: {why}" for name, why in skipped.items()))
+    return frame
+
+
+def _names(settings: Settings, assets: list[str]) -> list[str]:
+    names = [
+        settings.spread(a).name if a.strip().lower() in settings.spreads else settings.spec(a).root for a in assets
+    ]
+    if len(set(names)) != len(names):
+        raise ConfigError(f"assets must be distinct, got {', '.join(names)}")
+    return names
+
+
+@dataclass(frozen=True)
+class LeadLagRun:
+    """Lead-lag of two stored assets (positive lag: the first leads).
+
+    Attributes:
+        ccf: Prewhitened cross-correlation of the returns on common dates.
+        hy: Hayashi-Yoshida on each asset's own dates.
+        granger: Granger tests both ways (None without the ``stats`` extra).
+        assets: The two assets.
+        n: Common return observations.
+    """
+
+    ccf: CcfResult
+    hy: HyResult
+    granger: GrangerResult | None
+    assets: list[str]
+    n: int
+
+
+def leadlag_run(settings: Settings, x: str, y: str, max_lag: int = 10, depth: int = 1) -> LeadLagRun:
+    """Lead-lag between two stored assets.
+
+    Args:
+        settings: Configuration.
+        x: The candidate leader.
+        y: The other asset.
+        max_lag: Lags ``-max_lag..max_lag`` (1..60).
+        depth: Roll-cycle depth.
+
+    Returns:
+        The run.
+
+    Raises:
+        ConfigError: ``max_lag`` out of range or the same asset twice (an asset without stored data raises
+            ``DataNotFoundError``).
+    """
+    if not 1 <= max_lag <= MAX_LAG:
+        raise ConfigError(f"max_lag must be in 1..{MAX_LAG}, got {max_lag}")
+    names = _names(settings, [x, y])
+    if len(names) != 2:  # pragma: no cover - two inputs always give two names
+        raise ConfigError("lead-lag needs two assets")
+    returns = _require(settings, names, "returns", depth)
+    levels = _require(settings, names, "levels", depth)
+    a, b = names
+    ccf = cross_correlation(returns[a], returns[b], max_lag=max_lag)
+    hy = hayashi_yoshida(levels[a].dropna(), levels[b].dropna(), max_lag=max_lag)
+    try:
+        tests = granger(returns[a], returns[b], max_lag=max_lag)
+    except DependencyError:
+        tests = None
+    return LeadLagRun(ccf, hy, tests, names, ccf.n)
+
+
+@dataclass(frozen=True)
+class CointRun:
+    """Cointegration of stored assets.
+
+    Attributes:
+        johansen: Johansen tests, rank and vectors.
+        hedge: Hedge ratio of the first asset on the others, with its spread.
+        eg: Engle-Granger (two assets only).
+        po: Phillips-Ouliaris (two assets only).
+        assets: The assets, the first one hedged.
+        n: Common level observations.
+    """
+
+    johansen: JohansenResult
+    hedge: HedgeResult
+    eg: CointResult | None
+    po: CointTest | None
+    assets: list[str]
+    n: int
+
+
+def coint_run(
+    settings: Settings,
+    assets: list[str],
+    det_order: int = 0,
+    k_ar_diff: int | None = None,
+    bootstrap: int = 399,
+    seed: int = 0,
+    hedge: str = "dols",
+    depth: int = 1,
+    device: str | None = None,
+) -> CointRun:
+    """Cointegration of 2 to 12 stored assets (levels; ``stats`` extra).
+
+    Only deterministic terms with an intercept are offered (``det_order`` 0 or 1), so appended data, which shifts
+    earlier levels by a constant, does not change the estimates.
+
+    Args:
+        settings: Configuration.
+        assets: The assets; the first is hedged with the others.
+        det_order: 0 a constant, 1 a linear trend.
+        k_ar_diff: Lagged differences (0..24); None by BIC.
+        bootstrap: Johansen bootstrap replications (0..9999).
+        seed: Bootstrap seed.
+        hedge: Hedge-ratio method.
+        depth: Roll-cycle depth.
+        device: Device of the bootstrap.
+
+    Returns:
+        The run.
+
+    Raises:
+        ConfigError: An option out of range, fewer than 2 or more than 12 assets, or the same asset twice (an asset
+            without stored data raises ``DataNotFoundError``).
+    """
+    if not 2 <= len(assets) <= JOHANSEN_MAX_SERIES:
+        raise ConfigError(f"cointegration needs 2..{JOHANSEN_MAX_SERIES} assets, got {len(assets)}")
+    if det_order not in STORED_DET_ORDERS:
+        raise ConfigError(f"det_order must be 0 or 1 for stored series, got {det_order}")
+    if k_ar_diff is not None and not 0 <= k_ar_diff <= MAX_K_AR_DIFF:
+        raise ConfigError(f"k_ar_diff must be in 0..{MAX_K_AR_DIFF}, got {k_ar_diff}")
+    if not 0 <= bootstrap <= MAX_BOOTSTRAP:
+        raise ConfigError(f"bootstrap must be in 0..{MAX_BOOTSTRAP}, got {bootstrap}")
+    if hedge not in HEDGE_METHODS:
+        raise ConfigError(f"hedge must be one of {', '.join(HEDGE_METHODS)}, got {hedge!r}")
+    names = _names(settings, assets)
+    levels = _require(settings, names, "levels", depth).dropna()
+    system = johansen(levels, det_order=det_order, k_ar_diff=k_ar_diff, bootstrap=bootstrap, seed=seed, device=device)
+    y, x = levels[names[0]], levels[names[1:]]
+    ratio = hedge_ratio(y, x, method=hedge, trend="ct" if det_order == 1 else "c")
+    pair = len(names) == 2
+    eg = engle_granger(y, levels[names[1]]) if pair else None
+    po = phillips_ouliaris(y, levels[names[1]]) if pair else None
+    return CointRun(system, ratio, eg, po, names, len(levels))
+
+
+@dataclass(frozen=True)
+class UnitRootRun:
+    """Unit-root tests of a stored asset.
+
+    Attributes:
+        table: One row per test (see :func:`commodities_quant.unitroot.unit_root`).
+        verdict: ``stationary``, ``unit root`` or ``inconclusive``.
+        asset: The asset.
+        on: ``levels`` or ``returns``.
+        n: Observations tested.
+    """
+
+    table: pd.DataFrame
+    verdict: str
+    asset: str
+    on: str
+    n: int
+
+
+def unitroot_run(settings: Settings, asset: str, on: str = "levels", trend: str = "c", depth: int = 1) -> UnitRootRun:
+    """Unit-root tests of a stored asset's levels or returns (``stats`` extra).
+
+    Args:
+        settings: Configuration.
+        asset: Root or spread.
+        on: ``levels`` or ``returns``.
+        trend: ``c`` or ``ct``.
+        depth: Roll-cycle depth.
+
+    Returns:
+        The run.
+
+    Raises:
+        ConfigError: An unknown ``on`` or ``trend`` (no stored data raises ``DataNotFoundError``).
+    """
+    if on not in RELATIONSHIP_KINDS:
+        raise ConfigError(f"on must be one of {', '.join(RELATIONSHIP_KINDS)}, got {on!r}")
+    if trend not in STORED_TRENDS:
+        raise ConfigError(f"trend must be one of {', '.join(STORED_TRENDS)} for stored series, got {trend!r}")
+    (name,) = _names(settings, [asset])
+    series = _require(settings, [name], on, depth)[name].dropna()
+    table = unit_root(series, trend=trend)
+    return UnitRootRun(table, verdict(table), name, on, len(series))

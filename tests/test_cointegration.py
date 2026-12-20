@@ -294,3 +294,12 @@ def test_bootstrap_gpu_equals_cpu() -> None:
     cpu = cointegration.johansen(levels, k_ar_diff=1, bootstrap=49, seed=0, device="cpu")
     gpu = cointegration.johansen(levels, k_ar_diff=1, bootstrap=49, seed=0, device="gpu")
     np.testing.assert_allclose(cpu.pvalue_trace, gpu.pvalue_trace, rtol=1e-9)
+
+
+def test_dols_short_sample_stable() -> None:
+    """On a short sample a constant shift of x (appended stored data) leaves the DOLS hedge ratio unchanged."""
+    y, x = _pair(5, n=41)
+    a = cointegration.hedge_ratio(y, x, method="dols")
+    b = cointegration.hedge_ratio(y + 0.37, x - 3.1, method="dols")
+    assert a.beta["zm"] == pytest.approx(b.beta["zm"], rel=1e-8)
+    assert abs(a.beta["zm"] - 2.0) < 0.5

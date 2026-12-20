@@ -1,9 +1,9 @@
 """Cointegration: efficient hedge ratios, Phillips-Ouliaris, a Kalman hedge, Johansen (``stats`` extra).
 
-Hedge ratios of ``y`` on ``x`` (one or more regressors) by OLS (Newey-West standard errors), dynamic OLS (Stock and
-Watson; leads and lags by BIC, kernel covariance), fully modified OLS (Phillips and Hansen) or canonical cointegrating
-regression (Park), the last three from ``arch``. The spread is ``y - alpha - x @ beta``; its half-life and standard
-deviation measure how fast and how far it reverts.
+Hedge ratios of ``y`` on ``x`` (one or more regressors) by OLS (Newey-West standard errors), dynamic OLS (Stock
+and Watson; leads and lags by BIC up to ``n^(1/3)`` each, kernel covariance), fully modified OLS (Phillips and
+Hansen) or canonical cointegrating regression (Park), the last three from ``arch``. The spread is
+``y - alpha - x @ beta``; its half-life and standard deviation measure how fast and how far it reverts.
 
 ``kalman_hedge`` tracks a time-varying ``(alpha, beta)`` without look-ahead: the series are demeaned by their warm-up
 means (so a constant shift of either series, as appending stored data gives, changes nothing), the observation
@@ -130,7 +130,8 @@ def _ols(yv: pd.Series, xf: pd.DataFrame) -> tuple[pd.Series, float, pd.Series]:
 def _arch_fit(method: str, yv: pd.Series, xf: pd.DataFrame, trend: str) -> tuple[pd.Series, float, pd.Series]:
     mod = _module("arch.unitroot.cointegration")
     if method == "dols":
-        fit = mod.DynamicOLS(yv, xf, trend=trend, method="bic").fit(cov_type="kernel")
+        cap = max(1, int(len(yv) ** (1 / 3)))  # arch's default (12 (n/100)^0.25) overfits short samples
+        fit = mod.DynamicOLS(yv, xf, trend=trend, method="bic", max_lag=cap, max_lead=cap).fit(cov_type="kernel")
     elif method == "fmols":
         fit = mod.FullyModifiedOLS(yv, xf, trend=trend).fit()
     else:

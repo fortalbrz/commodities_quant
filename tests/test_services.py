@@ -9,6 +9,7 @@ import pytest
 from commodities_quant import DataNotFoundError, services
 from commodities_quant.carry import roll_yield
 from commodities_quant.continuous import continuous_series
+from commodities_quant.errors import ConfigError
 from commodities_quant.seasonality import seasonal_profile
 from commodities_quant.spreads import spread_series
 from commodities_quant.storage import load_history, save_frame
@@ -229,3 +230,116 @@ def test_quote_underlying_cannot_reach_other_files(seeded, monkeypatch) -> None:
         out = services.quotes_with_vols(seeded, _chain(seeded).assign(underlying=bad))
         assert out["iv"].isna().all()
     assert opened == []
+
+
+# --- relationships (M6) -------------------------------------------------------------------------------------------
+
+
+def test_relationship_series_kinds(seeded) -> None:
+    levels, skipped = services.relationship_series(seeded, ["ZS", "crush"], kind="levels")
+    returns, _ = services.relationship_series(seeded, ["ZS", "crush"], kind="returns")
+    frames = services.asset_frames(seeded, ["ZS", "crush"]).frames
+    zs, crush = frames["ZS"].set_index("base_date"), frames["crush"].set_index("base_date")
+    assert skipped == {}
+    assert list(levels.columns) == ["ZS", "crush"]
+    pd.testing.assert_series_equal(
+        levels["ZS"].dropna(),
+        pd.Series(np.log(zs["ratio_adjusted"].to_numpy(float)), index=zs.index),
+        check_names=False,
+    )
+    pd.testing.assert_series_equal(levels["crush"].dropna(), crush["difference_adjusted"], check_names=False)
+    pd.testing.assert_series_equal(
+        returns["ZS"].dropna(),
+        pd.Series(np.log1p(zs["ret"].to_numpy(float)), index=zs.index).dropna(),
+        check_names=False,
+    )
+    pd.testing.assert_series_equal(returns["crush"].dropna(), crush["pnl"].dropna(), check_names=False)
+    with pytest.raises(ConfigError, match="kind"):
+        services.relationship_series(seeded, ["ZS"], kind="prices")
+
+
+def _truncate(data, roots, cut: str) -> None:
+    for root in roots:
+        path = data / "curves" / f"{root.lower()}_curve_history.parquet"
+        frame = pd.read_parquet(path)
+        frame[frame["base_date"] <= pd.Timestamp(cut)].to_parquet(path, index=False)
+
+
+def test_levels_invariant_to_appended_data(tmp_path) -> None:
+    from commodities_quant import cointegration
+    from commodities_quant.config import load_settings
+    from tests.conftest import write_histories
+
+    def settings_at(name: str, cut: str | None):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "config.toml").write_text('data_dir = "data"\n', encoding="utf-8")
+        write_histories(root / "data", roots=("ZS", "ZM"))
+        if cut:
+            _truncate(root / "data", ("ZS", "ZM"), cut)
+        return load_settings(root / "config.toml")
+
+    short, _ = services.relationship_series(settings_at("short", "2026-11-20"), ["ZS", "ZM"])
+    full, _ = services.relationship_series(settings_at("full", None), ["ZS", "ZM"])
+    short = short.dropna()
+    window = full.loc[short.index]
+    assert len(short) >= 30
+    assert len(full.dropna()) > len(short)
+    shift = (window - short).to_numpy()
+    assert np.ptp(shift[:, 1]) < 1e-12  # ZM rolled after the cut: a constant shift
+    assert abs(shift[0, 1]) > 1e-6
+    a = cointegration.hedge_ratio(short["ZS"], short["ZM"], method="dols")
+    b = cointegration.hedge_ratio(window["ZS"], window["ZM"], method="dols")
+    assert a.beta["ZM"] == pytest.approx(b.beta["ZM"], rel=1e-8)
+    ja = cointegration.johansen(short, k_ar_diff=1, bootstrap=0)
+    jb = cointegration.johansen(window, k_ar_diff=1, bootstrap=0)
+    np.testing.assert_allclose(ja.trace, jb.trace, rtol=1e-8)
+
+
+def test_runs_on_seed_data(seeded) -> None:
+    lead = services.leadlag_run(seeded, "ZS", "ZM", max_lag=5)
+    assert lead.assets == ["ZS", "ZM"]
+    assert lead.n == lead.ccf.n
+    coint = services.coint_run(seeded, ["ZS", "ZM"], bootstrap=19)
+    assert coint.eg is not None
+    assert coint.po is not None
+    assert coint.johansen.bootstrap in {0, 19}
+    three = services.coint_run(seeded, ["ZS", "ZM", "crush"], bootstrap=0, hedge="ols")
+    assert three.eg is None
+    assert three.po is None
+    assert list(three.hedge.beta.index) == ["ZM", "crush"]
+    root = services.unitroot_run(seeded, "ZS")
+    assert root.verdict in {"stationary", "unit root", "inconclusive"}
+    assert root.on == "levels"
+    assert services.unitroot_run(seeded, "crush", on="returns", trend="ct").n > 0
+
+
+def test_unknown_or_missing_assets(seeded) -> None:
+    from commodities_quant.errors import ContractError
+
+    with pytest.raises(ContractError):
+        services.leadlag_run(seeded, "ZS", "NOPE")
+    with pytest.raises(DataNotFoundError, match="GC"):
+        services.coint_run(seeded, ["ZS", "GC"], bootstrap=0)
+    with pytest.raises(DataNotFoundError, match="CL"):
+        services.unitroot_run(seeded, "CL")
+
+
+@pytest.mark.parametrize(
+    ("call", "match"),
+    [
+        (lambda s: services.coint_run(s, ["ZS", "ZM"], det_order=-1, bootstrap=0), "det_order"),
+        (lambda s: services.coint_run(s, ["ZS"], bootstrap=0), "2..12"),
+        (lambda s: services.coint_run(s, ["ZS", "ZS"], bootstrap=0), "distinct"),
+        (lambda s: services.coint_run(s, ["ZS", "ZM"], bootstrap=10_000), "bootstrap"),
+        (lambda s: services.coint_run(s, ["ZS", "ZM"], k_ar_diff=25, bootstrap=0), "k_ar_diff"),
+        (lambda s: services.coint_run(s, ["ZS", "ZM"], hedge="nope", bootstrap=0), "hedge"),
+        (lambda s: services.unitroot_run(s, "ZS", trend="n"), "trend"),
+        (lambda s: services.unitroot_run(s, "ZS", on="prices"), "on"),
+        (lambda s: services.leadlag_run(s, "ZS", "ZM", max_lag=61), "max_lag"),
+        (lambda s: services.leadlag_run(s, "ZS", "ZS"), "distinct"),
+    ],
+)
+def test_stored_options_limited(seeded, call, match: str) -> None:
+    with pytest.raises(ConfigError, match=match):
+        call(seeded)
