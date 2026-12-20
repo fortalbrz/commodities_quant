@@ -102,6 +102,17 @@ class Settings:
         """
         return self.data_dir / "backfill" / f"{root.strip().lower()}_backfilled.parquet"
 
+    def options_path(self, stem: str) -> Path:
+        """Implied vols of a quotes file ``stem``: ``<data_dir>/options/<stem>_iv.parquet``.
+
+        Args:
+            stem: The quotes file's stem.
+
+        Returns:
+            The path.
+        """
+        return self.data_dir / "options" / f"{stem}_iv.parquet"
+
     def backtest_path(self, name: str) -> Path:
         """Backtest or sweep output ``name``: ``<data_dir>/backtests/<name>.parquet``.
 

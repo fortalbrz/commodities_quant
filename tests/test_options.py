@@ -9,9 +9,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from commodities_quant import array_module, gpu_available
+from commodities_quant import ConfigError, array_module, gpu_available
 from commodities_quant.backend import is_device_array
-from commodities_quant.options import black76_greeks, black76_price, implied_vol
+from commodities_quant.options import (
+    attach_forwards,
+    black76_greeks,
+    black76_price,
+    implied_vol,
+    implied_vols,
+    load_option_quotes,
+)
 
 
 def _ref(f: float, k: float, t: float, s: float, r: float, call: bool) -> float:
@@ -179,3 +186,88 @@ def test_implied_vol_gpu_parity() -> None:
     both = ~np.isnan(cpu)
     assert (np.isnan(gpu) == ~both).all()
     np.testing.assert_allclose(gpu[both], cpu[both], rtol=0, atol=1e-10)
+
+
+# --- option quotes ---------------------------------------------------------------------------------------------------
+
+
+def _quotes(sigma: float = 0.25, r: float = 0.01) -> pd.DataFrame:
+    base, expiry, f = pd.Timestamp("2026-12-01"), pd.Timestamp("2027-02-19"), 1000.0
+    strikes = np.array([900.0, 950.0, 1000.0, 1050.0, 1100.0])
+    t = (expiry - base).days / 365
+    rows = []
+    for kind in ("C", "P"):
+        price = black76_price(f, strikes, t, sigma, r, is_call=kind == "C")
+        rows += [
+            {
+                "base_date": base,
+                "underlying": "ZS",
+                "contract": "ZSH27",
+                "expiry": expiry,
+                "strike": k,
+                "kind": kind,
+                "price": p,
+                "forward": f,
+            }
+            for k, p in zip(strikes, price, strict=True)
+        ]
+    return pd.DataFrame(rows)
+
+
+def test_load_quotes(tmp_path, caplog) -> None:
+    good = _quotes()
+    bad = good.iloc[:4].copy()
+    bad["kind"] = ["X", "C", "C", "P"]
+    bad.loc[bad.index[1], "strike"] = -1.0
+    bad.loc[bad.index[2], "forward"] = 0.0
+    bad.loc[bad.index[3], "expiry"] = bad.loc[bad.index[3], "base_date"]
+    frame = pd.concat([good, bad], ignore_index=True)
+    csv = tmp_path / "q.csv"
+    frame.to_csv(csv, index=False)
+    parquet = tmp_path / "q.parquet"
+    frame.to_parquet(parquet)
+    for path in (csv, parquet):
+        out = load_option_quotes(path)
+        assert len(out) == len(good)
+        assert out["base_date"].dtype.kind == "M"
+        assert out["expiry"].dtype.kind == "M"
+    assert "4 quote" in caplog.text
+    frame.drop(columns="price").to_csv(tmp_path / "noprice.csv", index=False)
+    with pytest.raises(ConfigError, match="price"):
+        load_option_quotes(tmp_path / "noprice.csv")
+    with pytest.raises(ConfigError, match="missing.csv"):
+        load_option_quotes(tmp_path / "missing.csv")
+
+
+def test_attach_forwards(caplog) -> None:
+    q = _quotes().drop(columns="forward")
+    q.loc[0, "contract"] = "ZSK27"  # no history row for it
+    q["forward"] = np.nan
+    q.loc[1, "forward"] = 999.0  # given forwards are kept
+    hist = pd.DataFrame(
+        {
+            "base_date": [pd.Timestamp("2026-12-01")],
+            "contract": ["ZSH27"],
+            "maturity": [pd.Timestamp("2027-03-12")],
+            "last_price": [1000.0],
+        }
+    )
+    out = attach_forwards(q, {"ZS": hist})
+    assert np.isnan(out.loc[0, "forward"])
+    assert out.loc[1, "forward"] == 999.0
+    assert (out.loc[2:, "forward"] == 1000.0).all()
+    assert "1 quote" in caplog.text
+
+
+def test_implied_vols() -> None:
+    q = _quotes(0.25, 0.01)
+    out = implied_vols(q, rate=0.01)
+    np.testing.assert_allclose(out["iv"], 0.25, rtol=0, atol=1e-10)
+    assert (out["T"] == (q["expiry"] - q["base_date"]).dt.days / 365).all()
+    np.testing.assert_allclose(out["k"], np.log(q["strike"] / q["forward"]))
+    expected_otm = ((q["kind"] == "P") & (q["strike"] < q["forward"])) | (
+        (q["kind"] == "C") & (q["strike"] >= q["forward"])
+    )
+    assert out["otm"].tolist() == expected_otm.tolist()
+    q["rate"] = 0.01
+    np.testing.assert_allclose(implied_vols(q, rate=0.5)["iv"], 0.25, rtol=0, atol=1e-10)  # column wins

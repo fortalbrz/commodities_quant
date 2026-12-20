@@ -9,12 +9,16 @@ value. Host inputs return host (NumPy) arrays; CuPy inputs return CuPy arrays.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from commodities_quant.backend import array_module, is_device_array, to_numpy
+from commodities_quant.errors import ConfigError
 from commodities_quant.special import norm_cdf, norm_pdf
 
 logger = logging.getLogger(__name__)
@@ -213,3 +217,135 @@ def implied_vol(
     resolved = noise <= IV_RESOLUTION * vega
     out = xp.where(ok & resolved, sig, xp.nan)
     return to_numpy(out) if host else out
+
+
+# --- option quotes ---------------------------------------------------------------------------------------------------
+
+#: Required columns of an option quotes file (``forward`` and ``rate`` are optional).
+QUOTE_COLUMNS = ("base_date", "underlying", "contract", "expiry", "strike", "kind", "price")
+DAYS_PER_YEAR = 365.0
+
+
+def year_fraction(start: Any, end: Any) -> np.ndarray:
+    """ACT/365 year fraction between dates.
+
+    Args:
+        start: Start dates (scalar, Series or array-like).
+        end: End dates.
+
+    Returns:
+        ``(end - start).days / 365`` as float64.
+    """
+    days = (pd.to_datetime(pd.Series(end)) - pd.to_datetime(pd.Series(start))).dt.days
+    return days.to_numpy(dtype=float) / DAYS_PER_YEAR
+
+
+def load_option_quotes(path: Path) -> pd.DataFrame:
+    """Read option quotes (CSV or Parquet) and drop unusable rows (counted, logged).
+
+    Args:
+        path: The file; required columns :data:`QUOTE_COLUMNS`, optional ``forward``, ``rate``. ``kind`` is ``C`` or
+            ``P``; ``price`` is the market premium in the strike's unit. A missing or unreadable file or a missing
+            column raises ``ConfigError``.
+
+    Returns:
+        The usable quotes with parsed dates, numeric columns and a ``forward`` column (NaN where not given).
+
+    Raises:
+        ConfigError: If the file is missing or unreadable, or lacks a required column.
+    """
+    path = Path(path)
+    if not path.is_file():
+        raise ConfigError(f"option quotes file not found: {path}")
+    try:
+        frame = pd.read_parquet(path) if path.suffix.lower() == ".parquet" else pd.read_csv(path)
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"cannot read option quotes {path}: {exc}") from exc
+    missing = [c for c in QUOTE_COLUMNS if c not in frame.columns]
+    if missing:
+        raise ConfigError(f"option quotes {path} lack column(s) {', '.join(missing)}")
+    out = frame.copy()
+    for col in ("base_date", "expiry"):
+        out[col] = pd.to_datetime(out[col], errors="coerce")
+    if "forward" not in out.columns:
+        out["forward"] = np.nan
+    for col in ("strike", "price", "forward", *(("rate",) if "rate" in out.columns else ())):
+        out[col] = pd.to_numeric(out[col], errors="coerce")
+    out["kind"] = out["kind"].astype(str).str.strip().str.upper()
+    for col in ("underlying", "contract"):
+        out[col] = out[col].astype(str).str.strip()
+    bad = (
+        ~out["kind"].isin(["C", "P"])
+        | ~(out["strike"] > 0)
+        | ~np.isfinite(out["price"])
+        | (out["forward"] <= 0)
+        | out["base_date"].isna()
+        | out["expiry"].isna()
+        | (out["expiry"] <= out["base_date"])
+    )
+    if bad.any():
+        logger.warning("option quotes %s: dropped %d quote(s) (bad kind, strike, price, forward or expiry)", path,
+                       int(bad.sum()))  # fmt: skip
+    return out.loc[~bad].reset_index(drop=True)
+
+
+def attach_forwards(quotes: pd.DataFrame, histories: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+    """Fill missing forwards with the stored futures price of ``(base_date, contract)``.
+
+    Args:
+        quotes: Option quotes (:func:`load_option_quotes`).
+        histories: Root -> futures history (``base_date``, ``contract``, ``last_price``).
+
+    Returns:
+        A new frame; forwards given in the quotes are kept; still missing ones stay NaN (counted, logged).
+    """
+    out = quotes.copy()
+    if "forward" not in out.columns:
+        out["forward"] = np.nan
+    prices = {}
+    for frame in histories.values():
+        if frame is None or frame.empty:
+            continue
+        for row in frame[["base_date", "contract", "last_price"]].itertuples(index=False):
+            prices[pd.Timestamp(row.base_date), str(row.contract)] = float(row.last_price)
+    need = out["forward"].isna()
+    looked = [
+        prices.get((pd.Timestamp(d), str(c)), np.nan) for d, c in zip(out["base_date"], out["contract"], strict=True)
+    ]
+    out["forward"] = out["forward"].where(~need, pd.Series(looked, index=out.index))
+    still = int(out["forward"].isna().sum())
+    if still:
+        logger.warning("attach_forwards: %d quote(s) without a forward (no stored price for the contract that day)",
+                       still)  # fmt: skip
+    return out
+
+
+def implied_vols(quotes: pd.DataFrame, rate: float = 0.0, device: str | None = None) -> pd.DataFrame:
+    """Implied volatility of every quote.
+
+    Args:
+        quotes: Option quotes with ``forward``.
+        rate: Continuously compounded rate where the quotes have no finite ``rate`` column value.
+        device: As in :func:`black76_price`.
+
+    Returns:
+        The quotes plus ``T`` (ACT/365 years), ``k`` (``ln(strike / forward)``), ``iv`` (NaN where undetermined,
+        counted and logged) and ``otm`` (put below the forward, call at or above it).
+    """
+    out = quotes.copy()
+    out["T"] = year_fraction(out["base_date"], out["expiry"])
+    r = out["rate"].where(np.isfinite(out["rate"]), rate) if "rate" in out.columns else rate
+    forward = out["forward"].to_numpy(dtype=float)
+    strike = out["strike"].to_numpy(dtype=float)
+    is_call = (out["kind"] == "C").to_numpy()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out["k"] = np.log(strike / forward)
+    out["iv"] = implied_vol(
+        out["price"].to_numpy(dtype=float), forward, strike, out["T"].to_numpy(), np.asarray(r, dtype=float),
+        is_call=is_call, device=device,
+    )  # fmt: skip
+    out["otm"] = np.where(is_call, strike >= forward, strike < forward)
+    nan = int(out["iv"].isna().sum())
+    if nan:
+        logger.warning("implied_vols: %d of %d quote(s) without an implied vol", nan, len(out))
+    return out

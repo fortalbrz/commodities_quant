@@ -174,3 +174,8 @@ def test_invalid_file_raises(tmp_path, text, match):
     cfg = _write(tmp_path / "c.toml", text)
     with pytest.raises(ConfigError, match=match):
         load_settings(cfg)
+
+
+def test_options_path(tmp_path):
+    settings = load_settings(_write(tmp_path / "c.toml", 'data_dir = "d"\n'))
+    assert settings.options_path("chain") == (tmp_path / "d" / "options" / "chain_iv.parquet").resolve()
