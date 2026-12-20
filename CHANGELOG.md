@@ -27,6 +27,9 @@ First public release.
   futures curves (a seasonal premium per delivery month from every contract with Driscoll-Kraay standard errors, an
   expanding version, the Sørensen two-factor model, constant-maturity PCA); `commodities-quant deseason /
   curve-season`, `POST /v1/deseasonalize` and `POST /v1/curve-seasonality`.
+- **Notebook gallery**: `notebooks/09_gallery.ipynb`, fourteen finished plotly figures (term structures, soybean roll
+  yield, seasonal paths, momentum equity / drawdown / sweep, lead-lag matrix, a Kalman hedge, volatility surface, VaR
+  and a bootstrap fan, deseasonalization, curve PCA), each a small analysis on seed or seeded synthetic data.
 - **Interfaces**: the `commodities-quant` command line (extra `cli`), a local HTTP API on `127.0.0.1` (extra `api`,
   `commodities-quant serve`), and `commodities_quant.services`, the orchestration both share.
 - GPU execution through CuPy (extra `gpu`) wherever a benchmark shows it pays; results do not depend on the device.

@@ -23,7 +23,8 @@ make help                    # every task
 ## Notebooks
 Every feature ships a notebook section. Notebooks are generated, never edited by hand:
 `notebooks/_build/<NN>_<topic>.py` lists cells with `md()` / `code()` (first code cell: `SETUP_CELL`) and calls
-`build()`, which executes it headless in the repo root and saves the outputs. `make nb-02` rebuilds one,
+`build()`, which executes it headless in the repo root and saves the outputs. `make nb-02` rebuilds one (`make nb-09` the chart gallery, whose figures are stored as plotly JSON so
+`tests/test_gallery_notebook.py` can check titles, axis titles and the seed/synthetic tag of each),
 `make notebooks` all; `tests/test_notebooks.py` checks validity, execution, errors, size and local paths. Notebooks
 run offline (fixtures, scratch dir); network cells sit behind `NOTEBOOK_LIVE=1`.
 

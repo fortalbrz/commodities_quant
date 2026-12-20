@@ -36,6 +36,7 @@ Walkthroughs:
  - [`06_http_api`](notebooks/06_http_api.ipynb)
  - [`07_relationships`](notebooks/07_relationships.ipynb)
  - [`08_deseasonalization`](notebooks/08_deseasonalization.ipynb)
+ - [`09_gallery`](notebooks/09_gallery.ipynb): fourteen finished charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
 
 ## Contents
 
