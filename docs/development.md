@@ -69,8 +69,23 @@ root as the driver only). Units: currencies `US$`, `USc`, `R$`; mass `lb kg t st
 `gal bbl`, `MMBtu`, `bu`. Every rule is checked at load time (`ConfigError` / `UnitError`), including that no leg rolls
 before the driver over 2020-2035. `commodities-quant spreads` lists what loaded.
 
+## Adding a signal
+A signal is a pure function `f(panel, ...) -> DataFrame` (dates x assets, the panel's index and columns) in
+`src/commodities_quant/signals/`, exported from `signals/__init__.py`:
+
+- compute on each asset's own rows with `per_asset(values, panel.traded, fn)` and the window kernels of
+  `signals/_windows.py` (`rolling_sum`, `rolling_mean`, `rolling_std`, `shift`; they need 80 % finite values);
+- the score at `t` uses data up to `t` only: add the signal to `SIGNALS` in `tests/test_signals.py`, whose
+  look-ahead test replaces every value after a cut with noise and requires identical scores before it;
+- bad parameters raise `ConfigError` before any work; missing data gives NaN (flat), never an exception.
+
+Positions are `vol_target(ts_sign(score), panel)` or `vol_target(cs_rank(risk_adjust(score, panel), panel), panel)`;
+`backtest` and `performance` take them as they are. The CLI's `backtest` command lists its signals in `SIGNALS`.
+
 ## GPU
 - `uv sync --all-extras` installs CuPy (`gpu` extra, CUDA 13). Check: `uv run python -c "import commodities_quant as cq; print(cq.gpu_available())"`.
 - Tests: GPU parity tests run when a device is usable and skip otherwise; the CPU fallback is always tested with fakes.
 - Write kernels against `xp = array_module(device)`; benchmark GPU paths with `cupyx.profiler.benchmark` (it synchronises)
   on representative sizes and record the result in the spec before keeping a GPU path.
+- Recorded: `uv run python scripts/bench_sweep.py` (momentum sweep, N=20 assets, T=5000 rows, P=256 combinations,
+  end to end, RTX 5060 Ti): CPU 1.41 s, GPU 0.12 s, equal within 1e-9; hence `SWEEP_GPU_PAYS = True`.

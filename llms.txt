@@ -3,7 +3,8 @@
 > Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
 > Runs heavy array work on an NVIDIA GPU (CuPy) whenever one is usable, NumPy otherwise. Alpha: milestones M1a (free data layer: any product
 > from metadata, Yahoo/B3 providers, curves, constant-position backfill, CLI) M1b part 1 (roll schedules, tradable
-> continuous series, roll yield) and M2 (spreads with unit conversion, seasonality, ADF / Engle-Granger / half-life).
+> continuous series, roll yield) M2 (spreads with unit conversion, seasonality, ADF / Engle-Granger / half-life) and M3 (signals, point-in-time
+> backtest with roll costs, performance statistics, GPU-batched momentum sweeps).
 
 Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"`
 (Python >= 3.10); extras `cli`, `stats`, `all`, `gpu`.
@@ -36,6 +37,12 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/stats.py](src/commodities_quant/stats.py): half-life, ADF, Engle-Granger
 - [notebooks/02_rolls_and_carry.ipynb](notebooks/02_rolls_and_carry.ipynb): rolls, continuous series, roll yield
 - [notebooks/03_spreads_and_seasonality.ipynb](notebooks/03_spreads_and_seasonality.ipynb): spreads, seasonality, statistics
+- [src/commodities_quant/panel.py](src/commodities_quant/panel.py): asset panel (unit pnl, rolls, traded mask)
+- [src/commodities_quant/signals/](src/commodities_quant/signals/): momentum, carry, value, seasonal; sign, rank, vol targeting
+- [src/commodities_quant/backtest.py](src/commodities_quant/backtest.py): point-in-time backtest with roll costs
+- [src/commodities_quant/performance.py](src/commodities_quant/performance.py): performance statistics
+- [src/commodities_quant/sweep.py](src/commodities_quant/sweep.py): GPU-batched momentum parameter sweep
+- [notebooks/04_signals_and_backtest.ipynb](notebooks/04_signals_and_backtest.ipynb): signals, backtests, sweeps
 
 ## Optional
 

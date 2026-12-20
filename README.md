@@ -5,12 +5,14 @@
 > Machine-readable docs for LLMs and agents: [`llms.txt`](llms.txt), [`llms-full.txt`](llms-full.txt),
 > [`AGENTS.md`](AGENTS.md).
 
-Status: **alpha, M2 (spreads and seasonality)**. Futures curves for any listed product from free sources (Yahoo,
+Status: **alpha, M3 (signals and backtesting)**. Futures curves for any listed product from free sources (Yahoo,
 B3), a generic constant-position backfill, roll schedules, tradable continuous series, roll yield, spreads with unit
-conversion (crush, crack, FOB premium, calendar), seasonal profiles, mean-reversion statistics and a CLI; the research
+conversion (crush, crack, FOB premium, calendar), seasonal profiles, mean-reversion statistics, carry / momentum / value / seasonal signals, a point-in-time backtest with
+roll costs, performance statistics, GPU-batched parameter sweeps and a CLI; the research
 features arrive milestone by milestone ([roadmap](docs/roadmap.md)). Walkthroughs:
 [`01_data_layer`](notebooks/01_data_layer.ipynb), [`02_rolls_and_carry`](notebooks/02_rolls_and_carry.ipynb),
-[`03_spreads_and_seasonality`](notebooks/03_spreads_and_seasonality.ipynb).
+[`03_spreads_and_seasonality`](notebooks/03_spreads_and_seasonality.ipynb),
+[`04_signals_and_backtest`](notebooks/04_signals_and_backtest.ipynb).
 
 ## Contents
 
@@ -51,6 +53,8 @@ commodities-quant carry ZS                    # annualised roll yield front vs s
 commodities-quant spreads                     # crush, crack321, fob_premium and any config.toml spread
 commodities-quant spread crush --depth 2      # package, value (US$/bu), tradable pnl into data/spreads/
 commodities-quant seasonal crush --by month   # seasonal profile of a spread's pnl (or of a root's log returns)
+commodities-quant backtest momentum ZS ZC crush --lookback 252 --skip 21   # vol-targeted book into data/backtests/
+commodities-quant sweep momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # every combination, GPU-batched
 ```
 
 ```python
@@ -94,6 +98,23 @@ crush = load_spreads()["crush"]  # -1 bu ZS + 44 lb ZM + 11 lb ZL, in US$/bu
 series = spread_series({"ZS": zs_hist, "ZM": zm_hist, "ZL": zl_hist}, crush)  # value, pnl, booked package
 profile = seasonal_profile(series.set_index("base_date")["pnl"], by="month")  # per-year sums across years
 print(half_life(series["value"]))  # rows; vectorised over columns, on the GPU when usable
+```
+
+Signals become positions and a point-in-time backtest: a position decided at the close of `t` earns `t+1`, and a roll
+trades the whole position twice.
+
+```python
+from commodities_quant.backtest import backtest
+from commodities_quant.panel import asset_panel
+from commodities_quant.performance import performance
+from commodities_quant.signals import momentum, ts_sign, vol_target
+from commodities_quant.sweep import momentum_sweep
+
+panel = asset_panel({"ZS": front_zs, "ZC": front_zc, "crush": series})  # continuous series and spreads
+pos = vol_target(ts_sign(momentum(panel, 252, 21)), panel, target=0.10)  # 10 % a year per asset, split by count
+result = backtest(pos, panel, costs={"ZS": 2e-4, "ZC": 2e-4, "crush": 0.005})  # cost per unit traded
+print(performance(result))  # Sharpe, drawdown, turnover, cost drag, from the first held day
+table = momentum_sweep(panel, lookbacks=(63, 126, 252), skips=(0, 21), vol_windows=(20, 60))  # GPU when it pays
 ```
 
 GPU backend:

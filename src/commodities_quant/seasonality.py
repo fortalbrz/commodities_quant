@@ -92,10 +92,21 @@ def expanding_seasonal(increments: pd.Series, by: str = "month", min_years: int 
     Args:
         increments: Additive increments on a DatetimeIndex.
         by: Bucket, as in :func:`seasonal_profile`.
-        min_years: Earlier years required before a value is given (NaN before).
+        min_years: Earlier years required before a value is given (NaN before; ``ConfigError`` if < 1).
 
     Returns:
         Series on the input index.
+    """
+    years, buckets = _keys(increments.index, by)
+    values = lookup_expanding(_expanding_table(increments, by, min_years), buckets, years)
+    return pd.Series(values, index=increments.index, name="seasonal_mean")
+
+
+def _expanding_table(increments: pd.Series, by: str, min_years: int) -> pd.DataFrame:
+    """Bucket x year: mean per-year bucket sum over the years strictly before each column's year.
+
+    Columns are the input's years plus the year after the last one (whose value uses every year of the input).
+    NaN where fewer than ``min_years`` earlier years exist.
 
     Raises:
         ConfigError: If ``min_years < 1``.
@@ -103,14 +114,26 @@ def expanding_seasonal(increments: pd.Series, by: str = "month", min_years: int 
     if min_years < 1:
         raise ConfigError(f"min_years must be >= 1, got {min_years}")
     table = _yearly(increments, by)
-    years, buckets = _keys(increments.index, by)
     if table.empty:
-        return pd.Series(np.nan, index=increments.index, name="seasonal_mean")
-    # For each (bucket, year Y): mean and count over years < Y.
-    sums = table.fillna(0.0).cumsum(axis=1).shift(1, axis=1)
-    counts = table.notna().astype(int).cumsum(axis=1).shift(1, axis=1)
-    known = (sums / counts).where(counts >= min_years)
+        return table
+    cols = [*table.columns, int(max(table.columns)) + 1]
+    sums = table.fillna(0.0).cumsum(axis=1).reindex(columns=cols).shift(1, axis=1)
+    counts = table.notna().astype(int).cumsum(axis=1).reindex(columns=cols).shift(1, axis=1)
+    return (sums / counts).where(counts >= min_years)
+
+
+def lookup_expanding(known: pd.DataFrame, buckets: np.ndarray, years: np.ndarray) -> np.ndarray:
+    """Values of an expanding table at ``(bucket, year)`` keys (NaN where absent).
+
+    Args:
+        known: Table from ``_expanding_table``.
+        buckets: Bucket per key.
+        years: Year per key (ISO year for weeks).
+
+    Returns:
+        Float array.
+    """
+    if known.empty:
+        return np.full(len(buckets), np.nan)
     lookup = known.stack(future_stack=True)
-    keys = pd.MultiIndex.from_arrays([buckets, years])
-    values = lookup.reindex(keys).to_numpy(dtype=float)
-    return pd.Series(values, index=increments.index, name="seasonal_mean")
+    return lookup.reindex(pd.MultiIndex.from_arrays([buckets, years])).to_numpy(dtype=float)

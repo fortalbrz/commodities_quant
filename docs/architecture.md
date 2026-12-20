@@ -35,7 +35,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 |---|---|---|
 | `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError` (→ `UnitError`), `ContractError`, `DependencyError`. | M0, M1a, M2 |
 | `backend.py` | `array_module(device)`, `gpu_available()`, `to_numpy()`; device precedence argument > `COMMODITIES_QUANT_DEVICE` > `auto`. | M0 |
-| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`. | M1a, M1b, M2 |
+| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`. | M1a, M1b, M2, M3 |
 | `config.py` | `Settings` (TOML + env): `data_dir`, `device`, provider options, instruments; `load_settings`. | M1a |
 | `calendars.py` | Exchange holiday calendars `us`, `b3`, `weekdays`. | M1a |
 | `contracts.py` | `ContractSpec`, parametric `ExpiryRule`, `RollRule`, `Mirror`, month codes, symbol templates, listing. | M1a, M1b |
@@ -53,13 +53,24 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `spreads.py`, `spreads.toml` | `SpreadSpec` from metadata (driver leg, coefficients, load-time checks); `spread_series`, `calendar_spread`. | M2 |
 | `seasonality.py` | `seasonal_profile`, `seasonal_paths`, `expanding_seasonal` (earlier years only). | M2 |
 | `stats.py` | `half_life` (masked OLS on `xp`, many columns at once), `adf`, `engle_granger` (statsmodels, `stats` extra). | M2 |
-| `signals/` | Carry, momentum, value, seasonality → score/position panels. | M3 |
-| `backtest.py`, `performance.py` | Vectorised backtest, costs, statistics; parameter sweeps batched on `xp`. | M3 |
+| `panel.py` | `AssetPanel` (unit pnl, rolled, traded) from continuous and spread series; carry over holidays. | M3 |
+| `signals/` | `momentum`, `carry_signal`, `value`, `seasonal_signal`; `ts_sign`, `cs_rank`, `risk_adjust`, `vol_target`; window kernels on `xp`. | M3 |
+| `backtest.py` | Point-in-time backtest: t+1 earnings, roll trades, per-asset costs, gap counting; `_run` kernel on `xp`. | M3 |
+| `performance.py` | `PerformanceStats`, `performance`; `_stats` on `(P, T)` arrays shared with the sweep. | M3 |
+| `sweep.py` | `momentum_sweep`: every (lookback, skip, vol window) at once on `xp`, chunked by memory. | M3 |
 | `options.py` | Black-76 price, Greeks, implied vol on `xp`; vol surfaces. | M4 |
 | `risk.py` | Historical, parametric and Monte Carlo VaR/ES (Monte Carlo on GPU). | M4 |
 | `api.py` | FastAPI app (`api` extra). | M5 |
 
 ## Decisions log
+- 2026-12-19 — Backtests run in unit-pnl space (M3): roots earn their continuous return per unit of notional, spreads
+  their pnl per package, so one engine covers both and positions are units held. A `traded` mask separates a market
+  holiday (position carried, nothing earned) from a data gap (earns 0, counted in `n_missing`, logged). A position
+  decided at the close of `t` earns `t+1`; on a roll row the asset trades `|old| + |new|`. Volatility targeting is per
+  asset and split by the number of assets with a position that day (carried over holidays). An event-driven engine and external backtest libraries were rejected.
+- 2026-12-19 — GPU keep rule (M3): a GPU path is the default only when a recorded end-to-end benchmark wins.
+  `momentum_sweep` (N=20, T=5000, P=256): CPU 1.41 s, GPU 0.12 s, equal within 1e-9 — `SWEEP_GPU_PAYS = True`. A
+  single backtest stays on pandas/NumPy. CuPy lacks `maximum.accumulate`, so the running peak is a log-step scan.
 - 2026-12-19 — CuPy (`gpu` extra, `cupy-cuda13x[ctk]`) is the GPU layer, with NumPy fallback through `array_module` —
   one code path for both devices; RAPIDS/cuDF is not available on native Windows; driver 610 supports CUDA 13.
 - 2026-12-19 — Dependencies only when imported: core is numpy; `cli` (typer) and `gpu` (CuPy) are extras. Each later
