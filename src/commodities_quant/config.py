@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -18,11 +18,12 @@ from commodities_quant.backend import DEVICE_ENV, DEVICES
 from commodities_quant.contracts import ContractSpec
 from commodities_quant.errors import ConfigError
 from commodities_quant.instruments import get_spec, load_instruments, tomllib
+from commodities_quant.spreads import SpreadSpec, get_spread, load_spreads
 
 CONFIG_ENV = "COMMODITIES_QUANT_CONFIG"
 HOME_ENV = "COMMODITIES_QUANT_HOME"
 CONFIG_NAME = "config.toml"
-_KEYS = frozenset({"data_dir", "device", "providers", "instruments"})
+_KEYS = frozenset({"data_dir", "device", "providers", "instruments", "spreads"})
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class Settings:
         instruments: Root -> :class:`ContractSpec`, built-ins merged with the file's ``[instruments]``.
         provider_options: Provider name -> constructor options (``[providers.<name>]``).
         source: The config file read, or None when running on defaults.
+        spreads: Name -> :class:`SpreadSpec`, built-ins merged with the file's ``[spreads]``.
     """
 
     data_dir: Path
@@ -42,6 +44,7 @@ class Settings:
     instruments: Mapping[str, ContractSpec]
     provider_options: Mapping[str, Mapping[str, Any]]
     source: Path | None
+    spreads: Mapping[str, SpreadSpec] = field(default_factory=dict)
 
     def spec(self, root: str) -> ContractSpec:
         """The instrument spec of ``root`` (case-insensitive).
@@ -53,6 +56,29 @@ class Settings:
             The spec (``ContractError`` for an unknown root).
         """
         return get_spec(self.instruments, root)
+
+    def spread(self, name: str) -> SpreadSpec:
+        """The spread ``name`` (case-insensitive).
+
+        Args:
+            name: Spread name, e.g. ``"crush"``.
+
+        Returns:
+            The spread (``ConfigError`` for an unknown name).
+        """
+        return get_spread(self.spreads, name)
+
+    def spread_path(self, name: str, depth: int) -> Path:
+        """Spread series of ``name`` at ``depth``: ``<data_dir>/spreads/<name>_c<depth>.parquet``.
+
+        Args:
+            name: Spread name.
+            depth: Driver roll-cycle depth (1 = front).
+
+        Returns:
+            The parquet path.
+        """
+        return self.data_dir / "spreads" / f"{name.strip().lower()}_c{depth}.parquet"
 
     def history_path(self, root: str) -> Path:
         """Stored curve history of ``root``: ``<data_dir>/curves/<root>_curve_history.parquet``.
@@ -201,12 +227,14 @@ def load_settings(path: str | Path | None = None) -> Settings:
     if unknown:
         raise ConfigError(f"{source}: unknown key(s) {sorted(unknown)} (allowed: {sorted(_KEYS)})")
     providers = _tables(table, "providers")
+    instruments = load_instruments(_tables(table, "instruments"))
     return Settings(
         data_dir=_data_dir(table, source),
         device=_device(table),
-        instruments=load_instruments(_tables(table, "instruments")),
+        instruments=instruments,
         provider_options=MappingProxyType(
             {k: MappingProxyType(v) for k, v in _provider_options(providers, source).items()}
         ),
         source=source,
+        spreads=load_spreads(_tables(table, "spreads"), instruments),
     )

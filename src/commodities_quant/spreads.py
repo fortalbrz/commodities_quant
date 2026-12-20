@@ -1,0 +1,283 @@
+"""Spreads as metadata: legs, units and the package of contracts a spread position holds.
+
+A spread is a table (built-in ``spreads.toml``, or ``[spreads.<name>]`` in ``config.toml``): signed leg quantities per
+one output quantity, an output price unit, and optional roll settings. The first leg **drives**: its roll cycle and
+roll dates decide when the whole package rolls; every other leg takes the first eligible delivery month of its root
+on or after the driver contract's delivery month (a leg on the driver's root may instead sit ``offset`` cycle steps
+later, for calendar spreads and butterflies). Units are converted with :mod:`commodities_quant.units`; a spread that
+mixes currencies or unconvertible quantities is rejected at load, never computed with an assumed factor.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from importlib.resources import files
+from types import MappingProxyType
+from typing import Any
+
+from commodities_quant.contracts import ROLL_CHECK_YEARS, ContractSpec, parse_code, parse_months
+from commodities_quant.errors import ConfigError, ContractError
+from commodities_quant.instruments import load_instruments, tomllib
+from commodities_quant.units import parse_price_unit, price_factor
+
+_KEYS = frozenset({"name", "unit", "legs", "roll_months"})
+_LEG_KEYS = frozenset({"root", "qty", "unit", "months", "offset"})
+
+
+@dataclass(frozen=True)
+class SpreadLeg:
+    """One leg of a spread.
+
+    Attributes:
+        root: Instrument root.
+        qty: Signed quantity of the leg per one output quantity, written in ``unit``.
+        unit: Quantity unit of ``qty``.
+        months: Eligible delivery months (empty = the root's listing).
+        offset: Roll-cycle steps after the driver contract (legs on the driver's root only).
+    """
+
+    root: str
+    qty: float
+    unit: str
+    months: tuple[int, ...] = ()
+    offset: int = 0
+
+
+@dataclass(frozen=True)
+class SpreadSpec:
+    """A validated spread: legs, output unit, driver and coefficients.
+
+    Attributes:
+        name: Table name (lower case).
+        title: Human-readable name.
+        unit: Output price unit.
+        legs: Legs; the first drives.
+        roll_months: Driver cycle override (empty = the driver instrument's roll cycle).
+        specs: Root -> instrument spec of every leg.
+        driver: Driver instrument spec with ``roll_months`` applied.
+        coefficients: Per leg, the multiplier turning its price into output price points.
+    """
+
+    name: str
+    title: str
+    unit: str
+    legs: tuple[SpreadLeg, ...]
+    roll_months: tuple[int, ...]
+    specs: Mapping[str, ContractSpec] = field(repr=False, compare=False)
+    driver: ContractSpec = field(repr=False, compare=False)
+    coefficients: tuple[float, ...] = ()
+
+    def package(self, driver_code: str) -> tuple[str, ...]:
+        """Contracts of every leg when the driver holds ``driver_code``.
+
+        Args:
+            driver_code: A driver contract in the driver's roll cycle.
+
+        Returns:
+            One code per leg, the driver's first.
+
+        Raises:
+            ConfigError: If ``driver_code`` is not a contract of the driver's roll cycle.
+        """
+        try:
+            cid = parse_code(driver_code)
+        except ContractError as exc:
+            raise ConfigError(f"spread {self.name}: {exc}") from None
+        cycle = self.driver.roll_cycle
+        if cid.root != self.driver.root or cid.month not in cycle:
+            raise ConfigError(f"spread {self.name}: {driver_code} is not in the driver's roll cycle")
+        codes = []
+        for leg in self.legs:
+            spec = self.specs[leg.root]
+            if leg.root == self.driver.root:
+                step = cycle.index(cid.month) + leg.offset
+                codes.append(spec.code(cid.year + step // len(cycle), cycle[step % len(cycle)]))
+                continue
+            eligible = leg.months or spec.months
+            later = [m for m in eligible if m >= cid.month]
+            year, month = (cid.year, later[0]) if later else (cid.year + 1, eligible[0])
+            codes.append(spec.code(year, month))
+        return tuple(codes)
+
+
+def _coefficient(i: int, leg: SpreadLeg, spec: ContractSpec, driver: ContractSpec, out: str) -> float:
+    if leg.qty == 0 or not math.isfinite(leg.qty):
+        raise ConfigError(f"leg {i} ({leg.root}): qty must be a non-zero number")
+    if leg.months and not set(leg.months) <= set(spec.months):
+        raise ConfigError(f"leg {i} ({leg.root}): months must be listed months of {leg.root}")
+    if leg.offset < 0 or (leg.offset and leg.root != driver.root):
+        raise ConfigError(f"leg {i} ({leg.root}): offset must be >= 0 and only on the driver root")
+    try:
+        return leg.qty * price_factor(parse_price_unit(spec.unit), leg.unit, parse_price_unit(out))
+    except ConfigError as exc:
+        raise ConfigError(f"leg {i} ({leg.root}): {exc}") from None
+
+
+def _check_rolls(spread: SpreadSpec) -> None:
+    driver = spread.driver
+    for year in ROLL_CHECK_YEARS:
+        for month in driver.roll_cycle:
+            code = driver.code(year, month)
+            roll = driver.roll_date(code)
+            for leg, paired in zip(spread.legs[1:], spread.package(code)[1:], strict=True):
+                if spread.specs[leg.root].roll_date(paired) < roll:
+                    raise ConfigError(
+                        f"leg {leg.root}: {paired} rolls before the driver's {code} ({roll}); the package rolls on "
+                        "the driver's date, so every leg must still be held then"
+                    )
+
+
+def build_spread(
+    name: str,
+    title: str,
+    unit: str,
+    legs: tuple[SpreadLeg, ...],
+    roll_months: tuple[int, ...],
+    instruments: Mapping[str, ContractSpec],
+) -> SpreadSpec:
+    """Validate a spread and compute its driver and coefficients.
+
+    Args:
+        name: Spread name.
+        title: Human-readable name.
+        unit: Output price unit.
+        legs: Legs, the first drives.
+        roll_months: Driver cycle override (empty = the driver's own roll cycle).
+        instruments: Instrument specs.
+
+    Returns:
+        The spread.
+
+    Raises:
+        ConfigError: Prefixed ``spread <name>:`` on an unknown root, bad leg, unit, currency or roll alignment.
+    """
+    try:
+        return _build(name, title, unit, legs, roll_months, instruments)
+    except ConfigError as exc:
+        message = str(exc)
+        prefix = f"spread {name}:"
+        raise ConfigError(message if message.startswith(prefix) else f"{prefix} {message}") from None
+
+
+def _build(
+    name: str,
+    title: str,
+    unit: str,
+    legs: tuple[SpreadLeg, ...],
+    roll_months: tuple[int, ...],
+    instruments: Mapping[str, ContractSpec],
+) -> SpreadSpec:
+    if len(legs) < 2:
+        raise ConfigError("needs at least two legs")
+    missing = [leg.root for leg in legs if leg.root not in instruments]
+    if missing:
+        raise ConfigError(f"unknown root(s) {missing}")
+    specs = MappingProxyType({leg.root: instruments[leg.root] for leg in legs})
+    base = specs[legs[0].root]
+    if roll_months and not set(roll_months) <= set(base.months):
+        raise ConfigError(f"roll_months must be listed months of {base.root}")
+    driver = dataclasses.replace(base, roll_months=roll_months) if roll_months else base
+    coefficients = tuple(_coefficient(i + 1, leg, specs[leg.root], driver, unit) for i, leg in enumerate(legs))
+    spread = SpreadSpec(name, title, unit, legs, roll_months, specs, driver, coefficients)
+    _check_rolls(spread)
+    return spread
+
+
+def _builtin_tables() -> dict[str, Any]:
+    return tomllib.loads(files("commodities_quant").joinpath("spreads.toml").read_text(encoding="utf-8"))
+
+
+def _number(value: object, what: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{what} must be a number, got {value!r}")
+    return float(value)
+
+
+def _leg(i: int, value: object) -> SpreadLeg:
+    if not isinstance(value, Mapping):
+        raise ConfigError(f"leg {i} must be a table {{ root, qty, unit, months?, offset? }}, got {value!r}")
+    unknown = set(value) - _LEG_KEYS
+    if unknown:
+        raise ConfigError(f"leg {i}: unknown key(s) {sorted(unknown)}")
+    if not {"root", "qty", "unit"} <= set(value):
+        raise ConfigError(f"leg {i}: root, qty and unit are required")
+    root, unit, offset = value["root"], value["unit"], value.get("offset", 0)
+    if not isinstance(root, str) or not root.strip() or not isinstance(unit, str) or not unit.strip():
+        raise ConfigError(f"leg {i}: root and unit must be non-empty strings")
+    if isinstance(offset, bool) or not isinstance(offset, int):
+        raise ConfigError(f"leg {i}: offset must be an integer, got {offset!r}")
+    months = parse_months(value["months"]) if "months" in value else ()
+    return SpreadLeg(root.strip().upper(), _number(value["qty"], f"leg {i}: qty"), unit.strip(), months, offset)
+
+
+def _parse(name: str, table: Mapping[str, Any]) -> tuple[str, str, tuple[SpreadLeg, ...], tuple[int, ...]]:
+    unknown = set(table) - _KEYS
+    if unknown:
+        raise ConfigError(f"spread {name}: unknown key(s) {sorted(unknown)}")
+    unit, legs, title = table.get("unit"), table.get("legs"), table.get("name", name)
+    if not isinstance(unit, str):
+        raise ConfigError(f"spread {name}: unit (output price unit, e.g. 'US$/bu') is required")
+    if not isinstance(legs, list):
+        raise ConfigError(f"spread {name}: legs must be a list of {{ root, qty, unit }} tables")
+    if not isinstance(title, str) or not title:
+        raise ConfigError(f"spread {name}: name must be a non-empty string, got {title!r}")
+    parsed = tuple(_leg(i + 1, leg) for i, leg in enumerate(legs))
+    roll_months = parse_months(table["roll_months"]) if "roll_months" in table else ()
+    return title, unit, parsed, roll_months
+
+
+def _spread(name: str, table: Mapping[str, Any], instruments: Mapping[str, ContractSpec]) -> SpreadSpec:
+    try:
+        title, unit, legs, roll_months = _parse(name, table)
+    except ConfigError as exc:
+        message = str(exc)
+        raise ConfigError(message if message.startswith(f"spread {name}:") else f"spread {name}: {message}") from None
+    return build_spread(name, title, unit, legs, roll_months, instruments)
+
+
+def load_spreads(
+    overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    instruments: Mapping[str, ContractSpec] | None = None,
+) -> Mapping[str, SpreadSpec]:
+    """Build every spread: the built-in ``spreads.toml`` merged key by key with ``overrides``.
+
+    Args:
+        overrides: ``[spreads]`` tables from ``config.toml``: name -> keys.
+        instruments: Instrument specs (default: :func:`load_instruments` built-ins).
+
+    Returns:
+        Read-only mapping name (lower case) -> :class:`SpreadSpec`.
+
+    Raises:
+        ConfigError: On an invalid table (unknown key or root, bad unit, legs or roll alignment).
+    """
+    specs = instruments if instruments is not None else load_instruments()
+    tables: dict[str, dict[str, Any]] = {name.lower(): dict(t) for name, t in _builtin_tables().items()}
+    for name, table in (overrides or {}).items():
+        if not isinstance(table, Mapping):
+            raise ConfigError(f"spreads.{name} must be a table, got {table!r}")
+        key = name.strip().lower()
+        tables[key] = {**tables.get(key, {}), **table}
+    return MappingProxyType({name: _spread(name, table, specs) for name, table in tables.items()})
+
+
+def get_spread(spreads: Mapping[str, SpreadSpec], name: str) -> SpreadSpec:
+    """Look a spread up (case-insensitive).
+
+    Args:
+        spreads: Mapping from :func:`load_spreads`.
+        name: Spread name.
+
+    Returns:
+        The spread.
+
+    Raises:
+        ConfigError: If the name is unknown.
+    """
+    try:
+        return spreads[name.strip().lower()]
+    except KeyError:
+        raise ConfigError(f"unknown spread {name!r} (known: {', '.join(sorted(spreads))})") from None
