@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import importlib
 import logging
 from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
@@ -20,8 +21,8 @@ import typer
 from commodities_quant import __version__, services
 from commodities_quant.backfill import backfill_files
 from commodities_quant.config import Settings, load_settings
-from commodities_quant.contracts import MONTH_CODES, ContractSpec
-from commodities_quant.errors import BackendError, ConfigError, ContractError, DataNotFoundError
+from commodities_quant.contracts import ContractSpec
+from commodities_quant.errors import BackendError, ConfigError, ContractError, DataNotFoundError, DependencyError
 from commodities_quant.fetch import fetch_history
 from commodities_quant.options import load_option_quotes
 from commodities_quant.providers import PROVIDERS
@@ -120,10 +121,6 @@ def _sessions(spec: ContractSpec, first: dt.date, last: dt.date) -> list[dt.date
     """
     days = (first + dt.timedelta(days=i) for i in range((last - first).days + 1))
     return [d for d in days if spec.is_session(d)]
-
-
-def _months(spec: ContractSpec) -> str:
-    return "".join(MONTH_CODES[m] for m in spec.months)
 
 
 @app.callback(invoke_without_command=True)
@@ -340,27 +337,8 @@ def spread(
 @app.command()
 def spreads(config: Config = None) -> None:
     """List the configured spreads (built-ins plus config.toml)."""
-    settings = _settings(config)
-
-    def legs(s: SpreadSpec) -> str:
-        return ", ".join(
-            f"{leg.qty:+g} {leg.unit} {leg.root}" + (f" (+{leg.offset})" if leg.offset else "") for leg in s.legs
-        )
-
-    table = pd.DataFrame(
-        [
-            {
-                "name": s.name,
-                "title": s.title,
-                "unit": s.unit,
-                "legs": legs(s),
-                "driver cycle": "".join(MONTH_CODES[m] for m in s.driver.roll_cycle),
-            }
-            for s in sorted(settings.spreads.values(), key=lambda s: s.name)
-        ]
-    )
     with pd.option_context("display.max_colwidth", None):
-        typer.echo(table.to_string(index=False))
+        typer.echo(services.spreads_table(_settings(config)).to_string(index=False))
 
 
 @app.command()
@@ -517,23 +495,7 @@ def show(
 @app.command()
 def instruments(config: Config = None) -> None:
     """List the configured instruments (built-ins plus config.toml)."""
-    settings = _settings(config)
-    table = pd.DataFrame(
-        [
-            {
-                "root": s.root,
-                "name": s.name,
-                "exchange": s.exchange,
-                "months": _months(s),
-                "unit": s.unit,
-                "currency": s.currency,
-                "providers": ", ".join(s.providers),
-                "backfill": s.backfill,
-            }
-            for s in sorted(settings.instruments.values(), key=lambda s: s.root)
-        ]
-    )
-    typer.echo(table.to_string(index=False))
+    typer.echo(services.instruments_table(_settings(config)).to_string(index=False))
 
 
 @app.command("iv")
@@ -628,6 +590,28 @@ def risk_command(
             typer.echo(f"  {res.method:12s} VaR {res.var:,.2f}  ES {res.es:,.2f}  ({res.n_scenarios} scenarios)")
     if all(res.note for res in results):
         raise typer.Exit(1)
+
+
+@app.command("serve")
+def serve_command(
+    port: Annotated[int, typer.Option(help="Port on 127.0.0.1 (the server never binds another address).")] = 8765,
+    config: Config = None,
+) -> None:
+    """Serve the HTTP API on 127.0.0.1 (needs the ``api`` extra); Ctrl+C stops it."""
+    settings = _settings(config)
+    try:
+        api = importlib.import_module("commodities_quant.api")
+    except DependencyError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"serving http://{api.HOST}:{port} (docs at /docs); Ctrl+C stops")
+    try:
+        api.serve(port=port, settings=settings)
+    except (OSError, SystemExit) as exc:
+        if isinstance(exc, SystemExit) and not exc.code:
+            return
+        typer.echo(f"could not serve on {api.HOST}:{port} (port in use? see the log)")
+        raise typer.Exit(1) from None
 
 
 def main() -> None:

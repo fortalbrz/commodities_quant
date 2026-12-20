@@ -38,11 +38,15 @@ dependencies = [
 
 [project.optional-dependencies]
 cli = ["typer>=0.12"]
-all = ["commodities-quant[cli,stats]"]
+all = ["commodities-quant[cli,stats,api]"]
 # NVIDIA GPU (CUDA 13, driver >= 580). Not in `all`; skipped on macOS (no CuPy wheels). `[ctk]` bundles the CUDA runtime libraries.
 gpu = ["cupy-cuda13x[ctk]>=14.2; sys_platform != 'darwin'"]
 stats = [
     "statsmodels>=0.15",
+]
+api = [
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
 ]
 
 [dependency-groups]
@@ -52,6 +56,7 @@ dev = [
     "ruff>=0.5.0",
     "pyrefly>=0.1.0",
     "nbformat>=5.11.1",
+    "httpx>=0.27",
 ]
 notebooks = [
     "ipykernel>=7.3.0",

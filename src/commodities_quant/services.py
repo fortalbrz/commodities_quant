@@ -20,6 +20,7 @@ from commodities_quant.backtest import BacktestResult, backtest
 from commodities_quant.carry import roll_yield
 from commodities_quant.config import Settings
 from commodities_quant.continuous import continuous_series
+from commodities_quant.contracts import MONTH_CODES
 from commodities_quant.errors import ConfigError, DataNotFoundError
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
@@ -75,6 +76,61 @@ class SeasonalView:
     label: str
     unit: str
     profile: pd.DataFrame
+
+
+def instruments_table(settings: Settings) -> pd.DataFrame:
+    """The configured instruments, one row per root, sorted.
+
+    Args:
+        settings: Configuration.
+
+    Returns:
+        Columns ``root, name, exchange, months, unit, currency, providers, backfill``.
+    """
+    return pd.DataFrame(
+        [
+            {
+                "root": s.root,
+                "name": s.name,
+                "exchange": s.exchange,
+                "months": "".join(MONTH_CODES[m] for m in s.months),
+                "unit": s.unit,
+                "currency": s.currency,
+                "providers": ", ".join(s.providers),
+                "backfill": s.backfill,
+            }
+            for s in sorted(settings.instruments.values(), key=lambda s: s.root)
+        ]
+    )
+
+
+def spreads_table(settings: Settings) -> pd.DataFrame:
+    """The configured spreads, one row per name, sorted.
+
+    Args:
+        settings: Configuration.
+
+    Returns:
+        Columns ``name, title, unit, legs, driver cycle``.
+    """
+
+    def legs(s: SpreadSpec) -> str:
+        return ", ".join(
+            f"{leg.qty:+g} {leg.unit} {leg.root}" + (f" (+{leg.offset})" if leg.offset else "") for leg in s.legs
+        )
+
+    return pd.DataFrame(
+        [
+            {
+                "name": s.name,
+                "title": s.title,
+                "unit": s.unit,
+                "legs": legs(s),
+                "driver cycle": "".join(MONTH_CODES[m] for m in s.driver.roll_cycle),
+            }
+            for s in sorted(settings.spreads.values(), key=lambda s: s.name)
+        ]
+    )
 
 
 def _window(frame: pd.DataFrame, start: Any = None, end: Any = None) -> pd.DataFrame:
