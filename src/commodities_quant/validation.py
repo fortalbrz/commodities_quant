@@ -16,6 +16,7 @@ configuration errors raise.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 from dataclasses import dataclass
@@ -701,4 +702,120 @@ def bootstrap_ci(
         n_boot=n_boot,
         mean_block=block,
         n_obs=n,
+    )
+
+
+# --- probability of backtest overfitting -----------------------------------------------------------------------------
+
+#: Most blocks :func:`pbo` accepts (``C(20, 10) = 184 756`` combinations).
+MAX_BLOCKS = 20
+
+_TIE = 1e-12  # Sharpe ratios closer than this share a rank
+
+
+@dataclass(frozen=True)
+class PBOResult:
+    """Probability of backtest overfitting by combinatorially symmetric cross-validation (CSCV).
+
+    Attributes:
+        pbo: Share of the combinations in which the in-sample best trial ranks in the lower half out of sample
+            (``logit <= 0``); about 0.5 when no trial has skill, near 0 when the best one keeps its rank.
+        prob_loss: Share of the combinations in which the in-sample best trial loses money out of sample.
+        logits: ``ln(w / (1 - w))`` of the relative out-of-sample rank ``w`` of the in-sample best trial, per
+            combination.
+        is_sharpe: Its per-period Sharpe ratio in sample, per combination.
+        oos_sharpe: Its per-period Sharpe ratio out of sample, per combination.
+        n_combinations: ``C(n_blocks, n_blocks / 2)``.
+        n_blocks: Blocks the sample was cut into.
+        n_trials: Trials ranked.
+    """
+
+    pbo: float
+    prob_loss: float
+    logits: np.ndarray
+    is_sharpe: np.ndarray
+    oos_sharpe: np.ndarray
+    n_combinations: int
+    n_blocks: int
+    n_trials: int
+
+
+def _pooled_sharpe(s1: Any, s2: Any, count: int, xp: ModuleType) -> Any:
+    """Per-period Sharpe ratio from the sum and the sum of squares of ``count`` returns (NaN without variance)."""
+    mean = s1 / count
+    var = (s2 - count * mean**2) / (count - 1.0)
+    ok = var > 0
+    return xp.where(ok, mean / xp.sqrt(xp.where(ok, var, 1.0)), xp.nan)
+
+
+def pbo(
+    returns: pd.DataFrame, n_blocks: int = 16, device: str | None = None, max_bytes: int = _BYTES_BUDGET
+) -> PBOResult:
+    """Probability of backtest overfitting (Bailey, Borwein, Lopez de Prado and Zhu 2017).
+
+    The common sample (the rows where every trial is finite; flat trials are left out) loses its leading
+    ``n % n_blocks`` rows and is cut into ``n_blocks`` equal contiguous blocks. For every way of choosing half of
+    them as the in-sample set, the trial with the best pooled Sharpe ratio in sample is ranked among all trials out of
+    sample (ascending: rank 1 is the worst; ties share the mean rank), ``w = rank / (K + 1)``, and
+    ``PBO = share(ln(w / (1 - w)) <= 0)``. With an odd number of trials the median rank gives a logit of exactly 0, so
+    noise yields ``(K + 1) / (2 K)``, slightly above 0.5. Fewer than 2 usable trials or fewer than ``2 * n_blocks`` rows
+    give NaN (logged).
+
+    Args:
+        returns: Daily net returns, one column per trial.
+        n_blocks: Even number of blocks, 4 to :data:`MAX_BLOCKS`.
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`VALIDATION_GPU_PAYS` else ``"cpu"``.
+        max_bytes: Memory budget of one chunk of combinations.
+
+    Returns:
+        The result.
+
+    Raises:
+        ConfigError: If ``n_blocks`` is odd, below 4 or above :data:`MAX_BLOCKS`.
+    """
+    if n_blocks < 4 or n_blocks % 2 or n_blocks > MAX_BLOCKS:
+        raise ConfigError(f"n_blocks must be even, from 4 to {MAX_BLOCKS}, got {n_blocks}")
+    sample = _common_sample(returns)
+    n, k = sample.values.shape
+    count = math.comb(n_blocks, n_blocks // 2)
+    if k < 2 or n < 2 * n_blocks:
+        logger.warning("pbo: %d usable trial(s) and %d row(s) for %d blocks; the result is NaN", k, n, n_blocks)
+        nan, none = math.nan, np.empty(0)
+        return PBOResult(nan, nan, none, none, none, count, n_blocks, k)
+    xp = _resolve(device)
+    m = n // n_blocks
+    blocks = sample.values[n - m * n_blocks :].reshape(n_blocks, m, k)
+    s1, s2 = xp.asarray(blocks.sum(axis=1)), xp.asarray((blocks**2).sum(axis=1))
+    tot1, tot2 = s1.sum(axis=0), s2.sum(axis=0)
+    half = n_blocks // 2
+    combos = np.array(list(itertools.combinations(range(n_blocks), half)))
+    step = max(1, max_bytes // (64 * k))
+    logits, ins, oos = [], [], []
+    for first in range(0, count, step):
+        chosen = combos[first : first + step]
+        mask = np.zeros((len(chosen), n_blocks))
+        mask[np.arange(len(chosen))[:, None], chosen] = 1.0
+        w = xp.asarray(mask)
+        a1, a2 = w @ s1, w @ s2
+        sr_in = _pooled_sharpe(a1, a2, half * m, xp)
+        sr_out = _pooled_sharpe(tot1 - a1, tot2 - a2, half * m, xp)
+        pick = xp.argmax(xp.where(xp.isfinite(sr_in), sr_in, -xp.inf), axis=1)
+        rows = xp.arange(len(chosen))
+        chosen_out = sr_out[rows, pick]
+        less = (sr_out < chosen_out[:, None] - _TIE).sum(axis=1)
+        same = (xp.abs(sr_out - chosen_out[:, None]) <= _TIE).sum(axis=1)  # includes the pick itself
+        omega = (less + (same + 1.0) / 2.0) / (k + 1.0)
+        logits.append(to_numpy(xp.log(omega / (1.0 - omega))))
+        ins.append(to_numpy(sr_in[rows, pick]))
+        oos.append(to_numpy(chosen_out))
+    lg, is_s, oos_s = np.concatenate(logits), np.concatenate(ins), np.concatenate(oos)
+    return PBOResult(
+        pbo=float(np.mean(lg <= 0)),
+        prob_loss=float(np.mean(oos_s < 0)),
+        logits=lg,
+        is_sharpe=is_s,
+        oos_sharpe=oos_s,
+        n_combinations=count,
+        n_blocks=n_blocks,
+        n_trials=k,
     )
