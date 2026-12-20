@@ -23,8 +23,12 @@ written.
   Engle-Granger (`stats` extra); RB and HO built in; CLI `spread / spreads / seasonal`; notebook 03.
   Spec: [spreads](superpowers/specs/2026-12-19-spreads-seasonality-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-spreads-seasonality.md).
-- [ ] **M3 — Signals and backtesting**: carry, momentum, value and seasonality signals; vectorised backtester with a cost
-  model, performance statistics, GPU-batched parameter sweeps.
+- [x] **M3 — Signals and backtesting**: asset panel over roots and spreads (traded mask); momentum, carry, value and
+  seasonal signals (own-row windows, no look-ahead); sign, rank, risk-adjust and vol targeting; point-in-time backtest
+  with per-asset and roll costs; performance statistics; GPU-batched momentum sweep (x11 on the benchmark); CLI
+  `backtest / sweep`; notebook 04.
+  Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
 - [ ] **M4 — Options and risk**: Black-76 prices, Greeks and implied vol (vectorised on `xp`); vol surfaces; historical,
   parametric and Monte Carlo VaR/ES (Monte Carlo on GPU).
 - [ ] **M5 — Interfaces and release**: CLI commands and FastAPI service as thin shells; docs; PyPI build.

@@ -2,12 +2,13 @@
 
 <summary>
 Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-Status: alpha, milestone M2 (spreads and seasonality). Implemented today: the CPU/GPU compute backend, the error
+Status: alpha, milestone M3 (signals and backtesting). Implemented today: the CPU/GPU compute backend, the error
 hierarchy, metadata-driven products (any root from instruments.toml / config.toml), free providers (Yahoo, B3, B3
 mirror, CSV), Parquet storage, the curve service, the generic proxy backfill, roll schedules, tradable continuous
-series, roll yield, units, spreads (metadata-driven, tradable pnl), seasonality, half-life / ADF / Engle-Granger and
-the CLI. Planned: docs/architecture.md, docs/roadmap.md. Walkthroughs: notebooks/01_data_layer.ipynb,
-notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb.
+series, roll yield, units, spreads (metadata-driven, tradable pnl), seasonality, half-life / ADF / Engle-Granger, signals,
+the point-in-time backtest, performance statistics, the GPU-batched momentum sweep and the CLI. Planned: docs/architecture.md, docs/roadmap.md. Walkthroughs: notebooks/01_data_layer.ipynb,
+notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
+notebooks/04_signals_and_backtest.ipynb.
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
 </summary>
 
@@ -76,6 +77,7 @@ Settings(data_dir, device, instruments, provider_options, source)   frozen
   .carry_path(root) -> data_dir/carry/<root>_carry.parquet
   .spreads {name: SpreadSpec}   .spread(name) -> SpreadSpec (ConfigError "unknown spread")
   .spread_path(name, depth) -> data_dir/spreads/<name>_c<depth>.parquet
+  .backtest_path(name) -> data_dir/backtests/<name>.parquet
 
 # --- storage and models (storage.py, models.py) ---
 HISTORY_COLUMNS = (base_date datetime64[ns], contract str, maturity datetime64[ns], last_price float64)
@@ -174,6 +176,54 @@ adf(x, regression="c", autolag="AIC") -> AdfResult(stat, pvalue, lags, nobs, cri
 engle_granger(y, x) -> CointResult(stat, pvalue, critical, beta, alpha, residual, half_life)   hedge y = alpha + beta x
   Degenerate input (< 10 finite/common values, a constant series) -> NaN result (empty residual), logged, never raised.
   adf / engle_granger need the `stats` extra; without it DependencyError (also ImportError) naming commodities-quant[stats].
+
+# --- asset panel (panel.py) ---
+AssetPanel(pnl, rolled, traded, kinds): frozen; date x asset frames on the union of the assets' dates (index base_date).
+  pnl = unit pnl: a root's continuous `ret` (kind "return", per unit of notional) or a spread's `pnl` (kind "price",
+  per package in the spread's unit). traded = the asset has a row that day (False = market holiday, carried over);
+  traded with NaN pnl = a data gap (counted, logged). rolled = the held contract changed that row.
+asset_panel(frames) -> AssetPanel: frames {name: continuous_series or spread_series output}; None / empty / frames
+  without ret or pnl are logged and skipped; duplicate dates keep the last row (logged).
+carry_untraded(frame, traded): last value of each asset's own rows carried over its non-traded rows.
+
+# --- signals (signals/) --- score at t uses data up to t only; windows count each asset's OWN rows;
+# a window needs >= 80 % finite values (MIN_FRACTION), else NaN.
+momentum(panel, lookback=252, skip=21): sum of unit pnl over rows t-lookback+1 .. t-skip (ConfigError unless
+  0 <= skip < lookback).
+carry_signal(roll_yields, panel, window=1): {root: roll_yield output} on the panel's dates, rolling mean over
+  `window` own rows; assets without a roll yield are NaN (logged).
+value(panel, lookback=1260, half_window=63): mean cumulative pnl over a centred window `lookback` rows ago minus
+  today's cumulative pnl (positive = cheap); ConfigError unless 0 <= half_window < lookback.
+seasonal_signal(panel, by="month", min_years=3): mean, over strictly earlier years, of the bucket of the NEXT session
+  (t + 1 business day); NaN before min_years.
+ts_sign(score): sign, NaN kept.   cs_rank(score): ranks per date mapped to [-1, 1] and demeaned (NaN with < 2 scores).
+rolling_sigma(panel, window=60): daily std of unit pnl (ddof 1).   risk_adjust(score, panel, window=60): score / sigma
+  (use before cs_rank when roots and spreads are mixed).
+vol_target(raw, panel, target=0.10, window=60): raw / (sigma * sqrt(252)) * target / n_active, n_active = assets with
+  a position (carried over holidays); zero sigma -> NaN (flat). ConfigError: target <= 0, window < 2.
+
+# --- backtest (backtest.py) ---
+backtest(positions, panel, costs=None) -> BacktestResult(frame, held)
+  frame columns base_date, gross, cost, net, turnover, n_assets, n_missing.  Position decided at the close of t earns
+  t+1 (held[t] = pos[t-1]); positions change only on traded rows; NaN position = flat. Trade = |pos[t] - held[t]|, or
+  |held[t]| + |pos[t]| on a roll row (close old, open new). cost = sum(trade * costs[asset]); costs per unit traded,
+  in the asset's pnl unit (roots: fraction of notional, 2e-4 = 2 bp; spreads: price units per package). A held,
+  traded asset without pnl contributes 0 and is counted in n_missing (logged). ConfigError: positions for an asset not
+  in the panel, a negative or non-finite cost, a cost for an unknown asset.
+
+# --- performance (performance.py) ---
+PERIODS_PER_YEAR = 252
+performance(result | net Series) -> PerformanceStats(n_days, ann_return, ann_vol, sharpe, sortino, max_drawdown,
+  calmar, hit_rate, skew, turnover, cost_drag): from the first row with a held position (a Series: its first finite
+  value). Additive returns: drawdown on the cumulative sum, peak floored at 0. Zero vol / zero drawdown -> NaN ratio;
+  < 2 days -> NaN fields (logged). turnover and cost_drag are annual (x 252); NaN for a bare Series.
+
+# --- sweep (sweep.py) ---
+momentum_sweep(panel, lookbacks, skips=(21,), vol_windows=(60,), target=0.10, costs=None, device=None,
+  max_bytes=2**30) -> DataFrame SWEEP_COLUMNS = (lookback, skip, vol_window, *performance fields), one row per valid
+  combination in grid order: vol_target(ts_sign(momentum)) backtested, all combinations at once on xp, equal to the
+  pandas path within 1e-9. skip >= lookback combinations are skipped (logged). SWEEP_GPU_PAYS = True (benchmark
+  N=20, T=5000, P=256: CPU 1.41 s, GPU 0.12 s), so device=None runs on "auto".
 </python_api>
 
 <cli>
@@ -191,6 +241,13 @@ commodities-quant spreads [--config F]   name, title, unit, legs, driver cycle
 commodities-quant spread NAME [--depth 1] [--config F] [--output F]   -> spread_path (1 when a leg has no stored history)
 commodities-quant seasonal TARGET [--by month|week|dayofyear] [--depth 1] [--config F] [--input F]
   TARGET = a spread name (its pnl) or a root (front continuous log returns); prints the profile
+commodities-quant backtest SIGNAL ASSET... [--lookback N] [--skip 21] [--target 0.10] [--vol-window 60] [--cost-bps 2]
+  [--by month] [--min-years 3] [--depth 1] [--config F] [--output F]   -> backtest_path(SIGNAL); prints the statistics
+  SIGNAL = momentum | carry | value | seasonal; ASSET = roots and/or spread names; positions = vol_target(ts_sign(score));
+  roots cost --cost-bps of notional per unit traded, spreads 0. An asset without data is skipped (1 if none has data).
+commodities-quant sweep momentum ASSET... [--lookbacks 63,126,252] [--skips 21] [--vol-windows 60] [--target 0.10]
+  [--cost-bps 2] [--device cpu|gpu|auto] [--depth 1] [--config F] [--output F]   -> backtest_path("momentum_sweep");
+  prints the table sorted by Sharpe (2 when no combination is valid)
 Exit codes: 0 ok, 1 nothing fetched / file missing / save failed, 2 bad arguments or configuration.
 </cli>
 
