@@ -98,3 +98,5 @@ source = ["commodities_quant"]
 [tool.pyrefly]
 project-includes = ["src/**/*.py", "tests/**/*.py"]
 search-path = ["src", "."]
+# CuPy is the optional `gpu` extra: absent in CI and on most machines (its import is guarded at runtime).
+ignore-missing-imports = ["cupy", "cupy.*", "cupyx", "cupyx.*"]
