@@ -33,7 +33,8 @@ from commodities_quant.stats import MIN_PAIRS
 
 logger = logging.getLogger(__name__)
 
-#: The GPU pays for the lead-lag matrix (False until benchmarked on an idle GPU).
+#: The GPU pays for the lead-lag matrix. 2026-12-20, idle RTX 5060 Ti, 30 x 5000, lag 10: CPU 0.120 s, GPU 0.102 s
+#: (x1.2), a tie, so False.
 LEADLAG_GPU_PAYS = False
 #: Largest AR order tried when prewhitening.
 MAX_ORDER = 10

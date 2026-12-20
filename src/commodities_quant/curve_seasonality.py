@@ -41,7 +41,8 @@ from commodities_quant.errors import ConfigError, DependencyError
 
 logger = logging.getLogger(__name__)
 
-#: The GPU pays for the per-date projections (False until benchmarked on an idle GPU).
+#: The GPU pays for the per-date projections. 2026-12-20, idle RTX 5060 Ti, 10 years of CL: seasonal_premium x1.1,
+#: expanding_premium x1.2, ties, so False.
 CURVE_SEASON_GPU_PAYS = False
 #: Memory budget of one chunk of dates (results do not depend on it).
 CURVE_SEASON_MAX_BYTES = 2**28

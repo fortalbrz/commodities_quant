@@ -39,7 +39,8 @@ HEDGE_METHODS = ("ols", "dols", "fmols", "ccr", "johansen")
 HEDGE_TRENDS = ("n", "c", "ct")
 #: Columns a Johansen system accepts (the reach of the Osterwald-Lenum critical-value tables).
 JOHANSEN_MAX_SERIES = 12
-#: The GPU pays for the Johansen bootstrap (False until benchmarked on an idle GPU).
+#: The GPU pays for the Johansen bootstrap. 2026-12-20, idle RTX 5060 Ti, 4 x 2500, 999 replicates: CPU 0.867 s,
+#: GPU 3.597 s (x0.2), so False.
 JOHANSEN_GPU_PAYS = False
 #: Memory budget of one chunk of bootstrap replicates (results do not depend on it).
 JOHANSEN_MAX_BYTES = 2**28

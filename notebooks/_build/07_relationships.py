@@ -159,7 +159,7 @@ CELLS = [
 
     **What.** `lead_lag_matrix(returns)` gives the best lag, its correlation, its Šidák p-value and the lead-lag ratio
     of every pair at once: after prewhitening each column, the cross-products of all pairs at one lag are one matrix
-    product, batched on the GPU when it pays (`LEADLAG_GPU_PAYS` stays False until benchmarked on an idle GPU). Entry
+    product, batched on the GPU when it pays (`LEADLAG_GPU_PAYS` stays False: benchmarked on an idle GPU, a tie). Entry
     [i, j] reads "i leads j by that many rows". Planted: `a` leads `b` by 2 and `c` by 4, `e` follows `b` by 1 (so
     `a` leads `e` by 3), `d` is independent.
     """),
