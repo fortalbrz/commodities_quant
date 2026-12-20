@@ -25,7 +25,6 @@
     "pdf": "off",
     "peer-review": "off",
     "playwright-cli": "off",
-    "ponytail": "off",
     "ponytail-audit": "off",
     "ponytail-debt": "off",
     "ponytail-gain": "off",
