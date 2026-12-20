@@ -103,7 +103,9 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
   revalued in full with sticky-strike vols, one currency per book (no FX). Monte Carlo draws each block of 65,536
   paths from its own `SeedSequence` stream on the host, so results do not depend on the memory budget or the
   device; the GPU only revalues. GPU defaults (`OPTIONS_GPU_PAYS`, `MC_GPU_PAYS`) follow the M3 keep rule: a
-  recorded benchmark (`scripts/bench_options.py`) must win end to end.
+  recorded benchmark (`scripts/bench_options.py`) must win end to end. It did (2026-12-20, idle RTX 5060 Ti):
+  10^6 implied vols x17, Monte Carlo 100 000 paths x26, so both are True; `OPTIONS_GPU_MIN_SIZE` rose to 131,072
+  because `implied_vol` is slower on the GPU at 65,536 quotes.
 - 2026-12-19 — Backtests run in unit-pnl space (M3): roots earn their continuous return per unit of notional, spreads
   their pnl per package, so one engine covers both and positions are units held. A `traded` mask separates a market
   holiday (position carried, nothing earned) from a data gap (earns 0, counted in `n_missing`, logged). A position

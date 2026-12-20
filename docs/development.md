@@ -130,6 +130,10 @@ Positions are `vol_target(ts_sign(score), panel)` or `vol_target(cs_rank(risk_ad
   on representative sizes and record the result in the spec before keeping a GPU path.
 - Recorded: `uv run python scripts/bench_sweep.py` (momentum sweep, N=20 assets, T=5000 rows, P=256 combinations,
   end to end, RTX 5060 Ti): CPU 1.41 s, GPU 0.12 s, equal within 1e-9; hence `SWEEP_GPU_PAYS = True`.
+- Recorded: `uv run python scripts/bench_options.py` (idle RTX 5060 Ti, host in / host out, best of 3): `implied_vol` on
+  10^6 quotes CPU 28.04 s, GPU 1.65 s (x17, equal within 1e-10); `monte_carlo_var` 100 000 paths x 210 positions
+  CPU 50.97 s, GPU 1.97 s (x26, equal within 1e-9); hence `OPTIONS_GPU_PAYS = MC_GPU_PAYS = True`. `implied_vol`
+  crosses over near 10^5 quotes (65 536: CPU 0.53 s, GPU 0.83 s), so `OPTIONS_GPU_MIN_SIZE = 131_072`.
 
 ## Releasing
 - The version lives only in `src/commodities_quant/__init__.py` (`__version__`); hatch reads it. Add the release's

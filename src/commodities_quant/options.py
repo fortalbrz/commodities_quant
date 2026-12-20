@@ -24,10 +24,13 @@ from commodities_quant.special import norm_cdf, norm_pdf
 logger = logging.getLogger(__name__)
 
 #: Whether the recorded benchmark (``scripts/bench_options.py``) found the GPU faster end to end for host inputs.
-OPTIONS_GPU_PAYS = False
+#: 2026-12-20, idle RTX 5060 Ti, best of 3 after a warm-up: implied_vol on 10^6 quotes CPU 28.04 s, GPU 1.65 s
+#: (x17.0, equal within 1e-10).
+OPTIONS_GPU_PAYS = True
 
-#: Smallest broadcast size sent to the GPU when ``device=None`` and :data:`OPTIONS_GPU_PAYS`.
-OPTIONS_GPU_MIN_SIZE = 65_536
+#: Smallest broadcast size sent to the GPU when ``device=None`` and :data:`OPTIONS_GPU_PAYS`. implied_vol crosses over
+#: near 10^5 quotes (65 536: CPU 0.53 s, GPU 0.83 s; 131 072: CPU 2.81 s, GPU 0.86 s); pricing wins from 65 536.
+OPTIONS_GPU_MIN_SIZE = 131_072
 
 GREEKS = ("delta", "gamma", "vega", "theta", "rho")
 
