@@ -161,6 +161,35 @@ class ExpiryRule:
             raise ConfigError(f"expiry rule month_offset must be within +-12, got {self.month_offset}")
 
 
+@dataclass(frozen=True)
+class RollRule:
+    """When a position leaves a contract: at the close of its roll date.
+
+    Exactly one of ``rule`` (any :class:`ExpiryRule` kind, evaluated on the contract's month) or ``before_expiry``
+    (``n`` sessions before the contract's last trading day; ``0`` holds it to expiry) is set.
+    """
+
+    rule: ExpiryRule | None = None
+    before_expiry: int | None = None
+
+    def __post_init__(self) -> None:
+        """Validate that exactly one form is given.
+
+        Raises:
+            ConfigError: When both or neither are set, or ``before_expiry`` is negative.
+        """
+        if (self.rule is None) == (self.before_expiry is None):
+            raise ConfigError("roll needs exactly one of a rule or before_expiry")
+        if self.before_expiry is not None and self.before_expiry < 0:
+            raise ConfigError(f"roll before_expiry must be >= 0, got {self.before_expiry}")
+
+
+#: Roll used when an instrument has no ``roll`` key: five sessions before the last trading day.
+DEFAULT_ROLL = RollRule(before_expiry=5)
+#: Contract years over which every roll date is checked against its expiry when a spec is built (no clock).
+ROLL_CHECK_YEARS = range(2020, 2036)
+
+
 def _session_predicate(calendar: str) -> Callable[[dt.date], bool]:
     try:
         return CALENDARS[calendar]
@@ -243,6 +272,8 @@ class ContractSpec:
         backfill: Whether the proxy backfill applies (needs a regular listing).
         position_prefix: Label prefix of constant positions (``SB`` -> ``SB01``); empty means the root.
         mirror: Optional cross-listing that can be converted into this product.
+        roll: When positions leave each contract (:class:`RollRule`; default five sessions before expiry).
+        roll_months: Months held by continuous series and carry (a subset of ``months``); empty means ``months``.
     """
 
     root: str
@@ -258,6 +289,8 @@ class ContractSpec:
     backfill: bool = True
     position_prefix: str = ""
     mirror: Mirror | None = None
+    roll: RollRule = DEFAULT_ROLL
+    roll_months: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate and normalise the fields.
@@ -276,6 +309,37 @@ class ContractSpec:
         object.__setattr__(self, "providers", tuple(self.providers))
         if not self.position_prefix:
             object.__setattr__(self, "position_prefix", self.root)
+        object.__setattr__(self, "roll_months", tuple(self.roll_months))
+        if not set(self.roll_months) <= set(self.months) or list(self.roll_months) != sorted(set(self.roll_months)):
+            raise ConfigError(f"{self.root}: roll_months must be distinct listed months in ascending order")
+        for year in ROLL_CHECK_YEARS:
+            for month in self.roll_cycle:
+                code = self.code(year, month)
+                if self.roll_date(code) > self.maturity(code):
+                    raise ConfigError(f"{self.root}: roll of {code} falls after its expiry ({self.maturity(code)})")
+
+    @property
+    def roll_cycle(self) -> tuple[int, ...]:
+        """Months held by continuous series: ``roll_months`` or, when empty, every listed month.
+
+        Returns:
+            Ascending months.
+        """
+        return self.roll_months or self.months
+
+    def roll_date(self, code: str) -> dt.date:
+        """Session at whose close a position leaves the contract ``code``.
+
+        Args:
+            code: Contract code of this root.
+
+        Returns:
+            The roll date (a session, on or before the contract's expiry).
+        """
+        cid = self.contract(code)
+        if self.roll.rule is not None:
+            return expiry_date(self.roll.rule, self.calendar, cid.year, cid.month)
+        return _sessions_back(self.maturity(code), self.roll.before_expiry or 0, _session_predicate(self.calendar))
 
     def is_session(self, day: dt.date) -> bool:
         """Whether the instrument's exchange holds a session on ``day``.

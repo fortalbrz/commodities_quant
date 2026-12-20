@@ -16,7 +16,7 @@ from importlib.resources import files
 from types import MappingProxyType
 from typing import Any
 
-from commodities_quant.contracts import ContractSpec, ExpiryRule, Mirror, parse_months
+from commodities_quant.contracts import DEFAULT_ROLL, ContractSpec, ExpiryRule, Mirror, RollRule, parse_months
 from commodities_quant.errors import ConfigError, ContractError
 
 if sys.version_info >= (3, 11):
@@ -25,7 +25,7 @@ else:  # pragma: no cover - exercised on Python 3.10 only
     import tomli as tomllib
 
 _REQUIRED = ("exchange", "calendar", "months", "expiry", "unit")
-_OPTIONAL = ("name", "currency", "symbols", "providers", "backfill", "position_prefix", "mirror")
+_OPTIONAL = ("name", "currency", "symbols", "providers", "backfill", "position_prefix", "mirror", "roll", "roll_months")
 _RULE_KEYS = frozenset({"rule", "day", "n", "month_offset", "n_if_holiday"})
 _MIRROR_KEYS = frozenset({"root", "factor", "tick"})
 
@@ -66,6 +66,32 @@ def _expiry(root: str, value: object) -> ExpiryRule:
         raise ConfigError(f"{root}: {exc}") from None
 
 
+def _roll(root: str, value: object) -> RollRule:
+    if value is None:
+        return DEFAULT_ROLL
+    if not isinstance(value, Mapping) or not value:
+        raise ConfigError(
+            f"{root}: roll must be a table, {{ before_expiry = n }} or an expiry-rule table; got {value!r}"
+        )
+    if "before_expiry" in value:
+        if set(value) != {"before_expiry"}:
+            raise ConfigError(f"{root}: roll takes before_expiry alone, got {sorted(value)}")
+        return RollRule(before_expiry=_int(root, "roll before_expiry", value["before_expiry"]))
+    try:
+        return RollRule(rule=_expiry(root, value))
+    except ConfigError as exc:
+        raise ConfigError(f"{root}: roll: {exc}") from None
+
+
+def _roll_months(root: str, value: object) -> tuple[int, ...]:
+    if value is None:
+        return ()
+    try:
+        return parse_months(value)
+    except ConfigError as exc:
+        raise ConfigError(f"{root}: roll_months: {exc}") from None
+
+
 def _symbols(root: str, value: object) -> dict[str, str]:
     if not isinstance(value, Mapping):
         raise ConfigError(f"{root}: symbols must be a table of provider = template")
@@ -102,6 +128,8 @@ def _spec(root: str, table: Mapping[str, Any]) -> ContractSpec:
             providers=_providers(root, table.get("providers", [])),
             backfill=backfill,
             position_prefix=_str(root, "position_prefix", table.get("position_prefix", root)),
+            roll=_roll(root, table.get("roll")),
+            roll_months=_roll_months(root, table.get("roll_months")),
         )
     except ConfigError as exc:
         message = str(exc)

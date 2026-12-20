@@ -16,6 +16,9 @@
 #   backfill         whether the proxy backfill applies (needs a regular listing; default true)
 #   position_prefix  label of constant positions, e.g. "SB" -> SB01, SB02 ... (default: the root)
 #   mirror           { root, factor, tick? }: a cross-listing converted into this product (price = mirror * factor)
+#   roll             when positions leave each contract: an expiry-rule table, or { before_expiry = n } (n sessions
+#                    before the last trading day); default { before_expiry = 5 }
+#   roll_months      months held by continuous series and carry, e.g. "NX" (default: every listed month)
 #
 # Expiry rules (counted in sessions of `calendar`; `month` = contract month + month_offset)
 #   { rule = "business_days_before", day, n, month_offset = 0, n_if_holiday? }
@@ -38,6 +41,8 @@ currency = "USD"
 expiry = { rule = "business_days_before", day = 15, n = 1 }
 symbols = { yahoo = "{root}{month}{yy}.CBT" }
 providers = ["yahoo", "b3_mirror"]
+# Roll before first notice day (last business day of the month before delivery): fifth-last session of that month.
+roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }
 position_prefix = "SB"
 # B3 mini soybean SJC is ZS in US$ per 60 kg bag with 27.216 kg per bushel: ZS (USc/bu) = SJC * 100 * 27.216 / 60.
 # Rounding to the 0.25 c tick recovers the exact CME settlement (fitted on 2958 SJC/ZS pairs).
@@ -87,6 +92,8 @@ unit = "USc/bu"
 expiry = { rule = "business_days_before", day = 15, n = 1 }
 symbols = { yahoo = "{root}{month}{yy}.CBT" }
 providers = ["yahoo"]
+# Roll before first notice day (last business day of the month before delivery): fifth-last session of that month.
+roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }
 
 [ZW]
 name = "Chicago SRW wheat"
@@ -98,6 +105,8 @@ unit = "USc/bu"
 expiry = { rule = "business_days_before", day = 15, n = 1 }
 symbols = { yahoo = "{root}{month}{yy}.CBT" }
 providers = ["yahoo"]
+# Roll before first notice day (last business day of the month before delivery): fifth-last session of that month.
+roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }
 
 [KC]
 name = "Coffee C"
@@ -110,6 +119,8 @@ unit = "USc/lb"
 expiry = { rule = "business_days_before_month_end", n = 8 }
 symbols = { yahoo = "{root}{month}{yy}.NYB" }
 providers = ["yahoo"]
+# Roll before first notice (about seven sessions before the first business day of the delivery month).
+roll = { rule = "business_days_before_month_end", n = 9, month_offset = -1 }
 
 [SB]
 name = "Sugar No. 11"
@@ -147,3 +158,56 @@ unit = "US$/MMBtu"
 expiry = { rule = "business_days_before", day = 1, n = 3 }
 symbols = { yahoo = "{root}{month}{yy}.NYM" }
 providers = ["yahoo"]
+
+# --- Soybean meal, soybean oil, gold (added 2026-12-19, M1b) --------------------------------------------------------
+# Rule text from CFTC-hosted exchange filings (cmegroup.com refused automated access). No published 2025-2027 last
+# trading dates were found, so tests pin dates computed from the quoted rules. First notice is not stated in the
+# chapters; the roll leaves in the month before delivery.
+
+[ZM]
+name = "Soybean meal"
+exchange = "CBOT"
+calendar = "us"
+# 13102: "regularly conducted in eight months - September, October, December, January, March, May, July, and August."
+months = "FHKNQUVZ"
+unit = "US$/st"  # 100 tons (2,000 pounds per ton); tick "ten cents ($.10) per ton"
+# 13102.G: "No trades in Soybean Meal futures deliverable in the current month shall be made after the business day
+# preceding the 15th calendar day of that month." (CBOT Submission 26-519, Exhibit D, rule text as of 2026-12-11:
+# https://www.cftc.gov/filings/orgrules/rules11252659839.pdf)
+expiry = { rule = "business_days_before", day = 15, n = 1 }
+symbols = { yahoo = "{root}{month}{yy}.CBT" }
+providers = ["yahoo"]
+roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }
+
+[ZL]
+name = "Soybean oil"
+exchange = "CBOT"
+calendar = "us"
+# 12102: same eight months as soybean meal.
+months = "FHKNQUVZ"
+unit = "USc/lb"  # 60,000 lbs; tick "1/100th of one cent per pound"
+# 12102.G: "No trades in soybean oil futures deliverable in the current month shall be made after the business day
+# preceding the 15th calendar day of that month." (same filing as ZM)
+expiry = { rule = "business_days_before", day = 15, n = 1 }
+symbols = { yahoo = "{root}{month}{yy}.CBT" }
+providers = ["yahoo"]
+roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }
+
+[GC]
+name = "Gold"
+exchange = "COMEX"
+calendar = "us"
+# 113: "(3) each February, April, August and October falling within a 23-month period ... (4) each June and December
+# falling within a 72-month period" — the regular cycle; the current and next two calendar months are also listed but
+# left out here (thin spot months).
+months = "GJMQVZ"
+unit = "US$/ozt"  # 100 troy ounces; "Prices shall be quoted in dollars and cents per troy ounce."
+# 113102.E: "No trades in Gold futures deliverable in the current month shall be made after the third last business
+# day of that month." (2013 COMEX filing:
+# https://cftc.gov/stellent/groups/public/@rulesandproducts/documents/ifdocs/rul062013nymexandcomex003.pdf;
+# corroborated 2024: https://cftc.gov/filings/ptc/ptc12092410790.pdf)
+expiry = { rule = "business_days_before_month_end", n = 2 }
+symbols = { yahoo = "{root}{month}{yy}.CMX" }
+providers = ["yahoo"]
+# Delivery "on any business day beginning on the first business day of the delivery month": roll in the month before.
+roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }

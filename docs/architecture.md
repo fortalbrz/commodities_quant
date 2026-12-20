@@ -35,16 +35,19 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 |---|---|---|
 | `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError`, `ContractError`. | M0, M1a |
 | `backend.py` | `array_module(device)`, `gpu_available()`, `to_numpy()`; device precedence argument > `COMMODITIES_QUANT_DEVICE` > `auto`. | M0 |
-| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`. | M1a |
+| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`. | M1a, M1b |
 | `config.py` | `Settings` (TOML + env): `data_dir`, `device`, provider options, instruments; `load_settings`. | M1a |
 | `calendars.py` | Exchange holiday calendars `us`, `b3`, `weekdays`. | M1a |
-| `contracts.py` | `ContractSpec`, parametric `ExpiryRule`, `Mirror`, month codes, symbol templates, listing. | M1a |
+| `contracts.py` | `ContractSpec`, parametric `ExpiryRule`, `RollRule`, `Mirror`, month codes, symbol templates, listing. | M1a, M1b |
 | `instruments.py`, `instruments.toml` | Built-in product metadata and the override merge. | M1a |
 | `models.py`, `storage.py` | History schema, sentinel results, schema-checked atomic Parquet, merge. | M1a |
 | `providers/` | `Provider` / `HistorySource` protocols; Yahoo, B3, B3 mirror, CSV; registry. | M1a |
 | `providers/<vendor>.py` | Paid providers (Bloomberg, LSEG, Databento), lazy SDK import, own extra. | M1b |
 | `fetch.py` | Priority fetch across a root's providers. | M1a |
-| `curves.py` | `CurveService` (curve snapshots, histories). Roll schedules, continuous series, carry, roll yield: M1b. | M1a, M1b |
+| `curves.py` | `CurveService` (curve snapshots, histories). | M1a |
+| `rolls.py` | `held_contract`, `held_contracts`, `roll_schedule`: which contract a rolled position holds. | M1b |
+| `continuous.py` | `continuous_series`: booked contract, its price and own return, chart-only adjusted levels. | M1b |
+| `carry.py` | `roll_yield`: annualised ln(F_near / F_far) along the held cycle. | M1b |
 | `backfill.py` | Proxy backfill into constant positions `<prefix>01..nn`. | M1a |
 | `spreads.py`, `seasonality.py`, `stats.py` | Spreads with unit conversion; seasonal profiles; ADF, Engle-Granger, half-life (`stats` extra). | M2 |
 | `signals/` | Carry, momentum, value, seasonality → score/position panels. | M3 |
@@ -62,5 +65,9 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
   protocol from `config.toml`, each in its own extra.
 - 2026-12-19 — Products are metadata, not code: `instruments.toml` + `config.toml [instruments]` give root, listing
   months, calendar, expiry rule, unit, symbols and provider priority; soybeans were only the first worked example.
+- 2026-12-19 — Rolls are metadata (M1b): a `roll` rule (expiry-style, or `before_expiry = n`; default 5 sessions) and
+  optional `roll_months` per instrument. Volume/open-interest rolls were rejected: they need data the free sources lack
+  and make the schedule depend on prices. Tradable returns are the booked contract's own returns; back-adjusted
+  levels are for charts only and break at a missing price instead of being filled.
 - 2026-12-19 — Expiry rules are parametric (`business_days_before`, `business_days_before_month_end`, `day_of_month`)
   and pinned by tests to published exchange dates and to the maturities stored in the seed data.

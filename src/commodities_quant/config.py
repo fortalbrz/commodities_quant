@@ -30,7 +30,7 @@ class Settings:
     """Resolved configuration.
 
     Attributes:
-        data_dir: Absolute directory holding ``curves/`` and ``backfill/``.
+        data_dir: Absolute directory holding ``curves/``, ``backfill/``, ``continuous/`` and ``carry/``.
         device: ``auto``, ``cpu`` or ``gpu`` (``COMMODITIES_QUANT_DEVICE`` overrides the file).
         instruments: Root -> :class:`ContractSpec`, built-ins merged with the file's ``[instruments]``.
         provider_options: Provider name -> constructor options (``[providers.<name>]``).
@@ -75,6 +75,29 @@ class Settings:
             The parquet path.
         """
         return self.data_dir / "backfill" / f"{root.strip().lower()}_backfilled.parquet"
+
+    def continuous_path(self, root: str, depth: int) -> Path:
+        """Continuous series of ``root`` at ``depth``: ``<data_dir>/continuous/<root>_c<depth>.parquet``.
+
+        Args:
+            root: Product root.
+            depth: Roll-cycle depth (1 = front).
+
+        Returns:
+            The parquet path.
+        """
+        return self.data_dir / "continuous" / f"{root.strip().lower()}_c{depth}.parquet"
+
+    def carry_path(self, root: str) -> Path:
+        """Roll yields of ``root``: ``<data_dir>/carry/<root>_carry.parquet``.
+
+        Args:
+            root: Product root.
+
+        Returns:
+            The parquet path.
+        """
+        return self.data_dir / "carry" / f"{root.strip().lower()}_carry.parquet"
 
 
 def _locate(path: str | Path | None) -> Path | None:

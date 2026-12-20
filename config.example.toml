@@ -24,6 +24,7 @@
 # --- Instruments: add a product or override keys of a built-in one (see instruments.toml in the package) ---------
 # [instruments.ZS]           # override one key; the others keep their built-in values
 # providers = ["yahoo", "b3_mirror", "csv"]
+# roll_months = "NX"         # continuous series hold only July and November
 #
 # [instruments.ZR]           # a new product: no code needed
 # name = "Rough rice"
@@ -34,3 +35,4 @@
 # expiry = { rule = "business_days_before", day = 15, n = 1 }
 # symbols = { yahoo = "{root}{month}{yy}.CBT" }
 # providers = ["yahoo"]
+# roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }   # or { before_expiry = 5 } (default)

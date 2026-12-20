@@ -18,12 +18,14 @@ import typer
 
 from commodities_quant import __version__
 from commodities_quant.backfill import backfill_files
+from commodities_quant.carry import roll_yield
 from commodities_quant.config import Settings, load_settings
+from commodities_quant.continuous import continuous_series
 from commodities_quant.contracts import MONTH_CODES, ContractSpec
 from commodities_quant.errors import ConfigError, ContractError
 from commodities_quant.fetch import fetch_history
 from commodities_quant.providers import PROVIDERS
-from commodities_quant.storage import load_frame, load_history, merge_history, save_history
+from commodities_quant.storage import load_frame, load_history, merge_history, save_frame, save_history
 
 #: Calendar days fetched back from ``--end`` when no history is stored yet and ``--start`` is omitted.
 DEFAULT_SPAN_DAYS = 30
@@ -34,6 +36,8 @@ app = typer.Typer(add_completion=False, help="Commodity futures research toolkit
 
 Root = Annotated[str, typer.Argument(help="Product root, e.g. ZS, KC, CL (case-insensitive).")]
 Config = Annotated[Path | None, typer.Option("--config", help="config.toml (default: discovery, see the docs).")]
+Input = Annotated[Path | None, typer.Option("--input", help="History parquet (default: the stored history).")]
+Output = Annotated[Path | None, typer.Option(help="Parquet to write (default: under data_dir).")]
 
 
 def _today() -> dt.date:
@@ -211,6 +215,84 @@ def backfill(
         f"{result['base_date'].min().date()}..{result['base_date'].max().date()}"
     )
     typer.echo(f"proxy rule: same delivery month one year earlier, {len(spec.months)} positions closer")
+
+
+def _span(frame: pd.DataFrame) -> str:
+    return f"{frame['base_date'].min().date()}..{frame['base_date'].max().date()}"
+
+
+def _actual_input(source: Path) -> pd.DataFrame:
+    frame = load_frame(source)
+    if frame.empty:
+        typer.echo(f"no data in {source} (missing or unreadable file)")
+        raise typer.Exit(1)
+    return frame
+
+
+def _write(frame: pd.DataFrame, target: Path, spec: ContractSpec, source: Path, value: str) -> None:
+    if frame.empty or frame[value].isna().all():
+        typer.echo(f"nothing written: no usable {spec.root} {value} from {source} (see the log)")
+        raise typer.Exit(1)
+    if not save_frame(frame, target):
+        typer.echo(f"could not save {target} (see the log)")
+        raise typer.Exit(1)
+
+
+@app.command()
+def continuous(
+    product: Root,
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth: 1 = front, 2 = next, ...")] = 1,
+    config: Config = None,
+    input_path: Input = None,
+    output: Output = None,
+) -> None:
+    """Tradable continuous series: the held contract per date, its price, its own return and chart-only levels."""
+    settings, spec = _load(config, product)
+    source = input_path if input_path is not None else settings.history_path(spec.root)
+    target = output if output is not None else settings.continuous_path(spec.root, depth)
+    frame = _actual_input(source)
+    try:
+        result = continuous_series(frame, spec, depth=depth)
+    except ContractError as exc:
+        _fail(str(exc))
+    _write(result, target, spec, source, "price")
+    last = result.iloc[-1]
+    gaps = int(result["ret"].iloc[1:].isna().sum())
+    typer.echo(
+        f"wrote {len(result)} rows to {target}: {_span(result)}, "
+        f"{int(result['rolled'].sum())} roll(s), {gaps} NaN return(s)"
+    )
+    typer.echo(
+        f"last: {last['contract']} at {last['price']:g} {spec.unit} [{spec.currency}] on {last['base_date'].date()}"
+    )
+
+
+@app.command()
+def carry(
+    product: Root,
+    near: Annotated[int, typer.Option(help="Near contract's roll-cycle depth.")] = 1,
+    far: Annotated[int, typer.Option(help="Far contract's roll-cycle depth (> near).")] = 2,
+    config: Config = None,
+    input_path: Input = None,
+    output: Output = None,
+) -> None:
+    """Annualised roll yield ln(F_near / F_far) * 365.25 / days per date (positive = backwardation)."""
+    settings, spec = _load(config, product)
+    source = input_path if input_path is not None else settings.history_path(spec.root)
+    target = output if output is not None else settings.carry_path(spec.root)
+    frame = _actual_input(source)
+    try:
+        result = roll_yield(frame, spec, near=near, far=far)
+    except ContractError as exc:
+        _fail(str(exc))
+    _write(result, target, spec, source, "roll_yield")
+    last = result.iloc[-1]
+    typer.echo(
+        f"wrote {len(result)} rows to {target}: {_span(result)}, {int(result['roll_yield'].isna().sum())} NaN row(s)"
+    )
+    typer.echo(
+        f"last: {last['near']}/{last['far']} roll yield {last['roll_yield']:+.2%} a year on {last['base_date'].date()}"
+    )
 
 
 @app.command()

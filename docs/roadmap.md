@@ -10,8 +10,13 @@ written.
   generic proxy backfill into constant positions; CLI `fetch / backfill / show / instruments`; notebook 01.
   Spec: [free-data layer](superpowers/specs/2026-12-19-free-data-layer-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-free-data-layer.md).
-- [ ] **M1b — Paid providers and rolls**: Bloomberg / LSEG / Databento providers behind the same protocol (each its own
-  extra, lazy SDK import); roll schedules, continuous series (difference/ratio adjusted), carry and roll yield.
+- [~] **M1b — Rolls and paid providers**.
+  - [x] Part 1, rolls: roll rules as metadata (`roll`, `roll_months`), held contract and roll schedule, tradable
+    continuous series (ratio/difference-adjusted levels for charts), roll yield; ZM, ZL, GC built in; CLI
+    `continuous / carry`; notebook 02. Spec: [rolls](superpowers/specs/2026-12-19-rolls-continuous-carry-design.md) ·
+    plan: [plan](superpowers/plans/2026-12-19-rolls-continuous-carry.md).
+  - [ ] Part 2, paid providers: Bloomberg / LSEG / Databento behind the same protocol (each its own extra, lazy SDK
+    import). Waits for the author's choice of vendor.
 - [ ] **M2 — Spreads and seasonality**: calendar, inter-commodity, crack/crush spreads with unit conversion; seasonal
   profiles; ADF, Engle-Granger and half-life (`stats` extra).
 - [ ] **M3 — Signals and backtesting**: carry, momentum, value and seasonality signals; vectorised backtester with a cost
