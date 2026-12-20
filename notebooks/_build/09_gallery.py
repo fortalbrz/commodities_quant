@@ -559,6 +559,115 @@ CELLS = [
     options earn their time decay; its 5-95 % band is wide (about -9,300 to +11,700 after 20 days) and hides the
     long left tail that the histogram shows.
     """),
+    # ---------------------------------------------------------------------------------------------------------------
+    md("""
+    ---
+    ## 6. Deseasonalization  *(synthetic, seeded)*
+
+    **Question.** What is left of a price once its calendar pattern is removed, and does the curve's shape change
+    when the premium of each delivery month is taken out?
+
+    **Why synthetic.** Both patterns are planted, so the figures can be checked against the truth: a random walk with
+    two harmonics (and holes in the data), and a corn-like curve with a premium by delivery month.
+
+    **Reading the figures.** The first has three rows: the series as observed, the fitted seasonal against the
+    truth, and the series with the seasonal removed. The second shows the loadings of the first three principal
+    components of the curve (level, slope, curvature) before (dotted) and after (solid) removing the premium.
+    """),
+    code("""
+    from commodities_quant.contracts import listed_contracts, parse_code
+    from commodities_quant.curve_seasonality import seasonal_pca, seasonal_premium
+    from commodities_quant.deseasonalize import harmonic_seasonal, seasonal_at
+    from commodities_quant.instruments import load_instruments
+
+    rng = np.random.default_rng(1)
+    bdays = pd.bdate_range("2015-01-01", periods=6 * 261)
+    u = (bdays - pd.Timestamp("2000-01-01")).days.to_numpy() / 365.25
+    truth = 0.05 * np.cos(2 * np.pi * u) + 0.03 * np.sin(4 * np.pi * u)
+    walk = np.cumsum(0.002 * rng.standard_normal(len(bdays)))
+    series = pd.Series(4.0 + walk + truth, index=bdays, name="x")
+    keep = (rng.random(len(bdays)) > 0.10) & ~((bdays.year == 2017) & (bdays.month == 3))  # holes, a missing March
+    gappy = series[keep]
+    sfit = harmonic_seasonal(gappy.to_frame())
+    print(f"{len(gappy)} of {len(bdays)} days kept; harmonics chosen by BIC: {int(sfit.harmonics['x'])}")
+    """),
+    code("""
+    # (m) A series, its fitted seasonal against the truth, and the adjusted series.
+    seasonal = seasonal_at(sfit, gappy.index)["x"]
+    adjusted = gappy - seasonal
+    truth_s = pd.Series(truth, index=bdays)[keep]
+    fig = psub.make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06,
+                             subplot_titles=("Observed (log price)", "Seasonal: fitted against the truth",
+                                             "Adjusted = observed - seasonal"))
+    fig.add_trace(go.Scatter(x=gappy.index, y=gappy, line=dict(width=1.2, color=COLORS[0]), name="observed",
+                             showlegend=False, connectgaps=False), row=1, col=1)
+    fig.add_trace(go.Scatter(x=truth_s.index, y=truth_s, line=dict(width=3, color=GREY, dash="dot"), name="truth"),
+                  row=2, col=1)
+    fig.add_trace(go.Scatter(x=seasonal.index, y=seasonal, line=dict(width=1.6, color=COLORS[1]), name="fitted"),
+                  row=2, col=1)
+    fig.add_trace(go.Scatter(x=adjusted.index, y=adjusted, line=dict(width=1.2, color=COLORS[2]), name="adjusted",
+                             showlegend=False), row=3, col=1)
+    fig.update_yaxes(title_text="Log price", row=1, col=1)
+    fig.update_yaxes(title_text="Seasonal (log)", row=2, col=1)
+    fig.update_yaxes(title_text="Log price", row=3, col=1)
+    fig.update_xaxes(title_text="Date", row=3, col=1)
+    fig.update_layout(title="A seasonal hidden in a random walk, found in calendar time despite holes "
+                            "(synthetic, seeded)", hovermode="x unified")
+    show(fig, 640)
+    """),
+    code("""
+    # (n) Curve PCA: loadings before (dotted) and after (solid) removing the delivery-month premium.
+    ZC = load_instruments()["ZC"]
+    PLANTED = {3: 0.02, 5: 0.03, 7: 0.01, 9: -0.04, 12: -0.02}  # premium by delivery month (log)
+
+
+    def simulate_curve(spec, years=4, premium=None, seed=0, noise=0.002, start="2019-01-02"):
+        \"\"\"Stored-format history with a planted premium by delivery month (every contract with 0 < tau <= 2).\"\"\"
+        premium, g = premium or {}, np.random.default_rng(seed)
+        dates = pd.bdate_range(start, periods=261 * years)
+        level = 4.6 + np.cumsum(0.01 * g.standard_normal(len(dates)))
+        slope = 0.05 + np.cumsum(0.002 * g.standard_normal(len(dates)))
+        out = []
+        for i, day in enumerate(dates):
+            for code in listed_contracts(day.date(), 3 * len(spec.months), spec):
+                maturity = pd.Timestamp(spec.maturity(code))
+                tau = (maturity - day).days / 365.25
+                if 0 < tau <= 2.0:
+                    log_price = (level[i] + slope[i] * tau + premium.get(parse_code(code).month, 0.0)
+                                 + noise * g.standard_normal())
+                    out.append((day, code, maturity, float(np.exp(log_price))))
+        return pd.DataFrame(out, columns=["base_date", "contract", "maturity", "last_price"])
+
+
+    corn = simulate_curve(ZC, premium=PLANTED, seed=0)
+    premium_fit = seasonal_premium(corn, ZC)
+    pca = seasonal_pca(corn, ZC, premium_fit.premium)
+    names = {0: "level", 1: "slope", 2: "curvature"}
+    fig = psub.make_subplots(rows=1, cols=3, shared_yaxes=True, horizontal_spacing=0.04, subplot_titles=[
+        f"{names[i]}: {pca.explained_raw.iloc[i]:.1%} raw, {pca.explained_adjusted.iloc[i]:.1%} adjusted"
+        for i in range(3)])
+    for i in range(3):
+        col = pca.loadings_raw.columns[i]
+        sign = np.sign(pca.loadings_adjusted[col].iloc[0] * pca.loadings_raw[col].iloc[0]) or 1.0  # align the signs
+        fig.add_trace(go.Scatter(x=pca.tenors, y=sign * pca.loadings_raw[col], mode="lines+markers",
+                                 line=dict(color=COLORS[1], dash="dot", width=2.2), name="raw",
+                                 showlegend=i == 0, legendgroup="raw"), row=1, col=i + 1)
+        fig.add_trace(go.Scatter(x=pca.tenors, y=pca.loadings_adjusted[col], mode="lines+markers",
+                                 line=dict(color=COLORS[0], width=2.6), name="deseasonalized",
+                                 showlegend=i == 0, legendgroup="adj"), row=1, col=i + 1)
+    fig.update_xaxes(title_text="Tenor (years)")
+    fig.update_yaxes(title_text="Loading", row=1, col=1)
+    fig.update_layout(title="Curve PCA: removing the delivery-month premium trims the curvature factor "
+                            "(synthetic, seeded)", hovermode="x unified")
+    show(fig, 440)
+    print(pd.DataFrame({"raw": pca.explained_raw, "deseasonalized": pca.explained_adjusted}).head(3).round(4))
+    """),
+    md("""
+    **What to see.** The fitted seasonal follows the planted curve through the missing March and the random holes,
+    and the adjusted series is the random walk without the yearly wave. In the curve, the first two components
+    barely move (94.9 % to 95.3 % and 1.6 % for the second), while the third (curvature) gives up part of its share,
+    1.06 % to 0.90 %, once the delivery-month premium is removed, because a fixed tenor picks the premium up as it rolls through the delivery months.
+    """),
 ]
 
 
