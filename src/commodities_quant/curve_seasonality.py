@@ -114,10 +114,14 @@ def curve_points(history: pd.DataFrame, spec: ContractSpec, max_tau: float = 2.0
     return out.sort_values(["base_date", "tau"], kind="stable").reset_index(drop=True)
 
 
-def _basis(spec: ContractSpec, basis: str, harmonics: int) -> tuple[np.ndarray, np.ndarray]:
-    """Basis per month (12 x q) and the months listed by ``spec``."""
+def _basis(
+    spec: ContractSpec, basis: str, harmonics: int, observed: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Basis per month (12 x q) and the months it reports: listed by ``spec`` (and, for dummies, ``observed``)."""
     listed = np.array(sorted(spec.months))
     if basis == "months":
+        if observed is not None:  # a month never seen on a usable date is not identified: no dummy, NaN premium
+            listed = listed[np.isin(listed, observed)]
         dummies = (_MONTHS[:, None] == listed[None, :]).astype(float)
         # orthonormal contrasts orthogonal to the ones vector: full rank, and the premium sums to zero by construction
         # (the per-date level absorbs the ones direction; a pseudo-inverse would invert its rounding noise)
@@ -235,9 +239,8 @@ def seasonal_premium(
     problem = _problem(basis, harmonics, min_contracts, max_tau, se_lags)
     if problem:
         raise ConfigError(problem)
-    month_basis, listed = _basis(spec, basis, harmonics)
     points = curve_points(history, spec, max_tau)
-    days, y, tau, z, mask, skipped = _panel(points, month_basis, min_contracts)
+    days, y, tau, onehot, mask, skipped = _panel(points, np.eye(12), min_contracts)
     if skipped:
         logger.warning(
             "seasonal premium: %d date(s) with fewer than %d contracts or a single delivery month skipped",
@@ -246,6 +249,8 @@ def seasonal_premium(
     if not len(days):
         logger.warning("seasonal premium: no usable curve date; NaN result")
         return _nan_fit(basis, 0, skipped)
+    month_basis, listed = _basis(spec, basis, harmonics, _MONTHS[onehot.sum(axis=(0, 1)) > 0])
+    z = onehot @ month_basis
     xp = array_module(_device(device))
     ry, rz = _project(*(xp.asarray(a) for a in (y, tau, z, mask)))
     ztz = to_numpy(xp.einsum("dcq,dcr->qr", rz, rz))
@@ -333,7 +338,8 @@ def expanding_premium(
     month_basis, listed = _basis(spec, basis, harmonics)
     points = curve_points(history, spec, max_tau)
     all_days = pd.DatetimeIndex(np.unique(points["base_date"].to_numpy()))
-    days, y, tau, z, mask, _ = _panel(points, month_basis, min_contracts)
+    days, y, tau, onehot, mask, _ = _panel(points, np.eye(12), min_contracts)
+    z = onehot @ month_basis
     q = month_basis.shape[1]
     ztz, zty = np.zeros((len(days), q, q)), np.zeros((len(days), q))
     xp = array_module(_device(device))
@@ -350,6 +356,9 @@ def expanding_premium(
     premium = coef @ month_basis.T
     premium[:, ~np.isin(_MONTHS, listed)] = np.nan
     premium[before < min_dates] = np.nan
+    if basis == "months":  # a month not yet seen on a usable date is not identified
+        seen = np.concatenate([np.zeros((1, 12)), np.cumsum(onehot.sum(axis=1), axis=0)])[before]
+        premium[seen == 0] = np.nan
     return pd.DataFrame(premium, index=all_days.rename("base_date"), columns=pd.Index(_MONTHS, name="month"))
 
 

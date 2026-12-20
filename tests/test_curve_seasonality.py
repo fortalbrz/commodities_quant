@@ -299,3 +299,14 @@ def test_pca_too_few_rows_nan(caplog) -> None:
     assert pca.explained_raw.isna().all()
     assert pca.loadings_adjusted.isna().all(axis=None)
     assert "seasonal pca" in caplog.text
+
+
+def test_unobserved_months_are_nan() -> None:
+    history = seasonal_history(ZC, years=2, premium=PLANTED, seed=15)
+    kept = history[history["contract"].str[2].isin(["H", "U", "Z"])]  # no K or N contracts
+    fit = cs.seasonal_premium(kept, ZC)
+    assert fit.premium[[5, 7]].isna().all()
+    assert fit.se[[5, 7]].isna().all()
+    assert fit.premium[[3, 9, 12]].notna().all()
+    assert fit.premium[[3, 9, 12]].sum() == pytest.approx(0.0, abs=1e-12)
+    assert fit.premium[9] - fit.premium[3] == pytest.approx(PLANTED[9] - PLANTED[3], abs=0.006)

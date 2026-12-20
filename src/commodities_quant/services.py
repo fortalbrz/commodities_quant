@@ -31,6 +31,16 @@ from commodities_quant.cointegration import (
 from commodities_quant.config import Settings
 from commodities_quant.continuous import continuous_series
 from commodities_quant.contracts import MONTH_CODES
+from commodities_quant.curve_seasonality import BASES, seasonal_premium, sorensen
+from commodities_quant.deseasonalize import (
+    MAX_HARMONICS,
+    by_month,
+    harmonic_seasonal,
+    mstl,
+    season_verdict,
+    seasonality_tests,
+    unobserved_seasonal,
+)
 from commodities_quant.errors import ConfigError, DataNotFoundError, DependencyError
 from commodities_quant.leadlag import CcfResult, GrangerResult, HyResult, cross_correlation, granger, hayashi_yoshida
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
@@ -927,3 +937,157 @@ def unitroot_run(settings: Settings, asset: str, on: str = "levels", trend: str 
     series = _require(settings, [name], on, depth)[name].dropna()
     table = unit_root(series, trend=trend)
     return UnitRootRun(table, verdict(table), name, on, len(series))
+
+
+#: Single-series deseasonalization methods.
+DESEASON_METHODS = ("harmonic", "mstl", "uc")
+#: Curve seasonality models.
+CURVE_SEASON_MODELS = ("premium", "sorensen")
+
+
+@dataclass(frozen=True)
+class DeseasonRun:
+    """Seasonal component of a stored asset's levels.
+
+    Attributes:
+        asset: The asset.
+        method: ``harmonic``, ``mstl`` or ``uc``.
+        n: Observations.
+        by_month: Columns ``month`` (1..12) and ``seasonal`` (mean seasonal per calendar month).
+        amplitude: Peak-to-trough of the monthly seasonal.
+        harmonics: Harmonics used (None for MSTL or when nothing was fitted).
+        r2: Share of the variance of the daily changes explained by the seasonal.
+        tests: Seasonality tests (see :func:`commodities_quant.deseasonalize.seasonality_tests`).
+        verdict: ``seasonal``, ``not seasonal`` or ``inconclusive``.
+    """
+
+    asset: str
+    method: str
+    n: int
+    by_month: pd.DataFrame
+    amplitude: float
+    harmonics: int | None
+    r2: float
+    tests: pd.DataFrame
+    verdict: str
+
+
+def _change_r2(series: pd.Series, seasonal: pd.Series) -> float:
+    change, rest = series.diff().to_numpy(float), (series - seasonal).diff().to_numpy(float)
+    total = float(np.nanvar(change, ddof=1))
+    return 1.0 - float(np.nanvar(rest, ddof=1)) / total if total > 0 and seasonal.notna().any() else math.nan
+
+
+def deseason_run(
+    settings: Settings, asset: str, method: str = "harmonic", harmonics: int | None = None, depth: int = 1
+) -> DeseasonRun:
+    """Seasonal component and seasonality tests of a stored asset's levels (``stats`` extra for mstl, uc, tests).
+
+    Args:
+        settings: Configuration.
+        asset: Root or spread.
+        method: ``harmonic`` (calendar-time Fourier, harmonics by BIC when None), ``mstl`` or ``uc``.
+        harmonics: Harmonics (1..12; None: BIC for harmonic, 2 for uc and the tests).
+        depth: Roll-cycle depth.
+
+    Returns:
+        The run; NaN seasonal (and an inconclusive verdict) when the history is too short.
+
+    Raises:
+        ConfigError: An unknown method or harmonics outside 1..12 (no stored data raises ``DataNotFoundError``).
+    """
+    if method not in DESEASON_METHODS:
+        raise ConfigError(f"method must be one of {', '.join(DESEASON_METHODS)}, got {method!r}")
+    if harmonics is not None and not 1 <= harmonics <= MAX_HARMONICS:
+        raise ConfigError(f"harmonics must be in 1..{MAX_HARMONICS}, got {harmonics}")
+    (name,) = _names(settings, [asset])
+    series = _require(settings, [name], "levels", depth)[name].dropna()
+    used: int | None = harmonics
+    if method == "harmonic":
+        fit = harmonic_seasonal(series.to_frame(name), harmonics=harmonics)
+        monthly = by_month(fit)[name]
+        used = int(fit.harmonics[name]) or None
+        r2 = float(fit.r2[name])
+    else:
+        if method == "mstl":
+            seasonal = mstl(series)["seasonal_252"]
+            used = None
+        else:
+            used = harmonics or 2
+            seasonal = unobserved_seasonal(series, harmonics=used)["smoothed"]
+        monthly = by_month(seasonal.to_frame(name))[name]
+        r2 = _change_r2(series, seasonal)
+    amplitude = float(monthly.max() - monthly.min()) if monthly.notna().any() else math.nan
+    tests = seasonality_tests(series, harmonics=harmonics or 2)
+    table = pd.DataFrame({"month": range(1, 13), "seasonal": monthly.to_numpy(dtype=float)})
+    return DeseasonRun(name, method, len(series), table, amplitude, used, r2, tests, season_verdict(tests))
+
+
+@dataclass(frozen=True)
+class CurveSeasonRun:
+    """Seasonal premium by delivery month of a stored curve.
+
+    Attributes:
+        root: The product.
+        model: ``premium`` (pooled cross-section) or ``sorensen`` (two-factor state space).
+        basis: ``months`` or ``fourier``.
+        premium: Columns ``month`` (1..12), ``premium`` (log) and ``se`` (NaN for months not listed or observed).
+        dates_used: Curve dates in the estimate.
+        dates_skipped: Dates skipped (too few contracts or one delivery month).
+        params: Sørensen parameters (None for ``premium``).
+        loglike: Sørensen log-likelihood (None for ``premium``).
+    """
+
+    root: str
+    model: str
+    basis: str
+    premium: pd.DataFrame
+    dates_used: int
+    dates_skipped: int
+    params: dict[str, float] | None
+    loglike: float | None
+
+
+def curve_season_run(
+    settings: Settings,
+    root: str,
+    basis: str = "months",
+    harmonics: int = 2,
+    model: str = "premium",
+    max_tau: float = 2.0,
+) -> CurveSeasonRun:
+    """Seasonal premium by delivery month from a stored curve history (``stats`` extra for ``sorensen``).
+
+    Args:
+        settings: Configuration.
+        root: Product root.
+        basis: ``months`` or ``fourier`` (``sorensen`` is always Fourier).
+        harmonics: Fourier pairs (1..6).
+        model: ``premium`` or ``sorensen``.
+        max_tau: Longest time to maturity (years).
+
+    Returns:
+        The run.
+
+    Raises:
+        ConfigError: An unknown model or basis, harmonics outside 1..6 or ``max_tau <= 0`` (no stored data raises
+            ``DataNotFoundError``).
+    """
+    if model not in CURVE_SEASON_MODELS:
+        raise ConfigError(f"model must be one of {', '.join(CURVE_SEASON_MODELS)}, got {model!r}")
+    if basis not in BASES:
+        raise ConfigError(f"basis must be one of {', '.join(BASES)}, got {basis!r}")
+    if not 1 <= harmonics <= 6:
+        raise ConfigError(f"harmonics must be in 1..6, got {harmonics}")
+    if not max_tau > 0:
+        raise ConfigError(f"max_tau must be > 0, got {max_tau}")
+    spec = settings.spec(root)
+    history = stored_history(settings, spec.root)
+    if model == "premium":
+        fit = seasonal_premium(history, spec, basis=basis, harmonics=harmonics, max_tau=max_tau)
+        table = pd.DataFrame({"month": range(1, 13), "premium": fit.premium.to_numpy(), "se": fit.se.to_numpy()})
+        return CurveSeasonRun(spec.root, model, basis, table, fit.dates_used, fit.dates_skipped, None, None)
+    state = sorensen(history, spec, harmonics=harmonics, max_tau=max_tau)
+    table = pd.DataFrame({"month": range(1, 13), "premium": state.premium.to_numpy(), "se": np.nan})
+    params = {str(k): float(v) for k, v in state.params.items()}
+    return CurveSeasonRun(spec.root, model, "fourier", table, state.nobs, 0, params, state.loglike)

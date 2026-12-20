@@ -685,6 +685,82 @@ def unitroot_command(
     _ui.ok(f"verdict: {run.verdict}")
 
 
+_MONTH_NAMES = ("", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+@app.command("deseason", rich_help_panel=STATS)
+def deseason_command(
+    asset: Annotated[str, typer.Argument(help="Root or spread.")],
+    method: Annotated[str, typer.Option(help="harmonic | mstl | uc.")] = "harmonic",
+    harmonics: Annotated[
+        int | None, typer.Option(help="Harmonics 1..12 (default: BIC for harmonic, 2 otherwise).")
+    ] = None,
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth.")] = 1,
+    config: Config = None,
+) -> None:
+    """Seasonal component of an asset's levels by calendar month, with seasonality tests."""
+    settings = _settings(config)
+    run = _relationship(
+        lambda: services.deseason_run(settings, asset, method=method, harmonics=harmonics, depth=depth),
+        "deseasonalization",
+    )
+    monthly = pd.DataFrame({
+        "month": [_MONTH_NAMES[m] for m in run.by_month["month"]],
+        "seasonal (log)": [_num(v) for v in run.by_month["seasonal"]],
+    })  # fmt: skip
+    used = "" if run.harmonics is None else f", {run.harmonics} harmonic(s)"
+    _ui.show(_ui.table(monthly, title=f"Seasonal by month: {run.asset} ({run.method}{used}, {run.n} rows)"))
+    frame = run.tests.reset_index(names="test")
+    tests = pd.DataFrame({
+        "test": frame["test"],
+        "stat": [_num(v) for v in frame["stat"]],
+        "p-value": [_num(v) for v in frame["pvalue"]],
+        "df": [_num(v, "{:.0f}") for v in frame["df"]],
+        "reject at 5%": ["yes" if r else "no" for r in frame["reject_5"]],
+    })  # fmt: skip
+    _ui.show(_ui.table(tests, title="Seasonality tests"))
+    if run.by_month["seasonal"].isna().all():
+        _ui.problem("not enough data for a seasonal (two years or more)")
+        raise typer.Exit(1)
+    _ui.ok(f"amplitude {_num(run.amplitude)} (log), r2 {_num(run.r2)}; verdict: {run.verdict}")
+
+
+@app.command("curve-season", rich_help_panel=STATS)
+def curve_season_command(
+    root: Annotated[str, typer.Argument(help="Product root.")],
+    basis: Annotated[str, typer.Option(help="months (one premium per delivery month) | fourier.")] = "months",
+    harmonics: Annotated[int, typer.Option(help="Fourier pairs 1..6.")] = 2,
+    model: Annotated[
+        str, typer.Option(help="premium (cross-section) | sorensen (two-factor state space).")
+    ] = "premium",
+    max_tau: Annotated[float, typer.Option(help="Longest time to maturity in years.")] = 2.0,
+    config: Config = None,
+) -> None:
+    """Seasonal premium by delivery month from every contract of the stored curve."""
+    settings = _settings(config)
+    run = _relationship(
+        lambda: services.curve_season_run(
+            settings, root, basis=basis, harmonics=harmonics, model=model, max_tau=max_tau
+        ),
+        "curve seasonality",
+    )
+    table = pd.DataFrame({
+        "delivery month": [_MONTH_NAMES[m] for m in run.premium["month"]],
+        "premium (log)": [_num(v) for v in run.premium["premium"]],
+        "se": [_num(v) for v in run.premium["se"]],
+    })  # fmt: skip
+    title = f"Seasonal premium by delivery month: {run.root} ({run.model}, {run.basis})"
+    _ui.show(_ui.table(table, title=title))
+    _ui.info(f"dates used {run.dates_used}, skipped {run.dates_skipped}")
+    if run.params is not None:
+        params = pd.DataFrame({"parameter": list(run.params), "value": [_num(v) for v in run.params.values()]})
+        _ui.show(_ui.table(params, title=f"Sorensen parameters (log-likelihood {_num(run.loglike)})"))
+    if run.premium["premium"].isna().all():
+        _ui.problem("not enough contracts per date for a seasonal premium")
+        raise typer.Exit(1)
+    _ui.ok("premium: log price of a contract delivering in that month relative to the curve's level and slope")
+
+
 RISK_METHODS = services.RISK_METHODS
 
 

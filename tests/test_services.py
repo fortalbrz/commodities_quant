@@ -12,7 +12,7 @@ from commodities_quant.continuous import continuous_series
 from commodities_quant.errors import ConfigError
 from commodities_quant.seasonality import seasonal_profile
 from commodities_quant.spreads import spread_series
-from commodities_quant.storage import load_history, save_frame
+from commodities_quant.storage import load_history, save_frame, save_history
 
 
 def test_stored_history_missing_raises(seeded) -> None:
@@ -343,3 +343,76 @@ def test_unknown_or_missing_assets(seeded) -> None:
 def test_stored_options_limited(seeded, call, match: str) -> None:
     with pytest.raises(ConfigError, match=match):
         call(seeded)
+
+
+# --- deseasonalization (M7) ---------------------------------------------------------------------------------------
+
+M7_PLANTED = {3: 0.02, 5: 0.03, 7: 0.01, 9: -0.04, 12: -0.02}
+
+
+def _store_seasonal(settings, root: str = "ZC", years: int = 2, seed: int = 21) -> pd.DataFrame:
+    from tests.conftest import seasonal_history
+
+    frame = seasonal_history(settings.spec(root), years=years, premium=M7_PLANTED, seed=seed)
+    assert save_history(frame, settings.history_path(root), force=True)
+    return frame
+
+
+def test_deseason_run_seeded_short_is_nan(seeded) -> None:
+    for method in ("harmonic", "mstl", "uc"):
+        run = services.deseason_run(seeded, "ZS", method=method)
+        assert run.asset == "ZS"
+        assert run.method == method
+        assert run.n > 50
+        assert np.isnan(run.amplitude)
+        assert run.verdict == "inconclusive"
+        assert list(run.by_month.columns) == ["month", "seasonal"]
+        assert len(run.by_month) == 12
+
+
+def test_curve_season_run_planted(seeded) -> None:
+    _store_seasonal(seeded)
+    run = services.curve_season_run(seeded, "zc")
+    assert run.root == "ZC"
+    assert run.model == "premium"
+    assert list(run.premium.columns) == ["month", "premium", "se"]
+    table = run.premium.set_index("month")
+    for month, value in M7_PLANTED.items():
+        assert table.at[month, "premium"] == pytest.approx(value, abs=0.006)
+    assert run.dates_used > 400
+    assert run.params is None
+    assert run.loglike is None
+
+
+def test_premium_unchanged_by_appended_dates(seeded) -> None:
+    from commodities_quant.curve_seasonality import seasonal_premium
+
+    full = _store_seasonal(seeded)
+    cut = full[full["base_date"] < full["base_date"].unique()[300]]
+    assert save_history(cut, seeded.history_path("ZC"), force=True)
+    run = services.curve_season_run(seeded, "ZC", basis="fourier", harmonics=3)
+    direct = seasonal_premium(cut, seeded.spec("ZC"), basis="fourier", harmonics=3)
+    np.testing.assert_allclose(run.premium["premium"].to_numpy(), direct.premium.to_numpy(), atol=1e-12)
+    assert run.dates_used == direct.dates_used
+
+
+@pytest.mark.parametrize(
+    ("call", "match"),
+    [
+        (lambda s: services.deseason_run(s, "ZS", method="x13"), "method"),
+        (lambda s: services.deseason_run(s, "ZS", harmonics=13), "harmonics"),
+        (lambda s: services.curve_season_run(s, "ZS", model="nope"), "model"),
+        (lambda s: services.curve_season_run(s, "ZS", basis="weeks"), "basis"),
+        (lambda s: services.curve_season_run(s, "ZS", max_tau=0), "max_tau"),
+    ],
+)
+def test_runs_bad_options(seeded, call, match: str) -> None:
+    with pytest.raises(ConfigError, match=match):
+        call(seeded)
+
+
+def test_deseason_runs_missing_data(seeded) -> None:
+    with pytest.raises(DataNotFoundError, match="CL"):
+        services.deseason_run(seeded, "CL")
+    with pytest.raises(DataNotFoundError, match="CL"):
+        services.curve_season_run(seeded, "CL")
