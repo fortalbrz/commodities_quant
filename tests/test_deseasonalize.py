@@ -253,3 +253,27 @@ def test_short_series_nan_frames(caplog) -> None:
     assert "mstl" in caplog.text
     assert "unobserved" in caplog.text
     assert "seasonality tests" in caplog.text
+
+
+# --- final review fixes ---------------------------------------------------------------------------------------------
+
+
+def test_random_walk_gets_no_seasonal() -> None:
+    walks = pd.concat([_walk(100 + i, sigma=0.015).rename(i) for i in range(40)], axis=1)
+    fit = deseasonalize.harmonic_seasonal(walks)
+    assert (fit.harmonics == 0).mean() >= 0.8  # BIC may choose no seasonal at all
+    zero = fit.harmonics == 0
+    assert (fit.amplitude[zero] == 0).all()
+    assert (fit.coef.loc[:, zero] == 0).all(axis=None)
+    assert (fit.r2[zero] == 0).all()
+    planted = deseasonalize.harmonic_seasonal(_planted().to_frame())
+    assert int(planted.harmonics["x"]) == 2
+
+
+def test_mstl_boundary_length_nan(caplog) -> None:
+    pytest.importorskip("statsmodels")
+    series = _planted().iloc[:504]  # exactly two annual periods
+    with caplog.at_level(logging.WARNING):
+        out = deseasonalize.mstl(series)
+    assert out["seasonal_252"].isna().all()
+    assert "mstl" in caplog.text

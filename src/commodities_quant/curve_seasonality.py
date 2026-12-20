@@ -135,6 +135,16 @@ def _basis(
     return np.column_stack(columns), listed
 
 
+def _centred(month_basis: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """The basis minus its mean over ``rows``: the premium then sums to zero over those months.
+
+    The per-date level absorbs any constant, so only differences between months are identified; a Fourier basis has
+    mean zero over all 12 months, not over the listed ones, and when it spans a constant (2K >= listed months) the
+    pseudo-inverse would pick the level. Month contrasts already have mean zero over the observed months.
+    """
+    return month_basis - month_basis[rows].mean(axis=0, keepdims=True)
+
+
 def _problem(basis: str, harmonics: int, min_contracts: int, max_tau: float, se_lags: int | None) -> str | None:
     if basis not in BASES:
         return f"basis must be one of {', '.join(BASES)}, got {basis!r}"
@@ -262,8 +272,10 @@ def seasonal_premium(
     lags = max(1, round(len(days) / 10)) if se_lags is None else se_lags
     cov = bread @ _driscoll_kraay(scores, lags) @ bread
     listed_rows = np.isin(_MONTHS, listed)
-    premium = np.where(listed_rows, month_basis @ coef, np.nan)
-    se = np.where(listed_rows, np.sqrt(np.maximum(np.einsum("mq,qr,mr->m", month_basis, cov, month_basis), 0)), np.nan)
+    seen = np.isin(_MONTHS, _MONTHS[onehot.sum(axis=(0, 1)) > 0]) & listed_rows
+    centred = _centred(month_basis, seen)
+    premium = np.where(listed_rows, centred @ coef, np.nan)
+    se = np.where(listed_rows, np.sqrt(np.maximum(np.einsum("mq,qr,mr->m", centred, cov, centred), 0)), np.nan)
     sse, sst = float(to_numpy((resid * resid).sum())), float(to_numpy((ry * ry).sum()))
     index = pd.Index(_MONTHS, name="month")
     return PremiumFit(
@@ -353,7 +365,7 @@ def expanding_premium(
     cum_ztz = np.concatenate([np.zeros((1, q, q)), np.cumsum(ztz, axis=0)])[before]
     cum_zty = np.concatenate([np.zeros((1, q)), np.cumsum(zty, axis=0)])[before]
     coef = np.einsum("dqr,dr->dq", np.linalg.pinv(cum_ztz, rcond=1e-10), cum_zty)
-    premium = coef @ month_basis.T
+    premium = coef @ _centred(month_basis, np.isin(_MONTHS, listed)).T
     premium[:, ~np.isin(_MONTHS, listed)] = np.nan
     premium[before < min_dates] = np.nan
     if basis == "months":  # a month not yet seen on a usable date is not identified
@@ -530,23 +542,28 @@ def sorensen(
         curve or a failed optimization (logged).
 
     Raises:
-        ConfigError: ``harmonics`` outside 1..6 or ``max_contracts`` outside 1..12.
+        ConfigError: ``harmonics`` outside 1..6, ``2 * harmonics`` not below the number of listed months (the seasonal
+            would not be identified: the long-term factor absorbs a constant) or ``max_contracts`` outside 1..12.
     """
-    if not 1 <= harmonics <= 6:
-        raise ConfigError(f"harmonics must be in 1..6, got {harmonics}")
+    if not 1 <= harmonics <= 6 or 2 * harmonics >= len(spec.months):
+        raise ConfigError(
+            f"harmonics must be in 1..6 with 2 * harmonics below the {len(spec.months)} listed months, got {harmonics}"
+        )
     if not 1 <= max_contracts <= 12:
         raise ConfigError(f"max_contracts must be in 1..12, got {max_contracts}")
     mlemodel = _module("statsmodels.tsa.statespace.mlemodel")
     names = [*_FACTOR_PARAMS, *[f"{p}{k}" for k in range(1, harmonics + 1) for p in ("a", "b")],
              *[f"s{j}" for j in range(1, max_contracts + 1)]]  # fmt: skip
     days, y, tau, month = _positions(history, spec, max_contracts, max_tau)
-    if len(days) < SORENSEN_MIN_DATES or not np.nanstd(y) > 0:
+    finite = y[np.isfinite(y)]
+    if len(days) < SORENSEN_MIN_DATES or not finite.size or np.ptp(finite) <= 1e-12:
         logger.warning(
             "sorensen: %d curve date(s) (need %d) or a flat curve; NaN result", len(days), SORENSEN_MIN_DATES
         )
         return _nan_sorensen(names, days)
     gaps = np.diff(days.to_numpy()).astype("timedelta64[D]").astype(float) / 365.25
-    dt = np.concatenate([[1 / 252], gaps])
+    # statsmodels: alpha[t+1] = T[t] alpha[t] + c[t] + eta[t], so slot t holds the step from date t to date t+1
+    dt = np.concatenate([gaps, [1 / 252]])  # the last slot is never used
     model = _sorensen_model(mlemodel, y, tau, _seasonal_waves(month, harmonics), dt)
     try:
         with warnings.catch_warnings():
@@ -556,9 +573,10 @@ def sorensen(
     except (ValueError, np.linalg.LinAlgError) as exc:
         logger.warning("sorensen: estimation failed (%s); NaN result", exc)
         return _nan_sorensen(names, days)
-    converged = bool(res.mle_retvals.get("converged", False))
-    if not converged:
-        logger.warning("sorensen: maximum likelihood did not converge in %d iterations", maxiter)
+    if not bool(res.mle_retvals.get("converged", False)):
+        logger.warning("sorensen: maximum likelihood did not converge in %d iterations; NaN result", maxiter)
+        return _nan_sorensen(names, days)
+    converged = True
     params = np.asarray(res.params, dtype=float)
     seasonal = _seasonal_waves(_MONTHS.astype(float), harmonics) @ params[7 : 7 + 2 * harmonics]
     premium = np.where(np.isin(_MONTHS, spec.months), seasonal, np.nan)
@@ -665,8 +683,9 @@ def seasonal_pca(
         levels = constant_maturity(history, spec, removed, tenors, max_tau)
         changes[label] = levels.diff().iloc[1:].dropna().to_numpy()
     n = min(len(c) for c in changes.values())
-    if n < max(30, 5 * tenors):
-        logger.warning("seasonal pca: %d complete row(s) of daily changes; NaN result", n)
+    flat = any(len(c) and (np.ptp(c, axis=0) <= 1e-12).any() for c in changes.values())
+    if n < max(30, 5 * tenors) or flat:
+        logger.warning("seasonal pca: %d complete row(s) of daily changes or a tenor that never moves; NaN result", n)
         nan_frame = pd.DataFrame(np.nan, index=grid, columns=names)
         nan_share = pd.Series(np.nan, index=names)
         return PcaResult(grid, nan_frame, nan_share, nan_frame.copy(), nan_share.copy(), n)

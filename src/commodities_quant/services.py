@@ -955,7 +955,7 @@ class DeseasonRun:
         n: Observations.
         by_month: Columns ``month`` (1..12) and ``seasonal`` (mean seasonal per calendar month).
         amplitude: Peak-to-trough of the monthly seasonal.
-        harmonics: Harmonics used (None for MSTL or when nothing was fitted).
+        harmonics: Harmonics used (0: BIC found no seasonal; None for MSTL or when nothing was fitted).
         r2: Share of the variance of the daily changes explained by the seasonal.
         tests: Seasonality tests (see :func:`commodities_quant.deseasonalize.seasonality_tests`).
         verdict: ``seasonal``, ``not seasonal`` or ``inconclusive``.
@@ -1006,7 +1006,7 @@ def deseason_run(
     if method == "harmonic":
         fit = harmonic_seasonal(series.to_frame(name), harmonics=harmonics)
         monthly = by_month(fit)[name]
-        used = int(fit.harmonics[name]) or None
+        used = int(fit.harmonics[name]) if np.isfinite(fit.amplitude[name]) else None
         r2 = float(fit.r2[name])
     else:
         if method == "mstl":

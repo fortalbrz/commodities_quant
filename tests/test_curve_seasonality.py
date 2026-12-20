@@ -12,7 +12,7 @@ import pytest
 from commodities_quant import curve_seasonality as cs
 from commodities_quant.backend import gpu_available
 from commodities_quant.contracts import listed_contracts, parse_code
-from commodities_quant.errors import DependencyError
+from commodities_quant.errors import ConfigError, DependencyError
 from commodities_quant.instruments import load_instruments
 from tests.conftest import seasonal_history
 
@@ -198,10 +198,12 @@ def _a_tau(tau: np.ndarray, p: dict[str, float]) -> np.ndarray:
                      + 2 * (1 - np.exp(-k * tau)) * rho * sc * sx / k))  # fmt: skip
 
 
-def _simulate_sorensen(spec, years: int = 3, a1: float = 0.03, positions: int = 6, seed: int = 0) -> pd.DataFrame:
+def _simulate_sorensen(
+    spec, years: int = 3, a1: float = 0.03, positions: int = 6, seed: int = 0, days: pd.DatetimeIndex | None = None
+) -> pd.DataFrame:
     """Stored-format history simulated from the Sørensen model with s(m) = a1 cos(2πm/12)."""
     rng = np.random.default_rng(seed)
-    days = pd.bdate_range("2019-01-02", periods=261 * years)
+    days = pd.bdate_range("2019-01-02", periods=261 * years) if days is None else days
     k, sc, sx, rho = TRUE["kappa"], TRUE["sigma_chi"], TRUE["sigma_xi"], TRUE["rho"]
     chi, xi, rows = 0.0, 4.0, []
     for i, day in enumerate(days):
@@ -318,3 +320,65 @@ def test_sorensen_standard_errors_sane(sorensen_case) -> None:
     assert fit.se["kappa"] < 0.5  # the estimate is within 0.35 of the truth; a numerical Hessian must agree
     assert fit.se["sigma_chi"] < 0.1
     assert fit.se["a1"] < 0.005
+
+
+# --- final review fixes ---------------------------------------------------------------------------------------------
+
+
+def test_sorensen_irregular_gaps_recovered() -> None:
+    steps = np.tile([1, 21], 150)  # alternating 1 and 21 calendar days: a gap applied one step late shows up
+    days = pd.DatetimeIndex(pd.Timestamp("2010-01-04") + pd.to_timedelta(np.concatenate([[0], np.cumsum(steps)]), "D"))
+    history = _simulate_sorensen(CL, days=days, seed=3)
+    fit = cs.sorensen(history, CL, harmonics=1, max_contracts=6)
+    assert fit.converged
+    assert fit.params["sigma_chi"] == pytest.approx(TRUE["sigma_chi"], abs=0.08)
+    assert fit.params["sigma_xi"] == pytest.approx(TRUE["sigma_xi"], abs=0.04)
+
+
+def test_sorensen_not_converged_is_nan(sorensen_case, caplog) -> None:
+    history, _ = sorensen_case
+    with caplog.at_level(logging.WARNING):
+        fit = cs.sorensen(history, CL, harmonics=1, max_contracts=6, maxiter=2)
+    assert not fit.converged
+    assert fit.params.isna().all()
+    assert fit.premium.isna().all()
+    assert "converge" in caplog.text
+
+
+def test_sorensen_flat_long_history_nan(caplog) -> None:
+    flat = _simulate_sorensen(CL, years=1).assign(last_price=100.0)  # 261 dates
+    with caplog.at_level(logging.WARNING):
+        fit = cs.sorensen(flat, CL, harmonics=1, max_contracts=6)
+    assert not fit.converged
+    assert fit.params.isna().all()
+    assert "flat" in caplog.text
+
+
+def test_sorensen_rejects_unidentified_harmonics() -> None:
+    history = seasonal_history(ZC, years=1)
+    with pytest.raises(ConfigError, match="harmonics"):
+        cs.sorensen(history, ZC, harmonics=3)  # 6 seasonal terms on 5 listed months
+    with pytest.raises(ConfigError, match="harmonics"):
+        cs.sorensen(history, CL, harmonics=6)
+
+
+def test_fourier_premium_centred_over_listed_months() -> None:
+    history = seasonal_history(ZC, years=2, premium=PLANTED, seed=16)
+    months = cs.seasonal_premium(history, ZC)
+    listed = sorted(ZC.months)
+    for k in (2, 3, 6):
+        fit = cs.seasonal_premium(history, ZC, basis="fourier", harmonics=k)
+        assert fit.premium[listed].sum() == pytest.approx(0.0, abs=1e-10), k
+    spanning = cs.seasonal_premium(history, ZC, basis="fourier", harmonics=3)  # 6 terms span the 5 months
+    np.testing.assert_allclose(spanning.premium[listed], months.premium[listed], atol=1e-6)
+    np.testing.assert_allclose(spanning.se[listed], months.se[listed], rtol=1e-4)
+    expanding = cs.expanding_premium(history, ZC, basis="fourier", harmonics=2)
+    assert expanding.iloc[-1][listed].sum() == pytest.approx(0.0, abs=1e-10)
+
+
+def test_pca_flat_changes_nan(caplog) -> None:
+    flat = seasonal_history(ZC, years=1, seed=17).assign(last_price=50.0)
+    with caplog.at_level(logging.WARNING):
+        pca = cs.seasonal_pca(flat, ZC, pd.Series(0.0, index=range(1, 13)))
+    assert pca.explained_raw.isna().all()
+    assert "seasonal pca" in caplog.text

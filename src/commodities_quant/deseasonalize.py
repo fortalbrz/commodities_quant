@@ -173,7 +173,8 @@ def harmonic_seasonal(
 
     Args:
         frame: Levels on a DatetimeIndex, one column per series (a Series is one column); NaN allowed.
-        harmonics: Fixed number of harmonics; None chooses per column by BIC over ``1..max_harmonics``.
+        harmonics: Fixed number of harmonics; None chooses per column by BIC over ``0..max_harmonics`` (0: no
+            seasonal; zero coefficients, amplitude and r2).
         max_harmonics: Largest number tried by BIC.
         on: ``differences`` (default; integrated series) or ``levels`` (stationary series).
         min_years: Shortest calendar span of a column's observed rows.
@@ -214,6 +215,9 @@ def harmonic_seasonal(
         base = _solve(g_xtx, g_xty, 1, xp)
         rss0 = np.maximum(g_yty - np.sum(base * g_xty[:, :1], axis=1), 1e-300)
         fits, bics = {}, []
+        if harmonics is None:  # no seasonal at all is a candidate: a random walk must not get one by construction
+            fits[0] = (base, rss0)
+            bics.append(g_rows * np.log(rss0 / g_rows) + np.log(g_rows))
         for k in range(1, k_max + 1) if harmonics is None else [k_max]:
             b = _solve(g_xtx, g_xty, 2 * k + 1, xp)
             rss = np.maximum(g_yty - np.sum(b * g_xty[:, : 2 * k + 1], axis=1), 1e-300)
@@ -364,8 +368,8 @@ def mstl(series: pd.Series, periods: tuple[int, ...] = (5, 252), robust: bool = 
     sm = _module("statsmodels.tsa.seasonal")
     data = _series(series)
     columns = ["trend", *[f"seasonal_{p}" for p in periods], "resid"]
-    if len(data) < 2 * max(periods):
-        logger.warning("mstl: %d row(s), fewer than two periods of %d; NaN result", len(data), max(periods))
+    if len(data) <= 2 * max(periods):  # statsmodels drops a period of n / 2 or more
+        logger.warning("mstl: %d row(s), not more than two periods of %d; NaN result", len(data), max(periods))
         return pd.DataFrame(np.nan, index=data.index, columns=columns)
     res = sm.MSTL(data.to_numpy(), periods=periods, stl_kwargs={"robust": robust}).fit()
     seasonal = np.asarray(res.seasonal).reshape(len(data), -1)
