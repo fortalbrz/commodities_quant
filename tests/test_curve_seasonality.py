@@ -265,3 +265,37 @@ def test_sorensen_missing_extra(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "statsmodels.tsa.statespace.mlemodel", None)
     with pytest.raises(DependencyError, match=r"commodities-quant\[stats\]"):
         cs.sorensen(seasonal_history(ZC, years=1), ZC)
+
+
+# --- constant-maturity seasonal PCA ---------------------------------------------------------------------------------
+
+
+def test_pca_adjusted_removes_seasonal_component() -> None:
+    history = seasonal_history(ZC, years=4, premium=PLANTED, seed=12)
+    fit = cs.seasonal_premium(history, ZC)
+    pca = cs.seasonal_pca(history, ZC, fit.premium)
+    assert pca.explained_raw.iloc[:3].sum() < pca.explained_adjusted.iloc[:3].sum()
+    level = pca.loadings_adjusted["pc1"]
+    assert (np.sign(level) == np.sign(level.iloc[0])).all()
+    np.testing.assert_allclose(pca.tenors, np.arange(1, 7) * 1.5 / 6)
+    assert list(pca.loadings_raw.columns) == ["pc1", "pc2", "pc3"]
+    assert pca.n > 900
+
+
+def test_pca_no_cross_date_interpolation() -> None:
+    history = seasonal_history(ZC, years=1, seed=13)
+    day = history["base_date"].unique()[10]
+    thin = pd.concat([history[history["base_date"] != day], history[history["base_date"] == day].iloc[:1]])
+    grid = cs.constant_maturity(thin, ZC, None, tenors=6, max_tau=2.0)
+    assert grid.loc[day].isna().all()  # one contract: nothing to interpolate, nothing borrowed from other dates
+    assert grid.drop(index=day).notna().any(axis=None)
+
+
+def test_pca_too_few_rows_nan(caplog) -> None:
+    history = seasonal_history(ZC, years=1, seed=14)
+    short = history[history["base_date"] < history["base_date"].unique()[10]]
+    with caplog.at_level(logging.WARNING):
+        pca = cs.seasonal_pca(short, ZC, pd.Series(0.0, index=range(1, 13)))
+    assert pca.explained_raw.isna().all()
+    assert pca.loadings_adjusted.isna().all(axis=None)
+    assert "seasonal pca" in caplog.text

@@ -556,3 +556,110 @@ def sorensen(
         pd.DataFrame(np.asarray(res.filtered_state).T, index=days, columns=["chi", "xi"]),
         float(res.llf), converged, len(days),
     )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class PcaResult:
+    """PCA of daily changes on a constant-maturity grid, before and after removing the seasonal premium.
+
+    Attributes:
+        tenors: Grid of times to maturity (years).
+        loadings_raw: Loadings per tenor (rows) and component (``pc1..``), from ``ln F``.
+        explained_raw: Share of variance per component.
+        loadings_adjusted: The same from ``ln F - s(m)``.
+        explained_adjusted: The same.
+        n: Complete rows of daily changes used.
+    """
+
+    tenors: np.ndarray
+    loadings_raw: pd.DataFrame
+    explained_raw: pd.Series
+    loadings_adjusted: pd.DataFrame
+    explained_adjusted: pd.Series
+    n: int
+
+
+def constant_maturity(
+    history: pd.DataFrame, spec: ContractSpec, premium: pd.Series | None, tenors: int = 6, max_tau: float = 2.0
+) -> pd.DataFrame:
+    """Log prices on a constant-maturity grid, interpolated linearly in tau within each date.
+
+    Args:
+        history: Stored long format.
+        spec: The product.
+        premium: Premium per delivery month to remove first (``ln F - s(m)``); None keeps ``ln F``.
+        tenors: Grid points ``max_tau * g / tenors``, g = 1..tenors.
+        max_tau: Longest grid point (years).
+
+    Returns:
+        Index: curve dates; columns: the grid. NaN where a date's contracts do not bracket a grid point (no
+        extrapolation; nothing is borrowed from other dates).
+    """
+    grid = max_tau * np.arange(1, tenors + 1) / tenors
+    points = curve_points(history, spec, max_tau + 1.0)  # contracts beyond max_tau bracket the last grid point
+    seasonal = points["month"].map(premium).to_numpy(dtype=float) if premium is not None else 0.0
+    points = points.assign(value=points["log_price"].to_numpy() - seasonal)
+    rows = {}
+    for day, group in points.groupby("base_date", sort=True):
+        tau, val = group["tau"].to_numpy(), group["value"].to_numpy()
+        inside = (grid >= tau[0]) & (grid <= tau[-1])
+        rows[day] = np.where(inside, np.interp(grid, tau, val), np.nan) if len(tau) >= 2 else np.full(tenors, np.nan)
+    return pd.DataFrame.from_dict(rows, orient="index", columns=grid).rename_axis("base_date")
+
+
+def _pca(changes: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+    values, vectors = np.linalg.eigh(np.corrcoef(changes.T))
+    order = np.argsort(values)[::-1][:k]
+    vectors = vectors[:, order]
+    vectors *= np.sign(vectors[np.argmax(np.abs(vectors), axis=0), np.arange(k)])
+    return vectors, values[order] / values.sum()
+
+
+def seasonal_pca(
+    history: pd.DataFrame,
+    spec: ContractSpec,
+    premium: pd.Series,
+    tenors: int = 6,
+    max_tau: float = 1.5,
+    n_components: int = 3,
+) -> PcaResult:
+    """PCA of daily log changes on a constant-maturity grid, raw and with the seasonal premium removed.
+
+    A fixed-maturity point moves through delivery months over time, so the seasonal premium contaminates its changes;
+    removing ``s(m)`` before interpolating takes that out. Changes are between consecutive curve dates on the same
+    grid point; only complete rows enter (correlation matrix).
+
+    Args:
+        history: Stored long format.
+        spec: The product.
+        premium: Premium per delivery month (e.g. :func:`seasonal_premium`'s).
+        tenors: Grid points ``max_tau * g / tenors``.
+        max_tau: Longest grid point (years; 1.5 by default so that a curve listed out to about two years brackets
+            every grid point on every date).
+        n_components: Components kept.
+
+    Returns:
+        The result; NaN with fewer complete rows than ``max(30, 5 * tenors)`` (logged).
+
+    Raises:
+        ConfigError: ``n_components`` outside 1..tenors, or ``tenors < 2``.
+    """
+    if tenors < 2 or not 1 <= n_components <= tenors:
+        raise ConfigError(f"need tenors >= 2 and n_components in 1..tenors, got {tenors} and {n_components}")
+    grid = max_tau * np.arange(1, tenors + 1) / tenors
+    names = [f"pc{i}" for i in range(1, n_components + 1)]
+    changes = {}
+    for label, removed in (("raw", None), ("adjusted", premium)):
+        levels = constant_maturity(history, spec, removed, tenors, max_tau)
+        changes[label] = levels.diff().iloc[1:].dropna().to_numpy()
+    n = min(len(c) for c in changes.values())
+    if n < max(30, 5 * tenors):
+        logger.warning("seasonal pca: %d complete row(s) of daily changes; NaN result", n)
+        nan_frame = pd.DataFrame(np.nan, index=grid, columns=names)
+        nan_share = pd.Series(np.nan, index=names)
+        return PcaResult(grid, nan_frame, nan_share, nan_frame.copy(), nan_share.copy(), n)
+    out = {}
+    for label, data in changes.items():
+        vectors, share = _pca(data, n_components)
+        out[label] = (pd.DataFrame(vectors, index=grid, columns=names), pd.Series(share, index=names))
+    return PcaResult(grid, *out["raw"], *out["adjusted"], n)
