@@ -2,21 +2,24 @@
 
 <summary>
 Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-Status: alpha, 0.1.0 (milestone M5: interfaces and release). Implemented today: the CPU/GPU compute backend, the error
+Status: alpha, 0.1.0 (milestone M6: relationships between series). Implemented today: the CPU/GPU compute backend, the error
 hierarchy, metadata-driven products (any root from instruments.toml / config.toml), free providers (Yahoo, B3, B3
 mirror, CSV), Parquet storage, the curve service, the generic proxy backfill, roll schedules, tradable continuous
 series, roll yield, units, spreads (metadata-driven, tradable pnl), seasonality, half-life / ADF / Engle-Granger, signals,
 the point-in-time backtest, performance statistics, the GPU-batched momentum sweep, Black-76 prices / Greeks /
 implied vols, vol surfaces, historical / parametric / Monte Carlo VaR and ES, the services layer, the CLI and a local
-HTTP API (FastAPI). Walkthroughs: notebooks/01_data_layer.ipynb,
+HTTP API (FastAPI), lead-lag (prewhitened cross-correlation, Hayashi-Yoshida, Granger), unit-root tests and
+cointegration (Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge ratios, Kalman hedge). Walkthroughs:
+notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
-notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb.
+notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb,
+notebooks/07_relationships.ipynb.
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
 </summary>
 
 <install>
 pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # PyPI: 0.1.0 pending
-core: numpy, pandas, pyarrow, requests (+ tomli on Python 3.10).  extras: cli (typer), stats (statsmodels>=0.15),
+core: numpy, pandas, pyarrow, requests (+ tomli on Python 3.10).  extras: cli (typer, rich), stats (statsmodels>=0.15, arch>=9),
 api (fastapi>=0.115, uvicorn>=0.32), all (cli, stats, api), gpu (cupy-cuda13x[ctk]; NVIDIA GPU, CUDA 13, driver >= 580; not in `all`;
 skipped on macOS). Dependencies are added only when code uses them.
 </install>
@@ -179,6 +182,47 @@ engle_granger(y, x) -> CointResult(stat, pvalue, critical, beta, alpha, residual
   Degenerate input (< 10 finite/common values, a constant series) -> NaN result (empty residual), logged, never raised.
   adf / engle_granger need the `stats` extra; without it DependencyError (also ImportError) naming commodities-quant[stats].
 
+# --- lead-lag (leadlag.py; core, Granger needs scipy from the `stats` extra) ---
+Sign everywhere: a positive lag k means x leads y by k rows, corr(x[t-k], y[t]). Run it on returns. Lags count rows of
+  the common dates (with gaps a row is not a session). < 10 usable rows or a constant series -> NaN result, logged.
+prewhiten(x, max_order=10) -> (AR residuals, order)   OLS with a constant; order by BIC on common rows (Haugh 1976)
+cross_correlation(x, y, max_lag=10, prewhiten=True, device=None) -> CcfResult(lags, ccf, band, best_lag, best_corr,
+  pvalue, llr, n)   common dates; band 1.96/sqrt(n); pvalue = Sidak 1-(2Phi(|r|sqrt n)-1)^(2L+1) of the best lag;
+  llr = sum_{k>0} ccf^2 / sum_{k<0} ccf^2 (> 1: x leads); max_lag capped at n//4 (logged)
+lead_lag_matrix(returns, max_lag=10, prewhiten=True, device=None) -> LeadLagMatrix(best_lag, best_corr, pvalue, llr, n)
+  [i, j] = "i leads j"; antisymmetric lags; one matrix product per lag on xp (LEADLAG_GPU_PAYS = False until
+  benchmarked); columns prewhitened separately then aligned on their common dates (2 columns == cross_correlation)
+hayashi_yoshida(x_levels, y_levels, max_lag=10, device=None) -> HyResult(lags, corr, best_lag, best_corr, n_x, n_y)
+  each series on its own dates (no filling); lag = positions on the union calendar; not demeaned; no p-value
+granger(x, y, max_lag=10) -> GrangerResult(lag, f_xy, p_xy, f_yx, p_yx, n)   VAR order by BIC (<= n//10); F tests =
+  statsmodels' ssr_ftest; var_order(z, max_lag) is the shared BIC selector
+
+# --- unit roots (unitroot.py, `stats` extra: arch) ---
+unit_root(x, tests=("adf", "dfgls", "pp", "kpss", "za"), trend="c"|"ct", method="maic", max_lags=None) -> DataFrame
+  rows per test, columns stat, pvalue, lags, nobs, crit_1, crit_5, crit_10, null ("unit root"; kpss "stationary"),
+  reject_5. ADF / DF-GLS / ZA lags by MAIC (Ng-Perron); < 20 values or constant -> NaN rows (logged)
+verdict(table) -> "stationary" (ADF or DF-GLS rejects, KPSS does not) | "unit root" (neither rejects, KPSS does) |
+  "inconclusive"
+
+# --- cointegration (cointegration.py, `stats` extra: arch + statsmodels) ---
+Use levels (roots log(ratio_adjusted), spreads difference_adjusted) with an intercept: appended stored data shifts
+  earlier levels by a constant, which an intercept absorbs.
+hedge_ratio(y, x, method="dols"|"fmols"|"ccr"|"ols"|"johansen", trend="c") -> HedgeResult(method, beta (per
+  regressor), alpha, se, spread = y - alpha - x @ beta, half_life, sigma_eq, n)   DOLS leads/lags by BIC up to
+  n^(1/3) each, kernel covariance; OLS Newey-West se; johansen = first vector, se NaN; < 20 rows, a constant series or
+  an exact relation -> NaN (logged)
+phillips_ouliaris(y, x, test_type="zt", trend="c") -> CointTest(test, stat, pvalue, critical {"1%", "5%", "10%"})
+kalman_hedge(y, x, delta=1e-4, warmup=60) -> frame alpha, beta, spread (one-step error), spread_std, zscore; state
+  predicted from earlier rows only; inputs demeaned by warm-up means (shift-invariant); warm-up rows NaN
+johansen(levels, det_order=0 (-1 none, 1 trend), k_ar_diff=None (BIC), bootstrap=399, seed=0, level=0.05,
+  device=None) -> JohansenResult(trace, max_eig, crit_trace, crit_max (rows rank 0..m-1; cols 90/95/99 %),
+  pvalue_trace, rank, rank_asymptotic, eigenvalues, beta / alpha (frames, vectors ci1.., beta first row 1),
+  k_ar_diff, det_order, nobs, bootstrap, seed)   2..12 series (ConfigError otherwise). Statistics equal
+  statsmodels' coint_johansen for k_ar_diff >= 1 (the level regressor is the previous row; statsmodels' k_ar_diff = 0
+  uses the current row). Wild (Rademacher) bootstrap of Cavaliere-Rahbek-Taylor per rank in sequence, draws from
+  default_rng(seed + r) on the CPU, replicates batched on xp (JOHANSEN_GPU_PAYS = False); rank = first r with
+  p > level; later p-values NaN. Collinear series -> NaN (logged).
+
 # --- asset panel (panel.py) ---
 AssetPanel(pnl, rolled, traded, kinds): frozen; date x asset frames on the union of the assets' dates (index base_date).
   pnl = unit pnl: a root's continuous `ret` (kind "return", per unit of notional) or a spread's `pnl` (kind "price",
@@ -315,6 +359,14 @@ services.quotes_with_vols(settings, quotes, rate=0.0, device=None) -> implied_vo
 services.surface_from_quotes(settings, quotes, rate=0.0) -> VolSurface
 services.risk_run(settings, portfolio, methods="all", level=0.99, horizon=1, window=500, paths=100_000, seed=0,
   as_of=None, device=None) -> RiskRun(book | None, results, as_of | None)   (no common return date: NaN results + note)
+services.relationship_series(settings, assets, kind="levels"|"returns", depth=1) -> (frame date x asset, skipped)
+  roots log(ratio_adjusted) / log1p(ret); spreads difference_adjusted / pnl; union of dates, NaN kept
+services.leadlag_run(settings, x, y, max_lag=10, depth=1) -> LeadLagRun(ccf, hy, granger | None, assets, n)
+services.coint_run(settings, assets, det_order=0|1, k_ar_diff=None, bootstrap=399, seed=0, hedge="dols", depth=1,
+  device=None) -> CointRun(johansen, hedge, eg | None, po | None, assets, n)   (EG and PO for two assets)
+services.unitroot_run(settings, asset, on="levels"|"returns", trend="c"|"ct", depth=1) -> UnitRootRun(table, verdict,
+  asset, on, n)   Stored series get only intercept options; limits MAX_LAG 60, MAX_BOOTSTRAP 9999, MAX_K_AR_DIFF 24;
+  an asset without stored data -> DataNotFoundError; the same asset twice -> ConfigError
 
 # --- HTTP API (api.py, extra `api`; importing it without the extra raises DependencyError) ---
 api.create_app(settings=None) -> FastAPI      api.serve(port=8765, settings=None)  # uvicorn on 127.0.0.1 only
@@ -344,6 +396,11 @@ POST /v1/options/surface  {quotes, rate, grid?: {k: [...], t: [...]}} -> {underl
 POST /v1/risk       {portfolio: [{underlying, kind, strike?, expiry?, quantity, forward, vol?, rate?}], method=all,
                      level=0.99, horizon=1, window=500, paths=100000, seed=0, as_of?, device}
                      -> {as_of, currency, results: [{method, level, horizon, var, es, n_scenarios, currency, as_of, note}]}
+POST /v1/leadlag    {x, y, max_lag=10 (1..60), depth} -> {assets, n, ccf, hy, granger | null}
+POST /v1/cointegration  {assets (2..12), det_order=0|1, k_ar_diff? (0..24), bootstrap=399 (0..9999), seed=0,
+                     hedge=dols|fmols|ccr|ols|johansen, depth, device} -> {assets, n, johansen (beta / alpha as
+                     records with "asset"), hedge (beta / se by asset; no spread series), eg | null, po | null}
+POST /v1/unitroot   {asset, on=levels|returns, trend=c|ct, depth} -> {asset, on, n, verdict, tests: records}
 Responses: frames as records, dates ISO, NaN / inf -> null (NaN accepted in request bodies).
 Errors {error: <type>, detail}: 400 ConfigError / UnitError / ContractError / BackendError; 404 DataNotFoundError;
   422 ValidationError (bad query or body, limits); 501 DependencyError; 500 InternalError "internal error" (logged).
@@ -384,6 +441,13 @@ commodities-quant risk PORTFOLIO [--method all|historical|parametric|mc] [--leve
   [--paths 100000] [--seed 0] [--as-of D] [--device cpu|gpu|auto] [--config F]   risk factors: front continuous
   returns of each root's stored history; as of the last common return date unless --as-of; options need `vol`;
   prints VaR and ES per method (1 when a root has no history or every method lacks data, 2 for bad arguments)
+commodities-quant leadlag X Y [--max-lag 10] [--depth 1] [--config F]   CCF (prewhitened, Sidak p), Hayashi-Yoshida
+  and Granger tables; positive lag = X leads
+commodities-quant coint ASSET... [--det-order 0|1] [--lags N] [--bootstrap 399] [--seed 0] [--hedge dols]
+  [--depth 1] [--device cpu|gpu|auto] [--config F]   Johansen table and rank, hedge ratio of the first asset, spread
+  half-life; Engle-Granger and Phillips-Ouliaris for two assets
+commodities-quant unitroot ASSET [--on levels|returns] [--trend c|ct] [--depth 1] [--config F]   tests and verdict
+  (relationship commands: unknown asset or bad option 2, missing stats extra 2, missing data or an all-NaN result 1)
 Exit codes: 0 ok, 1 nothing fetched / file missing / save failed, 2 bad arguments or configuration.
 </cli>
 

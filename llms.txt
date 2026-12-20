@@ -54,6 +54,10 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/services.py](src/commodities_quant/services.py): orchestration shared by the CLI and the API
 - [src/commodities_quant/api.py](src/commodities_quant/api.py): FastAPI app on 127.0.0.1 (`api` extra)
 - [notebooks/06_http_api.ipynb](notebooks/06_http_api.ipynb): the HTTP API, in-process
+- [src/commodities_quant/leadlag.py](src/commodities_quant/leadlag.py): prewhitened cross-correlation, lead-lag matrix, Hayashi-Yoshida, Granger
+- [src/commodities_quant/unitroot.py](src/commodities_quant/unitroot.py): ADF, DF-GLS, PP, KPSS, Zivot-Andrews and a verdict (`stats` extra)
+- [src/commodities_quant/cointegration.py](src/commodities_quant/cointegration.py): Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge ratios, Phillips-Ouliaris, Kalman hedge
+- [notebooks/07_relationships.ipynb](notebooks/07_relationships.ipynb): lead-lag, unit roots, cointegration
 
 ## Optional
 

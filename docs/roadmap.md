@@ -40,3 +40,11 @@ written.
   without seed data, CI and trusted-publishing release workflows); notebook 06. Publishing to PyPI waits for the
   author. Spec: [interfaces and release](superpowers/specs/2026-12-20-interfaces-release-design.md) ·
   plan: [plan](superpowers/plans/2026-12-20-interfaces-release.md).
+- [x] **M6 — Relationships between series**: prewhitened cross-correlation with a Šidák p-value, a lead-lag matrix
+  batched on `xp`, Hayashi-Yoshida across calendars, Granger; ADF, DF-GLS, PP, KPSS and Zivot-Andrews with a
+  verdict; Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge ratios, Phillips-Ouliaris, a Kalman hedge;
+  services, CLI `leadlag / coint / unitroot`, API routes; notebook 07.
+  Spec: [relationships](superpowers/specs/2026-12-20-relationships-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-relationships.md).
+- [ ] **M7 — Deseasonalization**: seasonal adjustment of time series and of futures curves across contracts.
+  Research: [state of the art](research/2026-12-20-deseasonalization-sota.md).
