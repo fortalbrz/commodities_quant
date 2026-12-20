@@ -218,3 +218,14 @@ def test_risk_run_no_common_date(seeded) -> None:
     assert run.as_of is None
     assert run.book is None
     assert all(np.isnan(r.var) and "every root" in r.note for r in run.results)
+
+
+def test_quote_underlying_cannot_reach_other_files(seeded, monkeypatch) -> None:
+    # security review: an untrusted underlying must never become part of a file path
+    opened = []
+    real = services.load_history
+    monkeypatch.setattr(services, "load_history", lambda path: opened.append(path) or real(path))
+    for bad in ("../../outside", "..\\x", "/abs/zs", "Z S"):
+        out = services.quotes_with_vols(seeded, _chain(seeded).assign(underlying=bad))
+        assert out["iv"].isna().all()
+    assert opened == []

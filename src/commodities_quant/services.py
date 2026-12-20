@@ -557,7 +557,8 @@ def quotes_with_vols(
     if frame.empty:
         return frame
     if frame["forward"].isna().any():
-        roots = sorted(set(frame.loc[frame["forward"].isna(), "underlying"]))
+        wanted = set(frame.loc[frame["forward"].isna(), "underlying"])
+        roots = sorted(r for r in wanted if r.strip().upper() in settings.instruments)  # never a path from a request
         frame = attach_forwards(frame, {r: load_history(settings.history_path(r)) for r in roots})
     return implied_vols(frame, rate=rate, device=device)
 

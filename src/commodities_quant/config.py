@@ -8,6 +8,7 @@ environment variables. An invalid file raises :class:`ConfigError` before any wo
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,7 +17,7 @@ from typing import Any
 
 from commodities_quant.backend import DEVICE_ENV, DEVICES
 from commodities_quant.contracts import ContractSpec
-from commodities_quant.errors import ConfigError
+from commodities_quant.errors import ConfigError, ContractError
 from commodities_quant.instruments import get_spec, load_instruments, tomllib
 from commodities_quant.spreads import SpreadSpec, get_spread, load_spreads
 
@@ -24,6 +25,17 @@ CONFIG_ENV = "COMMODITIES_QUANT_CONFIG"
 HOME_ENV = "COMMODITIES_QUANT_HOME"
 CONFIG_NAME = "config.toml"
 _KEYS = frozenset({"data_dir", "device", "providers", "instruments", "spreads"})
+
+
+def _stem(root: str) -> str:
+    """``root`` as a file-name stem: lower case; anything but letters, digits and ``_`` is a ``ContractError``.
+
+    A root never names a path: this keeps an untrusted name (an HTTP request's) inside ``data_dir``.
+    """
+    stem = root.strip().lower()
+    if not re.fullmatch(r"[a-z0-9_]+", stem):
+        raise ContractError(f"invalid product root {root!r}")
+    return stem
 
 
 @dataclass(frozen=True)
@@ -89,7 +101,7 @@ class Settings:
         Returns:
             The parquet path.
         """
-        return self.data_dir / "curves" / f"{root.strip().lower()}_curve_history.parquet"
+        return self.data_dir / "curves" / f"{_stem(root)}_curve_history.parquet"
 
     def backfill_path(self, root: str) -> Path:
         """Backfilled constant positions of ``root``: ``<data_dir>/backfill/<root>_backfilled.parquet``.
@@ -100,7 +112,7 @@ class Settings:
         Returns:
             The parquet path.
         """
-        return self.data_dir / "backfill" / f"{root.strip().lower()}_backfilled.parquet"
+        return self.data_dir / "backfill" / f"{_stem(root)}_backfilled.parquet"
 
     def options_path(self, stem: str) -> Path:
         """Implied vols of a quotes file ``stem``: ``<data_dir>/options/<stem>_iv.parquet``.

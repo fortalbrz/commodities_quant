@@ -179,3 +179,15 @@ def test_invalid_file_raises(tmp_path, text, match):
 def test_options_path(tmp_path):
     settings = load_settings(_write(tmp_path / "c.toml", 'data_dir = "d"\n'))
     assert settings.options_path("chain") == (tmp_path / "d" / "options" / "chain_iv.parquet").resolve()
+
+
+@pytest.mark.parametrize("root", ["../zs", "a/b", "a\\b", "", "z s", "C:zs"])
+def test_root_paths_reject_non_identifiers(tmp_path, root) -> None:
+    from commodities_quant import ContractError
+
+    settings = load_settings(_write(tmp_path / "config.toml", 'data_dir = "data"\n'))
+    with pytest.raises(ContractError):
+        settings.history_path(root)
+    with pytest.raises(ContractError):
+        settings.backfill_path(root)
+    assert settings.history_path(" zs ").name == "zs_curve_history.parquet"
