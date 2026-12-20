@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from commodities_quant.errors import ConfigError
-from commodities_quant.panel import AssetPanel
+from commodities_quant.panel import AssetPanel, carry_untraded
 
 logger = logging.getLogger(__name__)
 
@@ -108,9 +108,12 @@ def _wrap(w: np.ndarray, cov: np.ndarray | pd.DataFrame) -> np.ndarray | pd.Seri
 
 
 def _active(c: np.ndarray) -> np.ndarray:
-    """Assets with a finite positive variance (and a finite row)."""
+    """Assets with a finite positive variance; none at all when the covariance among them has a NaN."""
     d = np.diag(c)
-    return np.isfinite(d) & (d > 0) & np.isfinite(c).all(axis=1)
+    mask = np.isfinite(d) & (d > 0)
+    if not np.isfinite(c[np.ix_(mask, mask)]).all():
+        return np.zeros(len(d), dtype=bool)
+    return mask
 
 
 def _expand(w_active: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -235,3 +238,66 @@ def hrp(cov: np.ndarray | pd.DataFrame) -> np.ndarray | pd.Series:
         w[right] *= 1.0 - alpha
         groups += [left, right]
     return _wrap(_expand(w / w.sum(), mask), cov)
+
+
+WEIGHTS = {"equal": None, "inverse_vol": inverse_vol, "risk_parity": risk_parity, "hrp": hrp}
+TRADING_DAYS = 252
+
+
+def portfolio_positions(
+    signal: pd.DataFrame,
+    panel: AssetPanel,
+    method: str = "risk_parity",
+    target: float = 0.10,
+    window: int = 252,
+    step: int = 21,
+    shrink: bool = True,
+) -> pd.DataFrame:
+    """Positions with the book's annual volatility at ``target``, weighted by a risk method.
+
+    Every ``step`` rows the covariance of the unit pnl is re-estimated from the trailing ``window`` (Ledoit-Wolf when
+    ``shrink``) and the long-only weights ``w`` of ``method`` are computed from it. At each row the position is
+    ``signal * w`` (over the assets with a finite signal, ``w`` renormalised), then scaled by one factor ``k`` so that
+    ``sqrt(252 * p' S p) = target``: opposite signs on correlated assets hedge each other, and the book hits its target
+    instead of staying under it. ``signal`` is a sign or a forecast (e.g. ``forecast / 10``).
+
+    Args:
+        signal: Score frame on the panel (NaN = no view, flat).
+        panel: The assets.
+        method: ``equal``, ``inverse_vol``, ``risk_parity`` or ``hrp``.
+        target: Annual book volatility (> 0).
+        window: Covariance window in rows (>= 2); estimation waits for half of it.
+        step: Rows between re-estimations (>= 1).
+        shrink: Ledoit-Wolf shrinkage of the covariance.
+
+    Returns:
+        Position frame on the panel (NaN on non-traded rows and while the covariance is not available); equals vol
+        targeting of a single asset when there is only one.
+
+    Raises:
+        ConfigError: On an unknown ``method``, ``target <= 0``, ``step < 1`` or ``window < 2``.
+    """
+    if method not in WEIGHTS:
+        raise ConfigError(f"method must be one of {', '.join(WEIGHTS)}, got {method!r}")
+    if not target > 0 or step < 1 or window < 2:
+        raise ConfigError(f"need target > 0, step >= 1, window >= 2; got {target}, {step}, {window}")
+    sig = carry_untraded(signal.reindex_like(panel.pnl), panel.traded).to_numpy(dtype=float)
+    n_rows, n_assets = sig.shape
+    out = np.full((n_rows, n_assets), np.nan)
+    weight_fn = WEIGHTS[method]
+    daily = target / np.sqrt(TRADING_DAYS)
+    for start in range(0, n_rows, step):
+        cov = covariance_at(panel, start, window, shrink).to_numpy()
+        base = np.ones(n_assets) / n_assets if weight_fn is None else np.asarray(weight_fn(cov))
+        if weight_fn is None:
+            base = np.where(np.isfinite(np.diag(cov)) & (np.diag(cov) > 0), base, 0.0)
+        for t in range(start, min(start + step, n_rows)):
+            live = np.isfinite(sig[t]) & np.isfinite(base) & (base > 0)
+            if not live.any():
+                continue
+            w = np.where(live, base, 0.0)
+            p = np.where(live, sig[t], 0.0) * w / w.sum()
+            var = float(p @ np.nan_to_num(cov) @ p)
+            if var > 0:
+                out[t] = np.where(live, p * daily / np.sqrt(var), np.nan)
+    return pd.DataFrame(out, index=panel.pnl.index, columns=panel.pnl.columns).where(panel.traded)
