@@ -130,5 +130,5 @@ def norm_ppf(p: Any, xp: ModuleType) -> Any:
     x = xp.where(xp.abs(q) <= 0.5 - _P_LOW, central, tail)
     e = norm_cdf(x, xp) - ps
     u = e * _SQRT_2PI * xp.exp(0.5 * x * x)
-    x = x - u / (1.0 + 0.5 * x * u)
+    x -= u / (1.0 + 0.5 * x * u)
     return xp.where(ok, x, xp.nan)
