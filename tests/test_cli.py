@@ -6,6 +6,7 @@ import datetime as dt
 import logging
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 from typer.testing import CliRunner
@@ -605,3 +606,64 @@ def test_config_only_spread_through_cli(monkeypatch, cfg, data):  # Review Focus
     assert out["value"].tolist() == pytest.approx([-1.0] * len(out))
     seasonal = runner.invoke(app, ["seasonal", "zr_cal", "--config", str(cfg)])
     assert seasonal.exit_code == 0, seasonal.output
+
+
+# --- M3: backtest and sweep -----------------------------------------------------------------------------------------
+
+
+def _two_roots(data: Path) -> None:
+    rng = np.random.default_rng(4)
+    days = pd.bdate_range("2026-08-03", "2026-12-08")
+    for root, contracts in (("ZS", ("ZSX26", "ZSF27", "ZSH27")), ("ZC", ("ZCZ26", "ZCH27", "ZCK27"))):
+        level = 1000 * np.cumprod(1 + rng.normal(0.001, 0.01, len(days)))
+        rows = [(str(d.date()), c, float(level[i]) + k) for i, d in enumerate(days) for k, c in enumerate(contracts)]
+        assert save_history(hist(rows), data / "curves" / f"{root.lower()}_curve_history.parquet")
+
+
+def test_backtest_command(cfg, data):
+    _two_roots(data)
+    args = ["backtest", "momentum", "ZS", "ZC", "--lookback", "10", "--skip", "0", "--vol-window", "10"]
+    result = runner.invoke(app, [*args, "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    out = load_frame(data / "backtests" / "momentum.parquet")
+    assert list(out.columns)[:4] == ["base_date", "gross", "cost", "net"]
+    assert (out["n_assets"] > 0).any()
+    assert "sharpe" in result.stdout
+    assert "ZS, ZC" in result.stdout
+
+
+def test_backtest_spread_asset(cfg, data):
+    _crush_histories(data)
+    args = ["backtest", "momentum", "crush", "--lookback", "3", "--skip", "0", "--vol-window", "3"]
+    result = runner.invoke(app, [*args, "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert "crush" in result.stdout
+
+
+def test_backtest_unknown_signal_and_asset_exit_2(cfg, data):
+    _two_roots(data)
+    assert runner.invoke(app, ["backtest", "nope", "ZS", "--config", str(cfg)]).exit_code == 2
+    assert runner.invoke(app, ["backtest", "momentum", "QQ", "--config", str(cfg)]).exit_code == 2
+    bad = runner.invoke(app, ["backtest", "momentum", "ZS", "--lookback", "5", "--skip", "5", "--config", str(cfg)])
+    assert bad.exit_code == 2
+    assert "skip" in bad.output
+
+
+def test_backtest_no_data_exit_1(cfg):
+    result = runner.invoke(app, ["backtest", "momentum", "ZS", "--config", str(cfg)])
+    assert result.exit_code == 1
+    assert "no data" in result.stdout
+
+
+def test_sweep_command(cfg, data):
+    _two_roots(data)
+    args = ["sweep", "momentum", "ZS", "ZC", "--lookbacks", "5,10", "--skips", "0", "--vol-windows", "5"]
+    result = runner.invoke(app, [*args, "--device", "cpu", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    out = load_frame(data / "backtests" / "momentum_sweep.parquet")
+    assert out[["lookback", "skip", "vol_window"]].values.tolist() == [[5, 0, 5], [10, 0, 5]]
+    assert "sharpe" in result.stdout
+    assert runner.invoke(app, ["sweep", "carry", "ZS", "--lookbacks", "5", "--config", str(cfg)]).exit_code == 2
+    assert runner.invoke(app, ["sweep", "momentum", "ZS", "--lookbacks", "a,b", "--config", str(cfg)]).exit_code == 2
+    none = runner.invoke(app, ["sweep", "momentum", "ZS", "--lookbacks", "5", "--skips", "5", "--config", str(cfg)])
+    assert none.exit_code == 2

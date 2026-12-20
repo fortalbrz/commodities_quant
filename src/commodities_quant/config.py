@@ -102,6 +102,17 @@ class Settings:
         """
         return self.data_dir / "backfill" / f"{root.strip().lower()}_backfilled.parquet"
 
+    def backtest_path(self, name: str) -> Path:
+        """Backtest or sweep output ``name``: ``<data_dir>/backtests/<name>.parquet``.
+
+        Args:
+            name: Output name (the signal, or ``momentum_sweep``).
+
+        Returns:
+            The path.
+        """
+        return self.data_dir / "backtests" / f"{name}.parquet"
+
     def continuous_path(self, root: str, depth: int) -> Path:
         """Continuous series of ``root`` at ``depth``: ``<data_dir>/continuous/<root>_c<depth>.parquet``.
 
