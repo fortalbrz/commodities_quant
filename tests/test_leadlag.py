@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
 
 import numpy as np
 import pandas as pd
@@ -197,3 +198,56 @@ def test_hy_gpu_equals_cpu() -> None:
     cpu = leadlag.hayashi_yoshida(x, y, device="cpu")
     gpu = leadlag.hayashi_yoshida(x, y, device="gpu")
     np.testing.assert_allclose(cpu.corr, gpu.corr, rtol=1e-9)
+
+
+# --- Granger ------------------------------------------------------------------------------------------------------
+
+
+def _granger_pair(seed: int = 9, n: int = 600) -> tuple[pd.Series, pd.Series]:
+    rng = np.random.default_rng(seed)
+    x = rng.standard_normal(n)
+    y = np.zeros(n)
+    e = rng.standard_normal(n)
+    for t in range(2, n):
+        y[t] = 0.3 * y[t - 1] + 0.5 * x[t - 2] + e[t]
+    idx = pd.bdate_range("2020-01-01", periods=n)
+    return pd.Series(x, index=idx), pd.Series(y, index=idx)
+
+
+def test_granger_direction() -> None:
+    x, y = _granger_pair()
+    res = leadlag.granger(x, y, max_lag=6)
+    assert res.lag == 2
+    assert res.p_xy < 1e-6
+    assert res.p_yx > 0.01
+
+
+def test_granger_matches_statsmodels() -> None:
+    from statsmodels.tsa.stattools import grangercausalitytests
+
+    x, y = _granger_pair()
+    res = leadlag.granger(x, y, max_lag=6)
+    data = pd.concat([y, x], axis=1).to_numpy()
+    f_xy = grangercausalitytests(data, maxlag=[res.lag])[res.lag][0]["ssr_ftest"]
+    f_yx = grangercausalitytests(data[:, ::-1], maxlag=[res.lag])[res.lag][0]["ssr_ftest"]
+    assert res.f_xy == pytest.approx(f_xy[0], rel=1e-8)
+    assert res.p_xy == pytest.approx(f_xy[1], rel=1e-6, abs=1e-300)
+    assert res.f_yx == pytest.approx(f_yx[0], rel=1e-8)
+    assert res.n == len(x) - res.lag
+
+
+def test_granger_missing_scipy(monkeypatch) -> None:
+    from commodities_quant.errors import DependencyError
+
+    monkeypatch.setitem(sys.modules, "scipy.stats", None)
+    x, y = _granger_pair()
+    with pytest.raises(DependencyError, match=r"commodities-quant\[stats\]"):
+        leadlag.granger(x, y)
+
+
+def test_granger_short_gives_nan(caplog) -> None:
+    x, y = _granger_pair(n=8)
+    with caplog.at_level(logging.WARNING):
+        res = leadlag.granger(x, y)
+    assert math.isnan(res.f_xy)
+    assert math.isnan(res.p_yx)

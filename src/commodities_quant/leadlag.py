@@ -15,6 +15,7 @@ The cross-products of every pair at every lag are one matrix product per lag, on
 
 from __future__ import annotations
 
+import importlib
 import logging
 import math
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ import numpy as np
 import pandas as pd
 
 from commodities_quant.backend import array_module, to_numpy
+from commodities_quant.errors import DependencyError
 from commodities_quant.stats import MIN_PAIRS
 
 logger = logging.getLogger(__name__)
@@ -305,3 +307,94 @@ def hayashi_yoshida(x: pd.Series, y: pd.Series, max_lag: int = 10, device: str |
     corr = to_numpy(covered @ xp.asarray(rx)) / norm
     i = int(np.argmax(np.abs(corr)))
     return HyResult(lags, corr, int(lags[i]), float(corr[i]), n_x, n_y)
+
+
+@dataclass(frozen=True)
+class GrangerResult:
+    """Granger causality both ways in a bivariate VAR.
+
+    Attributes:
+        lag: VAR order chosen by BIC.
+        f_xy: F statistic of "x does not Granger-cause y".
+        p_xy: Its p-value.
+        f_yx: F statistic of "y does not Granger-cause x".
+        p_yx: Its p-value.
+        n: Observations in the F regressions.
+    """
+
+    lag: int
+    f_xy: float
+    p_xy: float
+    f_yx: float
+    p_yx: float
+    n: int
+
+
+def _f_sf() -> Any:
+    try:
+        return importlib.import_module("scipy.stats").f.sf
+    except ImportError as exc:
+        raise DependencyError("Granger tests need scipy: pip install 'commodities-quant[stats]'") from exc
+
+
+def _lagged(v: np.ndarray, p: int, start: int) -> np.ndarray:
+    return np.column_stack([v[start - i : len(v) - i] for i in range(1, p + 1)])
+
+
+def _ssr(design: np.ndarray, target: np.ndarray) -> float:
+    coef = np.linalg.lstsq(design, target, rcond=None)[0]
+    return float(np.sum((target - design @ coef) ** 2))
+
+
+def _f_test(own: np.ndarray, other: np.ndarray, p: int) -> tuple[float, int]:
+    """F statistic of the ``p`` lags of ``other`` in the regression of ``own`` on a constant and both lags."""
+    target = own[p:]
+    ones = np.ones((len(target), 1))
+    restricted = np.hstack([ones, _lagged(own, p, p)])
+    full = np.hstack([restricted, _lagged(other, p, p)])
+    ssr_r, ssr_u = _ssr(restricted, target), _ssr(full, target)
+    dof = len(target) - full.shape[1]
+    return ((ssr_r - ssr_u) / p) / (ssr_u / dof), dof
+
+
+def _var_order(z: np.ndarray, max_lag: int) -> int:
+    """VAR order by BIC over ``1..max_lag``, every order on the same rows."""
+    best, order = math.inf, 1
+    t = len(z) - max_lag
+    for p in range(1, max_lag + 1):
+        design = np.hstack([np.ones((t, 1)), _lagged(z[:, 0], p, max_lag), _lagged(z[:, 1], p, max_lag)])
+        resid = z[max_lag:] - design @ np.linalg.lstsq(design, z[max_lag:], rcond=None)[0]
+        det = np.linalg.det(resid.T @ resid / t)
+        if det <= 0:
+            continue
+        bic = math.log(det) + (4 * p + 2) * math.log(t) / t
+        if bic < best - 1e-12:
+            best, order = bic, p
+    return order
+
+
+def granger(x: pd.Series, y: pd.Series, max_lag: int = 10) -> GrangerResult:
+    """Granger causality between two return series, both ways (``stats`` extra: scipy for the F distribution).
+
+    The VAR order is chosen by BIC over ``1..max_lag`` on the common dates; each direction is the F test of the other
+    series' lags (the ``ssr_ftest`` of statsmodels' ``grangercausalitytests``).
+
+    Args:
+        x: Returns of the candidate cause.
+        y: Returns of the other series.
+        max_lag: Largest VAR order tried (capped at a tenth of the common rows).
+
+    Returns:
+        The result; NaN statistics with too few common rows or a constant series (logged).
+    """
+    f_sf = _f_sf()
+    frame = pd.concat([_clean(x).rename("x"), _clean(y).rename("y")], axis=1, join="inner").dropna()
+    z = frame.to_numpy(dtype=float)
+    top = min(max_lag, len(z) // 10)
+    if len(z) < MIN_PAIRS or top < 1 or not np.all(z.std(axis=0) > 0):
+        logger.warning("granger: %d common row(s) or a constant series; NaN result", len(z))
+        return GrangerResult(0, math.nan, math.nan, math.nan, math.nan, len(z))
+    p = _var_order(z, top)
+    f_xy, dof = _f_test(z[:, 1], z[:, 0], p)
+    f_yx, _ = _f_test(z[:, 0], z[:, 1], p)
+    return GrangerResult(p, f_xy, float(f_sf(f_xy, p, dof)), f_yx, float(f_sf(f_yx, p, dof)), len(z) - p)
