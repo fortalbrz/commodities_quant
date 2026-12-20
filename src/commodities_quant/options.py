@@ -284,9 +284,25 @@ def load_option_quotes(path: Path) -> pd.DataFrame:
         frame = pd.read_parquet(path) if path.suffix.lower() == ".parquet" else pd.read_csv(path)
     except (OSError, ValueError) as exc:
         raise ConfigError(f"cannot read option quotes {path}: {exc}") from exc
+    return validate_quotes(frame, str(path))
+
+
+def validate_quotes(frame: pd.DataFrame, source: str = "frame") -> pd.DataFrame:
+    """Parse option quotes and drop unusable rows (counted, logged).
+
+    Args:
+        frame: Columns :data:`QUOTE_COLUMNS`, optional ``forward``, ``rate``.
+        source: Where the quotes came from (for messages).
+
+    Returns:
+        The usable quotes with parsed types (``forward`` NaN when absent).
+
+    Raises:
+        ConfigError: If a required column is missing.
+    """
     missing = [c for c in QUOTE_COLUMNS if c not in frame.columns]
     if missing:
-        raise ConfigError(f"option quotes {path} lack column(s) {', '.join(missing)}")
+        raise ConfigError(f"option quotes {source} lack column(s) {', '.join(missing)}")
     out = frame.copy()
     for col in ("base_date", "expiry"):
         out[col] = pd.to_datetime(out[col], errors="coerce")
@@ -307,7 +323,7 @@ def load_option_quotes(path: Path) -> pd.DataFrame:
         | (out["expiry"] <= out["base_date"])
     )
     if bad.any():
-        logger.warning("option quotes %s: dropped %d quote(s) (bad kind, strike, price, forward or expiry)", path,
+        logger.warning("option quotes %s: dropped %d quote(s) (bad kind, strike, price, forward or expiry)", source,
                        int(bad.sum()))  # fmt: skip
     return out.loc[~bad].reset_index(drop=True)
 

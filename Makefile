@@ -3,7 +3,7 @@
 UV ?= uv
 RUN := $(UV) run
 
-.PHONY: help sync fmt lint typecheck test check ci cov live graph build clean publish notebooks nb-01 nb-02 nb-03 nb-04 nb-05
+.PHONY: help sync fmt lint typecheck test check ci cov live graph build dist-check serve clean publish notebooks nb-01 nb-02 nb-03 nb-04 nb-05 nb-06
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -50,7 +50,10 @@ nb-04: ## notebooks/04_signals_and_backtest.ipynb (offline, about 60 s)
 nb-03: ## notebooks/03_spreads_and_seasonality.ipynb (offline, about 30 s)
 	$(NB)/03_spreads_and_seasonality.py
 
-notebooks: nb-01 nb-02 nb-03 nb-04 nb-05 ## Rebuild every notebook
+nb-06: ## notebooks/06_http_api.ipynb (offline, in-process client, about 30 s)
+	$(NB)/06_http_api.py
+
+notebooks: nb-01 nb-02 nb-03 nb-04 nb-05 nb-06 ## Rebuild every notebook
 
 # ---- knowledge graph: scope to src/ ----
 graph: ## Build the graphify knowledge graph of src/
@@ -60,8 +63,20 @@ graph: ## Build the graphify knowledge graph of src/
 build: ## Build sdist and wheel
 	$(UV) build
 
+dist-check: ## Build, check the metadata (twine) and smoke-test the wheel in a scratch environment
+	rm -rf dist .dist-check
+	$(UV) build
+	uvx twine check dist/*
+	$(UV) venv -q .dist-check
+	$(UV) pip install -q --python .dist-check "$$(ls dist/*.whl)[cli,api]"
+	$(UV) run -q --no-project --python .dist-check commodities-quant --version
+	$(UV) run -q --no-project --python .dist-check commodities-quant serve --help > /dev/null
+
+serve: ## Serve the HTTP API on http://127.0.0.1:8765 (Ctrl+C stops)
+	$(RUN) commodities-quant serve
+
 clean: ## Remove caches and build output
-	rm -rf build dist .pytest_cache .ruff_cache htmlcov .coverage *.egg-info src/*.egg-info
+	rm -rf build dist .dist-check .pytest_cache .ruff_cache htmlcov .coverage *.egg-info src/*.egg-info
 	find . -name __pycache__ -type d -not -path "./.venv/*" -prune -exec rm -rf {} +
 
 publish: build ## Publish to PyPI using the UV_PUBLISH_TOKEN environment variable

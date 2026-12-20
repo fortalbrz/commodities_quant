@@ -1,0 +1,457 @@
+"""Local HTTP API over :mod:`commodities_quant.services` (extra ``api``: FastAPI + uvicorn).
+
+The server binds ``127.0.0.1`` only. Routes live under ``/v1``; frames are returned as records with ISO dates and
+NaN / infinity as ``null``. Errors are ``{"error": <exception type>, "detail": <message>}``: 400 for configuration,
+unit, contract and backend errors, 404 for absent stored data, 422 for invalid requests, 501 for a missing optional
+dependency and 500 (``"internal error"``, details only in the log) for anything else.
+
+Importing this module without the extra raises :class:`~commodities_quant.errors.DependencyError`; the rest of the
+package never imports it.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import math
+from collections.abc import Mapping
+from dataclasses import asdict
+from typing import Annotated, Any, Literal
+
+import numpy as np
+import pandas as pd
+
+from commodities_quant import __version__
+from commodities_quant.backend import array_module, gpu_available
+from commodities_quant.config import Settings, load_settings
+from commodities_quant.errors import (
+    BackendError,
+    CommoditiesQuantError,
+    ConfigError,
+    ContractError,
+    DataNotFoundError,
+    DependencyError,
+)
+from commodities_quant.rolls import MAX_DEPTH
+
+try:
+    import uvicorn
+    from fastapi import FastAPI, Query, Request
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
+    from pydantic import AfterValidator, BaseModel, Field, model_validator
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+except ImportError as exc:  # pragma: no cover - exercised by a test that hides fastapi
+    raise DependencyError("the HTTP API needs the api extra: pip install 'commodities-quant[api]'") from exc
+
+logger = logging.getLogger(__name__)
+
+Day = Annotated[dt.date | None, Query(description="ISO date, e.g. 2026-12-08.")]
+Depth = Annotated[int, Query(ge=1, le=MAX_DEPTH, description="Roll-cycle depth: 1 = front.")]
+Bucket = Literal["month", "week", "dayofyear"]
+
+Device = Literal["cpu", "gpu", "auto"] | None
+
+#: Largest window (rows) and horizon (days) a request may ask for.
+MAX_WINDOW = 10_000
+MAX_HORIZON = 1_000
+#: Dates a request may carry (pandas holds 1677-09-22..2262-04-11; a placeholder such as 9999-12-31 is refused).
+FIRST_DATE, LAST_DATE = dt.date(1900, 1, 1), dt.date(2200, 12, 31)
+
+
+def _in_range(day: dt.date) -> dt.date:
+    if not FIRST_DATE <= day <= LAST_DATE:
+        raise ValueError(f"date must be between {FIRST_DATE} and {LAST_DATE}, got {day}")
+    return day
+
+
+BodyDate = Annotated[dt.date, AfterValidator(_in_range)]
+BodyDepth = Annotated[int, Field(ge=1, le=MAX_DEPTH)]
+Rows = Annotated[int, Field(ge=1, le=MAX_WINDOW)]
+
+#: Request size limits (422 beyond).
+MAX_ELEMENTS = 10**6
+MAX_PATHS = 10**7
+MAX_COMBINATIONS = 10**4
+MAX_PORTFOLIO_ROWS = 10**4
+
+HOST = "127.0.0.1"
+DEFAULT_PORT = 8765
+
+#: Exception type -> HTTP status, most specific first.
+STATUS: tuple[tuple[type[Exception], int], ...] = (
+    (DataNotFoundError, 404),
+    (DependencyError, 501),
+    (ConfigError, 400),  # includes UnitError
+    (ContractError, 400),
+    (BackendError, 400),
+)
+
+
+class BacktestBody(BaseModel):
+    """``POST /v1/backtest``: :func:`~commodities_quant.services.backtest_run` arguments."""
+
+    signal: str
+    assets: list[str] = Field(min_length=1, max_length=1000)
+    lookback: int | None = Field(None, ge=1, le=MAX_WINDOW)
+    skip: int = Field(21, ge=0, le=MAX_WINDOW)
+    target: float = Field(0.10, gt=0)
+    vol_window: int = Field(60, ge=2, le=MAX_WINDOW)
+    cost_bps: float = Field(2.0, ge=0)
+    by: Bucket = "month"
+    min_years: int = Field(3, ge=1, le=200)
+    depth: BodyDepth = 1
+    include_daily: bool = False
+
+
+class SweepBody(BaseModel):
+    """``POST /v1/sweep``: :func:`~commodities_quant.services.sweep_run` arguments."""
+
+    assets: list[str] = Field(min_length=1, max_length=1000)
+    lookbacks: list[Rows] = Field([63, 126, 252], min_length=1)
+    skips: list[Annotated[int, Field(ge=0, le=MAX_WINDOW)]] = Field([21], min_length=1)
+    vol_windows: list[Annotated[int, Field(ge=2, le=MAX_WINDOW)]] = Field([60], min_length=1)
+    target: float = Field(0.10, gt=0)
+    cost_bps: float = Field(2.0, ge=0)
+    device: Device = None
+    depth: BodyDepth = 1
+
+    @model_validator(mode="after")
+    def _combinations(self) -> SweepBody:
+        n = len(self.lookbacks) * len(self.skips) * len(self.vol_windows)
+        if n > MAX_COMBINATIONS:
+            raise ValueError(f"{n} combinations; at most {MAX_COMBINATIONS} per request")
+        return self
+
+
+class PriceBody(BaseModel):
+    """``POST /v1/options/price``: Black-76 inputs, scalars or equal-length lists."""
+
+    f: float | list[float]
+    k: float | list[float]
+    t: float | list[float]
+    sigma: float | list[float]
+    r: float | list[float] = 0.0
+    is_call: bool | list[bool] = True
+    greeks: bool = False
+    device: Device = None
+
+    @model_validator(mode="after")
+    def _lengths(self) -> PriceBody:
+        lengths = {len(v) for v in (self.f, self.k, self.t, self.sigma, self.r, self.is_call) if isinstance(v, list)}
+        if lengths and max(lengths) > MAX_ELEMENTS:
+            raise ValueError(f"at most {MAX_ELEMENTS} elements per array")
+        if len(lengths - {1}) > 1:
+            raise ValueError(f"lists must have equal lengths (or length 1), got {sorted(lengths)}")
+        return self
+
+
+class QuoteRow(BaseModel):
+    """One option quote (:data:`~commodities_quant.options.QUOTE_COLUMNS`, optional ``forward`` and ``rate``)."""
+
+    base_date: BodyDate
+    underlying: str
+    contract: str
+    expiry: BodyDate
+    strike: float
+    kind: str
+    price: float
+    forward: float | None = None
+    rate: float | None = None
+
+
+class QuotesBody(BaseModel):
+    """``POST /v1/options/iv``: quote rows."""
+
+    quotes: list[QuoteRow] = Field(min_length=1, max_length=MAX_ELEMENTS)
+    rate: float = 0.0
+    device: Device = None
+
+
+class Grid(BaseModel):
+    """Points at which to evaluate a surface: every ``(t, k)`` pair."""
+
+    k: list[float] = Field(min_length=1, max_length=1000)
+    t: list[float] = Field(min_length=1, max_length=1000)
+
+
+class SurfaceBody(BaseModel):
+    """``POST /v1/options/surface``: quote rows of one date and root, and an optional grid."""
+
+    quotes: list[QuoteRow] = Field(min_length=1, max_length=MAX_ELEMENTS)
+    rate: float = 0.0
+    grid: Grid | None = None
+
+
+class PositionRow(BaseModel):
+    """One position (:data:`~commodities_quant.risk.PORTFOLIO_COLUMNS`, optional ``vol`` and ``rate``)."""
+
+    underlying: str
+    kind: str
+    strike: float | None = None
+    expiry: BodyDate | None = None
+    quantity: float
+    forward: float
+    vol: float | None = None
+    rate: float | None = None
+
+
+class RiskBody(BaseModel):
+    """``POST /v1/risk``: :func:`~commodities_quant.services.risk_run` arguments."""
+
+    portfolio: list[PositionRow] = Field(min_length=1, max_length=MAX_PORTFOLIO_ROWS)
+    method: Literal["all", "historical", "parametric", "mc"] = "all"
+    level: float = Field(0.99, gt=0, lt=1)
+    horizon: int = Field(1, ge=1, le=MAX_HORIZON)
+    window: int = Field(500, ge=2, le=MAX_WINDOW)
+    paths: int = Field(100_000, ge=1, le=MAX_PATHS)
+    seed: int = Field(0, ge=0)
+    as_of: BodyDate | None = None
+    device: Device = None
+
+
+def _rows(models: list[Any], optional: tuple[str, ...]) -> pd.DataFrame:
+    """Request rows as a frame; an ``optional`` column null in every row is left out, as in a file without it."""
+    frame = pd.DataFrame([m.model_dump() for m in models])
+    empty = [c for c in optional if c in frame.columns and frame[c].isna().all()]
+    return frame.drop(columns=empty)
+
+
+def _array(value: Any, dtype: type = float) -> Any:
+    return np.asarray(value, dtype=dtype) if isinstance(value, list) else value
+
+
+def jsonable(value: Any) -> Any:
+    """``value`` with NumPy / pandas scalars and arrays made plain JSON (NaN, infinity and NaT -> None).
+
+    Args:
+        value: A scalar, mapping, sequence, NumPy array or pandas object.
+
+    Returns:
+        The JSON-ready value.
+    """
+    if isinstance(value, Mapping):
+        return {str(k): jsonable(v) for k, v in value.items()}
+    if isinstance(value, pd.DataFrame):
+        return to_records(value)
+    if isinstance(value, np.ndarray):
+        return jsonable(value.tolist())  # 0-d -> scalar
+    if isinstance(value, (pd.Series, pd.Index, list, tuple)):
+        return [jsonable(v) for v in list(value)]
+    return _scalar(value)
+
+
+def _scalar(value: Any) -> Any:
+    """A scalar made plain JSON: ISO dates, Python numbers, NaN / infinity / NaT -> None."""
+    if value is None or value is pd.NaT:
+        out = None
+    elif isinstance(value, (pd.Timestamp, dt.datetime)):
+        stamp = pd.Timestamp(value)
+        out = stamp.date().isoformat() if stamp == stamp.normalize() else stamp.isoformat()
+    elif isinstance(value, dt.date):
+        out = value.isoformat()
+    else:
+        out = value.item() if isinstance(value, np.generic) else value
+        if isinstance(out, float) and not math.isfinite(out):
+            out = None
+    return out
+
+
+def to_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    """A frame as a list of JSON-ready records.
+
+    Args:
+        frame: Any frame.
+
+    Returns:
+        One dict per row, keyed by column name.
+    """
+    columns = [str(c) for c in frame.columns]
+    return [dict(zip(columns, map(jsonable, row), strict=True)) for row in frame.itertuples(index=False, name=None)]
+
+
+def _error(status: int, kind: str, detail: str) -> JSONResponse:
+    return JSONResponse({"error": kind, "detail": detail}, status_code=status)
+
+
+def _respond(request: Request, exc: Exception) -> JSONResponse:
+    """The error response for any exception (one handler, registered for every type)."""
+    if isinstance(exc, RequestValidationError):
+        detail = "; ".join(f"{'.'.join(map(str, e.get('loc', ())))}: {e.get('msg', '')}" for e in exc.errors())
+        return _error(422, "ValidationError", detail or "invalid request")
+    if isinstance(exc, StarletteHTTPException):
+        return _error(exc.status_code, "HTTPError", str(exc.detail))
+    if isinstance(exc, CommoditiesQuantError):
+        for kind, status in STATUS:
+            if isinstance(exc, kind):
+                return _error(status, type(exc).__name__, str(exc))
+    logger.error("unexpected error on %s %s", request.method, request.url.path, exc_info=exc)
+    return _error(500, "InternalError", "internal error")
+
+
+def _install_handlers(app: FastAPI) -> None:
+    for kind in (CommoditiesQuantError, RequestValidationError, StarletteHTTPException, Exception):
+        app.add_exception_handler(kind, _respond)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """The FastAPI application over ``settings`` (default: :func:`~commodities_quant.config.load_settings`).
+
+    Args:
+        settings: Configuration.
+
+    Returns:
+        The application; serve it with :func:`serve` or any ASGI server bound to ``127.0.0.1``.
+    """
+    from commodities_quant import services
+
+    cfg = settings if settings is not None else load_settings()
+    app = FastAPI(title="commodities-quant", version=__version__, docs_url="/docs", redoc_url=None)
+    _install_handlers(app)
+
+    @app.get("/v1/health")
+    def health() -> dict[str, Any]:
+        try:
+            device = "gpu" if array_module(cfg.device).__name__ == "cupy" else "cpu"
+        except BackendError:
+            device = "cpu"
+        return {"status": "ok", "version": __version__, "device": device, "gpu_available": gpu_available()}
+
+    @app.get("/v1/instruments")
+    def instruments() -> dict[str, Any]:
+        return {"instruments": to_records(services.instruments_table(cfg))}
+
+    @app.get("/v1/spreads")
+    def spreads() -> dict[str, Any]:
+        return {"spreads": to_records(services.spreads_table(cfg))}
+
+    @app.get("/v1/history/{root}")
+    def history(root: str, start: Day = None, end: Day = None) -> dict[str, Any]:
+        spec = cfg.spec(root)
+        rows = services.history(cfg, spec.root, start=start, end=end)
+        return {"root": spec.root, "unit": spec.unit, "currency": spec.currency, "rows": to_records(rows)}
+
+    @app.get("/v1/curves/{root}")
+    def curves(root: str, date: Day = None, backfilled: bool = False) -> dict[str, Any]:
+        view = services.curve(cfg, root, date=date, backfilled=backfilled)
+        return {
+            "root": view.root,
+            "base_date": jsonable(view.base_date),
+            "unit": view.unit,
+            "currency": view.currency,
+            "rows": to_records(view.rows),
+        }
+
+    @app.get("/v1/continuous/{root}")
+    def continuous(root: str, depth: Depth = 1, start: Day = None, end: Day = None) -> dict[str, Any]:
+        spec = cfg.spec(root)
+        rows = services.continuous(cfg, spec.root, depth=depth, start=start, end=end)
+        return {"root": spec.root, "unit": spec.unit, "depth": depth, "rows": to_records(rows)}
+
+    @app.get("/v1/carry/{root}")
+    def carry(root: str, near: Depth = 1, far: Depth = 2, start: Day = None, end: Day = None) -> dict[str, Any]:
+        spec = cfg.spec(root)
+        rows = services.carry(cfg, spec.root, near=near, far=far, start=start, end=end)
+        return {"root": spec.root, "unit": "annualised fraction", "rows": to_records(rows)}
+
+    @app.get("/v1/spreads/{name}/series")
+    def spread_series(name: str, depth: Depth = 1, start: Day = None, end: Day = None) -> dict[str, Any]:
+        spec = cfg.spread(name)
+        rows = services.spread(cfg, spec.name, depth=depth, start=start, end=end)
+        return {"name": spec.name, "unit": spec.unit, "depth": depth, "rows": to_records(rows)}
+
+    @app.get("/v1/seasonal/{target}")
+    def seasonal(target: str, by: Bucket = "month", depth: Depth = 1) -> dict[str, Any]:
+        view = services.seasonal(cfg, target, by=by, depth=depth)
+        name = cfg.spread(target).name if target.strip().lower() in cfg.spreads else cfg.spec(target).root
+        return {"target": name, "series": view.label, "unit": view.unit, "by": by,
+                "rows": to_records(view.profile.reset_index())}  # fmt: skip
+
+    _compute_routes(app, cfg)
+    return app
+
+
+def _compute_routes(app: FastAPI, cfg: Settings) -> None:
+    from commodities_quant import services
+    from commodities_quant.options import black76_greeks, black76_price
+
+    @app.post("/v1/backtest")
+    def backtest(body: BacktestBody) -> dict[str, Any]:
+        params = body.model_dump(exclude={"include_daily"})
+        run = services.backtest_run(cfg, params.pop("signal"), params.pop("assets"), **params)
+        out: dict[str, Any] = {
+            "signal": body.signal.strip().lower(),
+            "assets": run.assets,
+            "skipped": run.skipped,
+            "stats": jsonable(asdict(run.stats)) if run.stats is not None else None,
+        }
+        if body.include_daily:
+            out["daily"] = to_records(run.result.frame) if run.result is not None else []
+        return out
+
+    @app.post("/v1/sweep")
+    def sweep(body: SweepBody) -> dict[str, Any]:
+        run = services.sweep_run(cfg, body.assets, body.lookbacks, body.skips, body.vol_windows, target=body.target,
+                                 cost_bps=body.cost_bps, device=body.device, depth=body.depth)  # fmt: skip
+        return {"assets": run.assets, "skipped": run.skipped, "rows": to_records(run.table)}
+
+    @app.post("/v1/options/price")
+    def price(body: PriceBody) -> dict[str, Any]:
+        args = (_array(body.f), _array(body.k), _array(body.t), _array(body.sigma), _array(body.r),
+                _array(body.is_call, bool))  # fmt: skip
+        out: dict[str, Any] = {"price": jsonable(black76_price(*args, device=body.device))}
+        if body.greeks:
+            out["greeks"] = jsonable(black76_greeks(*args, device=body.device))
+        return out
+
+    @app.post("/v1/options/iv")
+    def iv(body: QuotesBody) -> dict[str, Any]:
+        rows = services.quotes_with_vols(
+            cfg, _rows(body.quotes, ("forward", "rate")), rate=body.rate, device=body.device
+        )
+        return {"rows": to_records(rows)}
+
+    @app.post("/v1/options/surface")
+    def surface(body: SurfaceBody) -> dict[str, Any]:
+        vs = services.surface_from_quotes(cfg, _rows(body.quotes, ("forward", "rate")), rate=body.rate)
+        points = [
+            {"expiry": jsonable(e), "t": float(t), "k": float(k), "vol": jsonable(v)}
+            for e, t, ks, vols in zip(vs.expiries, vs.t, vs.ks, vs.vols, strict=True)
+            for k, v in zip(ks, vols, strict=True)
+        ]
+        out: dict[str, Any] = {
+            "underlying": vs.underlying,
+            "base_date": jsonable(vs.base_date),
+            "expiries": jsonable(list(vs.expiries)),
+            "t": jsonable(vs.t),
+            "forwards": jsonable(vs.forwards),
+            "points": points,
+            "arbitrage": to_records(vs.arbitrage()),
+        }
+        if body.grid is not None:
+            k = np.asarray(body.grid.k, dtype=float)[None, :]
+            t = np.asarray(body.grid.t, dtype=float)[:, None]
+            out["grid"] = jsonable({"k": body.grid.k, "t": body.grid.t})
+            out["vols"] = jsonable(np.asarray(vs.vol(k, t)))
+        return out
+
+    @app.post("/v1/risk")
+    def risk(body: RiskBody) -> dict[str, Any]:
+        run = services.risk_run(cfg, _rows(body.portfolio, ("vol", "rate")), methods=body.method, level=body.level,
+                                horizon=body.horizon, window=body.window, paths=body.paths, seed=body.seed,
+                                as_of=body.as_of, device=body.device)  # fmt: skip
+        return {
+            "as_of": jsonable(run.as_of),
+            "currency": run.book.currency if run.book is not None else None,
+            "results": [jsonable(asdict(r)) for r in run.results],
+        }
+
+
+def serve(port: int = DEFAULT_PORT, settings: Settings | None = None) -> None:
+    """Serve :func:`create_app` on ``127.0.0.1:port`` until interrupted.
+
+    Args:
+        port: TCP port.
+        settings: Configuration.
+    """
+    uvicorn.run(create_app(settings), host=HOST, port=port, log_level="info")

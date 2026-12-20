@@ -17,10 +17,13 @@ import pandas as pd
 from commodities_quant.contracts import ContractSpec
 from commodities_quant.errors import ContractError
 
+#: Deepest roll-cycle position served (several years of contracts for any listing); deeper is a ``ContractError``.
+MAX_DEPTH = 36
+
 
 def _check_depth(depth: int) -> None:
-    if depth < 1:
-        raise ContractError(f"depth must be >= 1 (1 = front of the roll cycle), got {depth}")
+    if not 1 <= depth <= MAX_DEPTH:
+        raise ContractError(f"depth must be in 1..{MAX_DEPTH} (1 = front of the roll cycle), got {depth}")
 
 
 def _as_date(day: dt.date) -> dt.date:

@@ -2,21 +2,22 @@
 
 <summary>
 Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-Status: alpha, milestone M4 (options and risk). Implemented today: the CPU/GPU compute backend, the error
+Status: alpha, 0.1.0 (milestone M5: interfaces and release). Implemented today: the CPU/GPU compute backend, the error
 hierarchy, metadata-driven products (any root from instruments.toml / config.toml), free providers (Yahoo, B3, B3
 mirror, CSV), Parquet storage, the curve service, the generic proxy backfill, roll schedules, tradable continuous
 series, roll yield, units, spreads (metadata-driven, tradable pnl), seasonality, half-life / ADF / Engle-Granger, signals,
 the point-in-time backtest, performance statistics, the GPU-batched momentum sweep, Black-76 prices / Greeks /
-implied vols, vol surfaces, historical / parametric / Monte Carlo VaR and ES, and the CLI. Planned: docs/architecture.md, docs/roadmap.md. Walkthroughs: notebooks/01_data_layer.ipynb,
+implied vols, vol surfaces, historical / parametric / Monte Carlo VaR and ES, the services layer, the CLI and a local
+HTTP API (FastAPI). Walkthroughs: notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
-notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb.
+notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb.
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
 </summary>
 
 <install>
-pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # PyPI on release (M5)
+pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # PyPI: 0.1.0 pending
 core: numpy, pandas, pyarrow, requests (+ tomli on Python 3.10).  extras: cli (typer), stats (statsmodels>=0.15),
-all (cli, stats), gpu (cupy-cuda13x[ctk]; NVIDIA GPU, CUDA 13, driver >= 580; not in `all`;
+api (fastapi>=0.115, uvicorn>=0.32), all (cli, stats, api), gpu (cupy-cuda13x[ctk]; NVIDIA GPU, CUDA 13, driver >= 580; not in `all`;
 skipped on macOS). Dependencies are added only when code uses them.
 </install>
 
@@ -290,7 +291,66 @@ monte_carlo_var(..., n_paths=100_000, seed=0, device=None, max_bytes=2**28): Gau
   host: the result does not depend on max_bytes, and CPU and GPU agree to 1e-9. device None -> "auto" if MC_GPU_PAYS.
   NaN below MIN_DATES; ConfigError n_paths < 1.
 RiskResult(method, level, horizon, var, es, n_scenarios, currency, as_of, note): note says why a result is NaN.
+risk.validate_portfolio(frame, source="frame"), options.validate_quotes(frame, source="frame"): the file loaders'
+  parsing and checks for in-memory rows.
+
+# --- services (services.py): what the CLI and the HTTP API share; never prints, never touches HTTP ---
+# Loads stored data by Settings and calls the library. DataNotFoundError = stored data the call names is absent;
+# a computation with data but no result returns an empty frame / NaN result with a note. start/end slice AFTER
+# computing on the full history (the first return of a window equals the full series').
+services.stored_history(settings, root, frame=None) -> DataFrame         services.history(settings, root, start, end)
+services.curve(settings, root, date=None, backfilled=False, frame=None) -> CurveView(root, base_date, unit, currency, rows)
+  date matched exactly (None = latest); rows contract, maturity, last_price (backfill: position, contract, ...)
+services.continuous(settings, root, depth=1, start=None, end=None, frame=None)   services.carry(..., near=1, far=2, ...)
+services.spread(settings, name, depth=1, start=None, end=None); services.spread_histories(settings, spec)
+services.seasonal(settings, target, by="month", depth=1, frame=None) -> SeasonalView(label, unit, profile)
+services.instruments_table(settings), services.spreads_table(settings) -> DataFrame (as the CLI prints them)
+services.asset_frames(settings, assets, depth=1) -> AssetFrames(frames, yields, spread_names, skipped)
+services.backtest_run(settings, signal, assets, lookback=None, skip=21, target=0.10, vol_window=60, cost_bps=2.0,
+  by="month", min_years=3, depth=1) -> BacktestRun(result | None, stats | None, assets, skipped)
+services.sweep_run(settings, assets, lookbacks, skips, vol_windows, target=0.10, cost_bps=2.0, device=None, depth=1)
+  -> SweepRun(table, assets, skipped)
+services.quotes_with_vols(settings, quotes, rate=0.0, device=None) -> implied_vols frame (forwards from stored
+  histories of configured roots only; other roots keep NaN)
+services.surface_from_quotes(settings, quotes, rate=0.0) -> VolSurface
+services.risk_run(settings, portfolio, methods="all", level=0.99, horizon=1, window=500, paths=100_000, seed=0,
+  as_of=None, device=None) -> RiskRun(book | None, results, as_of | None)   (no common return date: NaN results + note)
+
+# --- HTTP API (api.py, extra `api`; importing it without the extra raises DependencyError) ---
+api.create_app(settings=None) -> FastAPI      api.serve(port=8765, settings=None)  # uvicorn on 127.0.0.1 only
+api.HOST = "127.0.0.1", api.DEFAULT_PORT = 8765; api.to_records(frame), api.jsonable(value): ISO dates, NaN -> None
 </python_api>
+
+<http_api>
+commodities-quant serve [--port 8765] [--config F]   binds 127.0.0.1 only; docs at /docs; 2 without the api extra,
+  1 when the port cannot be bound. Request bodies are JSON; rows travel in the body, never as server paths.
+GET  /v1/health                         {status, version, device, gpu_available}
+GET  /v1/instruments | /v1/spreads      {instruments: [...]} | {spreads: [...]}
+GET  /v1/history/{root}?start&end       {root, unit, currency, rows}
+GET  /v1/curves/{root}?date&backfilled  {root, base_date, unit, currency, rows}   exact date; 404 when none
+GET  /v1/continuous/{root}?depth&start&end   {root, unit, depth, rows}
+GET  /v1/carry/{root}?near&far&start&end     {root, unit, rows}
+GET  /v1/spreads/{name}/series?depth&start&end   {name, unit, depth, rows}
+GET  /v1/seasonal/{target}?by=month|week|dayofyear&depth   {target, series, unit, by, rows}
+POST /v1/backtest   {signal, assets, lookback?, skip, target, vol_window, cost_bps, by, min_years, depth,
+                     include_daily} -> {signal, assets, skipped, stats | null, daily?}
+POST /v1/sweep      {assets, lookbacks, skips, vol_windows, target, cost_bps, device, depth} -> {assets, skipped, rows}
+POST /v1/options/price    {f, k, t, sigma, r=0, is_call=true (scalars or equal-length lists), greeks=false, device}
+                          -> {price, greeks?}
+POST /v1/options/iv       {quotes: [{base_date, underlying, contract, expiry, strike, kind, price, forward?, rate?}],
+                          rate, device} -> {rows: + T, k, iv, otm}
+POST /v1/options/surface  {quotes, rate, grid?: {k: [...], t: [...]}} -> {underlying, base_date, expiries, t, forwards,
+                          points: [{expiry, t, k, vol}], arbitrage, grid?, vols? (len(t) x len(k))}
+POST /v1/risk       {portfolio: [{underlying, kind, strike?, expiry?, quantity, forward, vol?, rate?}], method=all,
+                     level=0.99, horizon=1, window=500, paths=100000, seed=0, as_of?, device}
+                     -> {as_of, currency, results: [{method, level, horizon, var, es, n_scenarios, currency, as_of, note}]}
+Responses: frames as records, dates ISO, NaN / inf -> null (NaN accepted in request bodies).
+Errors {error: <type>, detail}: 400 ConfigError / UnitError / ContractError / BackendError; 404 DataNotFoundError;
+  422 ValidationError (bad query or body, limits); 501 DependencyError; 500 InternalError "internal error" (logged).
+Limits (422 beyond): 10^6 option elements or quotes, 10^7 paths, 10^4 sweep combinations, 10^4 portfolio rows,
+  1000 assets or grid points per axis; depth / near / far 1..36 (rolls.MAX_DEPTH); windows, lookbacks and skips
+  <= 10,000 rows; horizon <= 1,000 days; request dates 1900-01-01..2200-12-31.
+</http_api>
 
 <cli>
 commodities-quant --version | -v/--verbose      (extra `cli`; no arguments prints help)
@@ -317,6 +377,7 @@ commodities-quant sweep momentum ASSET... [--lookbacks 63,126,252] [--skips 21] 
 commodities-quant iv QUOTES [--rate 0] [--config F] [--output F]   -> options_path(QUOTES stem); forwards missing
   from the file come from the stored histories; prints the ATM vol of each (date, root, expiry); 1 when no quote is
   usable or no vol could be computed, 2 for a bad file
+commodities-quant serve [--port 8765] [--config F]   the HTTP API (see <http_api>)
 commodities-quant risk PORTFOLIO [--method all|historical|parametric|mc] [--level 0.99] [--horizon 1] [--window 500]
   [--paths 100000] [--seed 0] [--as-of D] [--device cpu|gpu|auto] [--config F]   risk factors: front continuous
   returns of each root's stored history; as of the last common return date unless --as-of; options need `vol`;
@@ -342,10 +403,13 @@ CommoditiesQuantError: base of everything raised by the package.
   ConfigError: invalid config.toml / instrument table, unknown provider or provider options, no providers for a root.
     UnitError: unknown unit, conversion across dimensions or currencies.
   ContractError (also ValueError): malformed contract code, unknown root, code of another root, backfill disabled,
-    depth < 1, near/far out of order, a fixed spread package of the wrong length or root.
+    depth outside 1..36 (rolls.MAX_DEPTH), near/far out of order, a fixed spread package of the wrong length or root.
   ConfigError (M4): bad option quotes or portfolio file, VaR level outside (0, 1), n_paths < 1, an option without
     a vol, a book in several currencies, a surface over several dates.
-  DependencyError (also ImportError): an optional extra (e.g. stats) is not installed.
+  DependencyError (also ImportError): an optional extra (e.g. stats, api) is not installed.
+  DataNotFoundError: stored data a call names is absent (no stored history for a root or a spread leg, no backfill,
+    no curve on the requested date); services raise it, the CLI exits 1, the API answers 404.
+  ContractError also: a root that is not letters, digits and underscores where a file path is built from it.
 Data problems (HTTP errors, missing files, bad rows) are never raised: they are logged and returned as empty frames,
 failed_dates or errors entries.
 </errors>
@@ -355,4 +419,6 @@ Functions are pure; no module-level mutable state. Kernels written against `xp` 
 Keep data on one device per batch: xp.asarray once, compute, to_numpy once. GPU results match CPU within each
 function's stated tolerance (summation order differs); seeded random streams differ between devices, except in
 monte_carlo_var, which draws every block on the host so its paths are the same on every device.
+HTTP routes are synchronous functions run in FastAPI's thread pool; with no shared state, concurrent requests return
+the same bodies as the same requests made one after another.
 </concurrency>

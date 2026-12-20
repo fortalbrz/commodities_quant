@@ -7,35 +7,29 @@ Any root defined in ``instruments.toml`` or in the ``[instruments]`` table of ``
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import importlib
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
-import numpy as np
 import pandas as pd
 import typer
 
-from commodities_quant import __version__
+from commodities_quant import __version__, services
 from commodities_quant.backfill import backfill_files
-from commodities_quant.backtest import backtest as run_backtest
-from commodities_quant.carry import roll_yield
 from commodities_quant.config import Settings, load_settings
-from commodities_quant.continuous import continuous_series
-from commodities_quant.contracts import MONTH_CODES, ContractSpec
-from commodities_quant.errors import BackendError, ConfigError, ContractError
+from commodities_quant.contracts import ContractSpec
+from commodities_quant.errors import BackendError, ConfigError, ContractError, DataNotFoundError, DependencyError
 from commodities_quant.fetch import fetch_history
-from commodities_quant.options import attach_forwards, implied_vols, load_option_quotes
-from commodities_quant.panel import AssetPanel, asset_panel
-from commodities_quant.performance import performance
+from commodities_quant.options import load_option_quotes
 from commodities_quant.providers import PROVIDERS
-from commodities_quant.risk import book, historical_var, load_portfolio, monte_carlo_var, parametric_var, risk_returns
-from commodities_quant.seasonality import BUCKETS, seasonal_profile
-from commodities_quant.signals import carry_signal, momentum, seasonal_signal, ts_sign, value, vol_target
-from commodities_quant.spreads import SpreadSpec, spread_series
+from commodities_quant.risk import load_portfolio
+from commodities_quant.seasonality import BUCKETS
+from commodities_quant.spreads import SpreadSpec
 from commodities_quant.storage import load_frame, load_history, merge_history, save_frame, save_history
-from commodities_quant.sweep import momentum_sweep
 
 #: Calendar days fetched back from ``--end`` when no history is stored yet and ``--start`` is omitted.
 DEFAULT_SPAN_DAYS = 30
@@ -127,10 +121,6 @@ def _sessions(spec: ContractSpec, first: dt.date, last: dt.date) -> list[dt.date
     """
     days = (first + dt.timedelta(days=i) for i in range((last - first).days + 1))
     return [d for d in days if spec.is_session(d)]
-
-
-def _months(spec: ContractSpec) -> str:
-    return "".join(MONTH_CODES[m] for m in spec.months)
 
 
 @app.callback(invoke_without_command=True)
@@ -231,12 +221,19 @@ def _span(frame: pd.DataFrame) -> str:
     return f"{frame['base_date'].min().date()}..{frame['base_date'].max().date()}"
 
 
-def _actual_input(source: Path) -> pd.DataFrame:
-    frame = load_frame(source)
-    if frame.empty:
-        typer.echo(f"no data in {source} (missing or unreadable file)")
-        raise typer.Exit(1)
-    return frame
+@contextlib.contextmanager
+def _data(source: Path | str) -> Generator[None, None, None]:
+    """Report a :class:`DataNotFoundError` as ``no data in <source>: ...`` and exit 1."""
+    try:
+        yield
+    except DataNotFoundError as exc:
+        typer.echo(f"no data in {source}: {exc}")
+        raise typer.Exit(1) from None
+
+
+def _input(path: Path | None) -> pd.DataFrame | None:
+    """The ``--input`` file's frame (None without one; an unreadable file gives an empty frame)."""
+    return load_frame(path) if path is not None else None
 
 
 def _write(frame: pd.DataFrame, target: Path, label: str, source: Path | str, value: str) -> None:
@@ -260,9 +257,9 @@ def continuous(
     settings, spec = _load(config, product)
     source = input_path if input_path is not None else settings.history_path(spec.root)
     target = output if output is not None else settings.continuous_path(spec.root, depth)
-    frame = _actual_input(source)
     try:
-        result = continuous_series(frame, spec, depth=depth)
+        with _data(source):
+            result = services.continuous(settings, spec.root, depth=depth, frame=_input(input_path))
     except ContractError as exc:
         _fail(str(exc))
     _write(result, target, spec.root, source, "price")
@@ -290,9 +287,9 @@ def carry(
     settings, spec = _load(config, product)
     source = input_path if input_path is not None else settings.history_path(spec.root)
     target = output if output is not None else settings.carry_path(spec.root)
-    frame = _actual_input(source)
     try:
-        result = roll_yield(frame, spec, near=near, far=far)
+        with _data(source):
+            result = services.carry(settings, spec.root, near=near, far=far, frame=_input(input_path))
     except ContractError as exc:
         _fail(str(exc))
     _write(result, target, spec.root, source, "roll_yield")
@@ -303,18 +300,6 @@ def carry(
     typer.echo(
         f"last: {last['near']}/{last['far']} roll yield {last['roll_yield']:+.2%} a year on {last['base_date'].date()}"
     )
-
-
-def _spread_inputs(settings: Settings, spread: SpreadSpec) -> dict[str, pd.DataFrame]:
-    histories = {}
-    for root in dict.fromkeys(leg.root for leg in spread.legs):
-        path = settings.history_path(root)
-        frame = load_history(path)
-        if frame.empty:
-            typer.echo(f"no data in {path} (missing or unreadable file; fetch {root} first)")
-            raise typer.Exit(1)
-        histories[root] = frame
-    return histories
 
 
 def _get_spread(settings: Settings, name: str) -> SpreadSpec:
@@ -337,7 +322,8 @@ def spread(
     if depth < 1:
         _fail(f"depth must be >= 1 (1 = front of the roll cycle), got {depth}")
     target = output if output is not None else settings.spread_path(spec.name, depth)
-    result = spread_series(_spread_inputs(settings, spec), spec, depth=depth)
+    with _data(settings.data_dir / "curves"):
+        result = services.spread(settings, spec.name, depth=depth)
     _write(result, target, spec.name, "the legs' histories", "value")
     last = result.iloc[-1]
     package = "/".join(str(last[f"contract_{i + 1}"]) for i in range(len(spec.legs)))
@@ -351,27 +337,8 @@ def spread(
 @app.command()
 def spreads(config: Config = None) -> None:
     """List the configured spreads (built-ins plus config.toml)."""
-    settings = _settings(config)
-
-    def legs(s: SpreadSpec) -> str:
-        return ", ".join(
-            f"{leg.qty:+g} {leg.unit} {leg.root}" + (f" (+{leg.offset})" if leg.offset else "") for leg in s.legs
-        )
-
-    table = pd.DataFrame(
-        [
-            {
-                "name": s.name,
-                "title": s.title,
-                "unit": s.unit,
-                "legs": legs(s),
-                "driver cycle": "".join(MONTH_CODES[m] for m in s.driver.roll_cycle),
-            }
-            for s in sorted(settings.spreads.values(), key=lambda s: s.name)
-        ]
-    )
     with pd.option_context("display.max_colwidth", None):
-        typer.echo(table.to_string(index=False))
+        typer.echo(services.spreads_table(_settings(config)).to_string(index=False))
 
 
 @app.command()
@@ -388,74 +355,19 @@ def seasonal(
         _fail(f"--by must be one of {', '.join(BUCKETS)}, got {by!r}")
     if depth < 1:
         _fail(f"depth must be >= 1, got {depth}")
-    if target.strip().lower() in settings.spreads:
-        spec = settings.spread(target)
-        frame = spread_series(_spread_inputs(settings, spec), spec, depth=depth)
-        series, what, unit = frame.set_index("base_date")["pnl"], f"spread {spec.name} pnl", spec.unit
-    else:
-        _, root_spec = _load(config, target)
-        source = input_path if input_path is not None else settings.history_path(root_spec.root)
-        frame = continuous_series(_actual_input(source), root_spec, depth=depth)
-        rets = frame.set_index("base_date")["ret"]
-        series, what, unit = (
-            pd.Series(np.log1p(rets.to_numpy(dtype=float)), index=rets.index),
-            f"{root_spec.root} log returns",
-            "log",
-        )
-    if frame.empty or series.isna().all():
+    if target.strip().lower() not in settings.spreads:
+        _load(config, target)  # unknown root -> exit 2
+    with _data(input_path if input_path is not None else settings.data_dir / "curves"):
+        view = services.seasonal(settings, target, by=by, depth=depth, frame=_input(input_path))
+    if view.profile.empty:
         typer.echo(f"nothing to profile for {target} (see the log)")
         raise typer.Exit(1)
-    profile = seasonal_profile(series, by=by)
+    profile, what, unit = view.profile, view.label, view.unit
     typer.echo(f"{what} by {by} ({unit}; per-year sums, then across years):")
     typer.echo(profile.to_string(float_format=lambda v: f"{v:.4g}"))
 
 
-SIGNALS = ("momentum", "carry", "value", "seasonal")
-_DEFAULT_LOOKBACK = {"momentum": 252, "value": 1260, "carry": 1, "seasonal": 0}
-
-
-def _asset_frames(
-    settings: Settings, assets: list[str], depth: int
-) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], set[str]]:
-    """Series, roll yields and spread names of the requested assets; unknown -> exit 2, missing data skipped."""
-    frames: dict[str, pd.DataFrame] = {}
-    yields: dict[str, pd.DataFrame] = {}
-    spread_names: set[str] = set()
-    for asset in assets:
-        key = asset.strip().lower()
-        if key in settings.spreads:
-            spec = settings.spreads[key]
-            legs = {leg.root: load_history(settings.history_path(leg.root)) for leg in spec.legs}
-            empty = [r for r, h in legs.items() if h.empty]
-            if empty:
-                typer.echo(f"{spec.name}: no data for leg(s) {', '.join(empty)}; skipped")
-                continue
-            frames[spec.name] = spread_series(legs, spec, depth=depth)
-            spread_names.add(spec.name)
-            continue
-        try:
-            root_spec = settings.spec(asset)
-        except ContractError:
-            _fail(f"unknown asset {asset!r}: neither a spread nor a root (see `spreads`, `instruments`)")
-        history = load_history(settings.history_path(root_spec.root))
-        if history.empty:
-            typer.echo(f"{root_spec.root}: no data in {settings.history_path(root_spec.root)}; skipped")
-            continue
-        frames[root_spec.root] = continuous_series(history, root_spec, depth=depth)
-        yields[root_spec.root] = roll_yield(history, root_spec)
-    return frames, yields, spread_names
-
-
-def _score(
-    name: str, panel: AssetPanel, yields: dict[str, pd.DataFrame], lookback: int, skip: int, by: str, min_years: int
-) -> pd.DataFrame:
-    if name == "momentum":
-        return momentum(panel, lookback, skip)
-    if name == "value":
-        return value(panel, lookback)
-    if name == "carry":
-        return carry_signal(yields, panel, window=lookback)
-    return seasonal_signal(panel, by=by, min_years=min_years)
+SIGNALS = services.SIGNALS
 
 
 @app.command("backtest")
@@ -480,27 +392,32 @@ def backtest_command(
     if depth < 1:
         _fail(f"depth must be >= 1, got {depth}")
     settings = _settings(config)
-    frames, yields, spread_names = _asset_frames(settings, assets, depth)
-    panel = asset_panel(frames)
-    if panel.pnl.empty:
-        typer.echo("no data for any asset (fetch the roots first)")
-        raise typer.Exit(1)
     try:
-        window = lookback if lookback is not None else _DEFAULT_LOOKBACK[name]
-        score = _score(name, panel, yields, window, skip, by, min_years)
-        positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
-        costs = {a: 0.0 if a in spread_names else cost_bps * 1e-4 for a in panel.pnl.columns}
-        result = run_backtest(positions, panel, costs)
+        run = services.backtest_run(
+            settings, name, assets, lookback=lookback, skip=skip, target=target, vol_window=vol_window,
+            cost_bps=cost_bps, by=by, min_years=min_years, depth=depth,
+        )  # fmt: skip
+    except ContractError as exc:
+        _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
     except ConfigError as exc:
         _fail(str(exc))
+    _report_skipped(run.skipped)
+    if run.result is None or run.stats is None:
+        typer.echo("no data for any asset (fetch the roots first)")
+        raise typer.Exit(1)
+    result, stats = run.result, run.stats
     target_path = output if output is not None else settings.backtest_path(name)
     if not save_frame(result.frame, target_path):
         typer.echo(f"could not save {target_path} (see the log)")
         raise typer.Exit(1)
-    stats = performance(result)
-    typer.echo(f"{name} on {', '.join(map(str, panel.pnl.columns))}: {_span(result.frame)} -> {target_path}")
+    typer.echo(f"{name} on {', '.join(run.assets)}: {_span(result.frame)} -> {target_path}")
     for key, val in stats.__dict__.items():
         typer.echo(f"  {key:13s} {val:.4g}" if isinstance(val, float) else f"  {key:13s} {val}")
+
+
+def _report_skipped(skipped: Mapping[str, str]) -> None:
+    for asset, reason in skipped.items():
+        typer.echo(f"{asset}: {reason}; skipped")
 
 
 def _ints(text: str, option: str) -> list[int]:
@@ -533,21 +450,22 @@ def sweep(
     if depth < 1:
         _fail(f"depth must be >= 1, got {depth}")
     settings = _settings(config)
-    frames, _, spread_names = _asset_frames(settings, assets, depth)
-    panel = asset_panel(frames)
-    if panel.pnl.empty:
-        typer.echo("no data for any asset (fetch the roots first)")
-        raise typer.Exit(1)
-    costs = {a: 0.0 if a in spread_names else cost_bps * 1e-4 for a in panel.pnl.columns}
     try:
-        table = momentum_sweep(panel, *grid, target=target, costs=costs, device=device)
+        run = services.sweep_run(settings, assets, *grid, target=target, cost_bps=cost_bps, device=device, depth=depth)
+    except ContractError as exc:
+        _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
     except (ConfigError, BackendError) as exc:
         _fail(str(exc))
+    _report_skipped(run.skipped)
+    if not run.assets:
+        typer.echo("no data for any asset (fetch the roots first)")
+        raise typer.Exit(1)
+    table = run.table
     target_path = output if output is not None else settings.backtest_path("momentum_sweep")
     if not save_frame(table, target_path):
         typer.echo(f"could not save {target_path} (see the log)")
         raise typer.Exit(1)
-    typer.echo(f"{len(table)} combination(s) on {', '.join(map(str, panel.pnl.columns))} -> {target_path}")
+    typer.echo(f"{len(table)} combination(s) on {', '.join(run.assets)} -> {target_path}")
     typer.echo(table.sort_values("sharpe", ascending=False).to_string(index=False, float_format=lambda v: f"{v:.4g}"))
 
 
@@ -563,22 +481,10 @@ def show(
     settings, spec = _load(config, product)
     default = settings.backfill_path(spec.root) if backfilled else settings.history_path(spec.root)
     source = input_path if input_path is not None else default
-    frame = load_frame(source)
-    if frame.empty or "base_date" not in frame.columns:
-        typer.echo(f"no data in {source} (missing or unreadable file)")
-        raise typer.Exit(1)
     day = _parse_date(date, "--date")
-    stamp = pd.Timestamp(day) if day is not None else frame["base_date"].max()
-    rows = frame.loc[frame["base_date"] == stamp]
-    if rows.empty:
-        typer.echo(f"no rows on {stamp.date()} in {source}")
-        raise typer.Exit(1)
-    if "position" in rows.columns:
-        cols = ["position", "contract", "maturity", "price", "source"]
-        rows = rows.sort_values("position")
-    else:
-        cols = ["contract", "maturity", "last_price"]
-        rows = rows.sort_values(["maturity", "contract"])
+    with _data(source):
+        view = services.curve(settings, spec.root, date=day, backfilled=backfilled, frame=_input(input_path))
+    stamp, rows, cols = view.base_date, view.rows, list(view.rows.columns)
     table = rows.loc[:, cols].assign(maturity=lambda df: pd.to_datetime(df["maturity"]).dt.date)
     typer.echo(
         f"{spec.root} ({spec.name}, {spec.exchange}) on {stamp.date()}, prices in {spec.unit} [{spec.currency}]:"
@@ -589,23 +495,7 @@ def show(
 @app.command()
 def instruments(config: Config = None) -> None:
     """List the configured instruments (built-ins plus config.toml)."""
-    settings = _settings(config)
-    table = pd.DataFrame(
-        [
-            {
-                "root": s.root,
-                "name": s.name,
-                "exchange": s.exchange,
-                "months": _months(s),
-                "unit": s.unit,
-                "currency": s.currency,
-                "providers": ", ".join(s.providers),
-                "backfill": s.backfill,
-            }
-            for s in sorted(settings.instruments.values(), key=lambda s: s.root)
-        ]
-    )
-    typer.echo(table.to_string(index=False))
+    typer.echo(services.instruments_table(_settings(config)).to_string(index=False))
 
 
 @app.command("iv")
@@ -624,10 +514,7 @@ def iv_command(
     if frame.empty:
         typer.echo(f"no usable quote in {quotes} (see the log)")
         raise typer.Exit(1)
-    if frame["forward"].isna().any():
-        roots = sorted(set(frame.loc[frame["forward"].isna(), "underlying"]))
-        frame = attach_forwards(frame, {r: load_history(settings.history_path(r)) for r in roots})
-    out = implied_vols(frame, rate=rate)
+    out = services.quotes_with_vols(settings, frame, rate=rate)
     if out["iv"].isna().all():
         typer.echo("no implied vol could be computed (prices outside the no-arbitrage bounds? see the log)")
         raise typer.Exit(1)
@@ -648,40 +535,7 @@ def iv_command(
         )
 
 
-RISK_METHODS: dict[str, tuple[str, ...]] = {
-    "all": ("historical", "parametric", "mc"),
-    "historical": ("historical",),
-    "parametric": ("parametric",),
-    "mc": ("mc",),
-}
-
-
-def _risk_inputs(settings: Settings, roots: list[str]) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
-    """Front continuous series and price unit of each root; exit 2 on an unknown root, 1 on a missing history."""
-    frames, units = {}, {}
-    for root in roots:
-        try:
-            spec = settings.spec(root)
-        except ContractError:
-            _fail(f"unknown root {root!r} in the portfolio (see `instruments`)")
-        history = load_history(settings.history_path(spec.root))
-        if history.empty:
-            typer.echo(f"{root}: no stored history in {settings.history_path(spec.root)} (fetch it first)")
-            raise typer.Exit(1)
-        frames[root] = continuous_series(history, spec)
-        units[root] = spec.unit
-    return frames, units
-
-
-def _risk_date(frames: dict[str, pd.DataFrame], parsed: dt.date | None) -> pd.Timestamp:
-    """``--as-of``, or the last date on which every root has a return (exit 1 if there is none)."""
-    if parsed is not None:
-        return pd.Timestamp(parsed)
-    common = risk_returns(frames, pd.Timestamp.max.normalize(), window=10**9)
-    if common.empty:
-        typer.echo("no date on which every root has a return")
-        raise typer.Exit(1)
-    return pd.Timestamp(common.index.max())
+RISK_METHODS = services.RISK_METHODS
 
 
 @app.command("risk")
@@ -710,19 +564,21 @@ def risk_command(
         frame = load_portfolio(portfolio)
     except ConfigError as exc:
         _fail(str(exc))
-    frames, units = _risk_inputs(settings, list(dict.fromkeys(frame["underlying"])))
-    when = _risk_date(frames, _parse_date(as_of, "--as-of"))
-    returns = risk_returns(frames, when, window=window)
-    run = {
-        "historical": lambda b: historical_var(b, returns, level, horizon, window),
-        "parametric": lambda b: parametric_var(b, returns, level, horizon, window),
-        "mc": lambda b: monte_carlo_var(b, returns, level, horizon, window, n_paths=paths, seed=seed, device=device),
-    }
+    for root in dict.fromkeys(frame["underlying"]):
+        if root.strip().upper() not in settings.instruments:
+            _fail(f"unknown root {root!r} in the portfolio (see `instruments`)")
     try:
-        the_book = book(frame, when, units)
-        results = [run[m](the_book) for m in RISK_METHODS[choice]]
+        with _data(settings.data_dir / "curves"):
+            run = services.risk_run(
+                settings, frame, methods=choice, level=level, horizon=horizon, window=window, paths=paths,
+                seed=seed, as_of=_parse_date(as_of, "--as-of"), device=device,
+            )  # fmt: skip
     except (ConfigError, BackendError) as exc:
         _fail(str(exc))
+    if run.book is None or run.as_of is None:
+        typer.echo(run.results[0].note)
+        raise typer.Exit(1)
+    the_book, when, results = run.book, run.as_of, run.results
     typer.echo(
         f"{len(frame)} position(s) on {', '.join(the_book.roots)}, as of {when.date()}, level {level}, "
         f"horizon {horizon} day(s), {the_book.currency}"
@@ -734,6 +590,30 @@ def risk_command(
             typer.echo(f"  {res.method:12s} VaR {res.var:,.2f}  ES {res.es:,.2f}  ({res.n_scenarios} scenarios)")
     if all(res.note for res in results):
         raise typer.Exit(1)
+
+
+@app.command("serve")
+def serve_command(
+    port: Annotated[
+        int, typer.Option(min=1, max=65535, help="Port on 127.0.0.1 (the server never binds another address).")
+    ] = 8765,
+    config: Config = None,
+) -> None:
+    """Serve the HTTP API on 127.0.0.1 (needs the ``api`` extra); Ctrl+C stops it."""
+    settings = _settings(config)
+    try:
+        api = importlib.import_module("commodities_quant.api")
+    except DependencyError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"serving http://{api.HOST}:{port} (docs at /docs); Ctrl+C stops")
+    try:
+        api.serve(port=port, settings=settings)
+    except (OSError, SystemExit) as exc:
+        if isinstance(exc, SystemExit) and not exc.code:
+            return
+        typer.echo(f"could not serve on {api.HOST}:{port} (port in use? see the log)")
+        raise typer.Exit(1) from None
 
 
 def main() -> None:

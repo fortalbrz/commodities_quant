@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "commodities-quant"
-version = "0.0.1"
+dynamic = ["version"]
 description = "Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 authors = [{ name = "Jorge Albuquerque" }]
 keywords = [
     "commodities", "futures", "quantitative-finance", "term-structure", "roll-yield", "spreads", "seasonality",
-    "backtesting", "black-76", "risk",
+    "backtesting", "black-76", "options", "implied-volatility", "value-at-risk", "risk", "fastapi",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -38,11 +38,15 @@ dependencies = [
 
 [project.optional-dependencies]
 cli = ["typer>=0.12"]
-all = ["commodities-quant[cli,stats]"]
+all = ["commodities-quant[cli,stats,api]"]
 # NVIDIA GPU (CUDA 13, driver >= 580). Not in `all`; skipped on macOS (no CuPy wheels). `[ctk]` bundles the CUDA runtime libraries.
 gpu = ["cupy-cuda13x[ctk]>=14.2; sys_platform != 'darwin'"]
 stats = [
     "statsmodels>=0.15",
+]
+api = [
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
 ]
 
 [dependency-groups]
@@ -52,6 +56,7 @@ dev = [
     "ruff>=0.5.0",
     "pyrefly>=0.1.0",
     "nbformat>=5.11.1",
+    "httpx>=0.27",
 ]
 notebooks = [
     "ipykernel>=7.3.0",
@@ -62,13 +67,22 @@ notebooks = [
 
 [project.urls]
 Homepage = "https://github.com/fortalbrz/commodities_quant"
+Documentation = "https://github.com/fortalbrz/commodities_quant#readme"
 Issues = "https://github.com/fortalbrz/commodities_quant/issues"
+Changelog = "https://github.com/fortalbrz/commodities_quant/blob/main/CHANGELOG.md"
 
 [project.scripts]
 commodities-quant = "commodities_quant.cli:main"
 
+[tool.hatch.version]
+path = "src/commodities_quant/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/commodities_quant"]
+
+# The sdist carries the code, tests and docs needed to build and test; never the seed data or notebooks.
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tests", "README.md", "LICENSE", "CHANGELOG.md", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

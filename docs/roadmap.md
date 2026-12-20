@@ -35,4 +35,8 @@ written.
   Carlo paths identical on every device); `var_es` of a backtest; CLI `iv / risk`; notebook 05.
   Spec: [options and risk](superpowers/specs/2026-12-20-options-risk-design.md) ·
   plan: [plan](superpowers/plans/2026-12-20-options-risk.md).
-- [ ] **M5 — Interfaces and release**: CLI commands and FastAPI service as thin shells; docs; PyPI build.
+- [~] **M5 — Interfaces and release**: `services.py` shared by the CLI and a FastAPI service on 127.0.0.1 (`serve`,
+  `/v1` routes, request limits, `DataNotFoundError` → 404); release 0.1.0 (single-source version, changelog, sdist
+  without seed data, CI and trusted-publishing release workflows); notebook 06. Publishing to PyPI waits for the
+  author. Spec: [interfaces and release](superpowers/specs/2026-12-20-interfaces-release-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-interfaces-release.md).

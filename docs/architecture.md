@@ -33,9 +33,9 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 ## Modules (`src/commodities_quant/`)
 | Module | Responsibility | Status |
 |---|---|---|
-| `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError` (→ `UnitError`), `ContractError`, `DependencyError`. | M0, M1a, M2 |
+| `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError` (→ `UnitError`), `ContractError`, `DataNotFoundError`, `DependencyError`. | M0, M1a, M2, M5 |
 | `backend.py` | `array_module(device)`, `gpu_available()`, `to_numpy()`; device precedence argument > `COMMODITIES_QUANT_DEVICE` > `auto`. | M0 |
-| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`, `iv`, `risk`. | M1a, M1b, M2, M3, M4 |
+| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`, `iv`, `risk`, `serve`; argument parsing and printing over `services`. | M1a, M1b, M2, M3, M4, M5 |
 | `config.py` | `Settings` (TOML + env): `data_dir`, `device`, provider options, instruments; `load_settings`. | M1a |
 | `calendars.py` | Exchange holiday calendars `us`, `b3`, `weekdays`. | M1a |
 | `contracts.py` | `ContractSpec`, parametric `ExpiryRule`, `RollRule`, `Mirror`, month codes, symbol templates, listing. | M1a, M1b |
@@ -62,9 +62,18 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `options.py` | Black-76 price and Greeks, implied vol (bracketed Newton on ln price, active-set loop) on `xp`; option quote files, forwards, `implied_vols`. | M4 |
 | `surface.py` | `VolSurface` (linear in k, linear in total variance across expiries), `vol_surface`, `arbitrage()`. | M4 |
 | `risk.py` | `Book`, `book`, `risk_returns`, `revalue`, `var_es`; historical, parametric and Monte Carlo VaR/ES. | M4 |
-| `api.py` | FastAPI app (`api` extra). | M5 |
+| `services.py` | Orchestration shared by the CLI and the API: stored data by `Settings`, panels, risk dates; `DataNotFoundError` for absent stored data. | M5 |
+| `api.py` | FastAPI app on 127.0.0.1 (`api` extra): `/v1` routes over `services`, records JSON, error mapping, request limits. | M5 |
 
 ## Decisions log
+- 2026-12-20 — Interfaces (M5): one orchestration layer, `services.py`, under both shells; the CLI and the FastAPI
+  app only translate arguments and results, so a number is the same from the library, the CLI and the API.
+  `DataNotFoundError` (404 / exit 1) means only that stored data the call names is absent; a computation that has
+  data but no result answers 200 with empty rows or NaN with a note. The server binds 127.0.0.1 with no option to
+  change it; request rows travel in the body and a root never becomes part of a path unless it is a configured
+  identifier. A generic RPC route and a separate API package were rejected. Release 0.1.0: hatch reads the version
+  from `__init__.py`; the sdist leaves out the seed data and notebooks; PyPI publishing uses trusted publishing on a
+  `v*` tag.
 - 2026-12-20 — Options and risk (M4): European Black-76 on futures only (American exercise, other models and
   stochastic volatility out of scope). The normal functions are in-house (`special.py`: CPython's former erfc
   series + continued fraction, Acklam + Halley for the quantile) so one code path runs on NumPy and CuPy without
