@@ -70,17 +70,19 @@ implied vols match published reference values to 1e-10".
 
 ### Black-76 (`options.py`)
 Inputs broadcast: `F` (futures price), `K`, `T` (years), `sigma`, `r` (continuously compounded, default 0.0),
-`kind` ("call" / "put", or a boolean array `is_call`). `xp` from the inputs' device (`device=None` = the inputs' own
-module; host inputs stay on NumPy unless `device` says otherwise).
-- `black76_price(F, K, T, sigma, r=0.0, is_call=True)`; `d1 = (ln(F/K) + sigma^2 T / 2) / (sigma sqrt T)`.
+`is_call` (bool or boolean array), `device=None`. Device inputs (CuPy) compute and return on the device; host inputs
+return host arrays, computed on the GPU only when `device` asks for it or, with `device=None`, when
+`OPTIONS_GPU_PAYS` and the broadcast size is >= `OPTIONS_GPU_MIN_SIZE` = 65 536 (call 2 below).
+- `black76_price(F, K, T, sigma, r=0.0, is_call=True, device=None)`; `d1 = (ln(F/K) + sigma^2 T / 2) / (sigma sqrt T)`.
 - Greeks (`black76_greeks` returns a dict of arrays): `delta` (e^{-rT} N(d1), put e^{-rT}(N(d1) - 1)), `gamma`
   (e^{-rT} phi(d1) / (F sigma sqrt T)), `vega` (F e^{-rT} phi(d1) sqrt T, per 1.00 of vol), `theta` (dV/dt per
   year = -dV/dT: -F e^{-rT} phi(d1) sigma / (2 sqrt T) + r V), `rho` (-T V).
 - Edge cases, no exceptions: `T <= 0` → intrinsic value (`max(F-K, 0)` / `max(K-F, 0)`), Greeks: delta of intrinsic,
   others 0; `sigma <= 0` → discounted intrinsic; `F <= 0`, `K <= 0` or non-finite input → NaN.
-- `implied_vol(price, F, K, T, r=0.0, is_call=True, device=None)`: on the undiscounted price, converted to the
-  out-of-the-money side by put-call parity; NaN when the price is outside `[intrinsic, upper bound)` (call: `F`;
-  put: `K`) or `T <= 0`. Solver: bracketed Newton on `sigma` in `[1e-6, 10]` (a Newton step that leaves the bracket is
+- `implied_vol(price, F, K, T, r=0.0, is_call=True, device=None)`: `price` is the market (discounted) premium,
+  undiscounted by `e^{rT}`, converted to the out-of-the-money side by put-call parity; NaN when the price is not
+  bracketed by the prices at `sigma = 1e-6` and `sigma = 10` (so at or below intrinsic, at or above the upper bound
+  `F` / `K`, or in the unreachable extremes) or `T <= 0`. Solver: bracketed Newton on `sigma` in `[1e-6, 10]` (a Newton step that leaves the bracket is
   replaced by bisection), fixed 100 iterations or all converged (`|dsigma| <= 1e-15 sigma`), so the result does not
   depend on the batch it ran in. Round trip `implied_vol(black76_price(sigma)) == sigma` within 1e-10 absolute for
   `sigma` in `[0.01, 3]`, `T` in `[1/365, 5]`, `ln(K/F)` in `[-1, 1]` wherever vega >= 1e-8 F (below that the
@@ -91,7 +93,8 @@ module; host inputs stay on NumPy unless `device` says otherwise).
   identities: put-call parity (1e-12 F), Greeks vs central finite differences (1e-6 relative), theta = -dV/dT.
 
 ### Option quotes (`options.py`)
-- Schema: `base_date, underlying, contract, expiry, strike, kind ("C"/"P"), price, forward`, optional `rate`.
+- Schema: `base_date, underlying, contract, expiry, strike, kind ("C"/"P"), price` (market premium), optional
+  `forward` and `rate`.
   `underlying` is a root; `contract` the futures code the option is on; `forward` that future's price on `base_date`
   (same unit as `strike` and `price`).
 - `load_option_quotes(path)` (CSV or Parquet): missing required columns → `ConfigError`; rows with a bad `kind`,
@@ -123,10 +126,16 @@ module; host inputs stay on NumPy unless `device` says otherwise).
   h-day sums (historical) or `h x` covariance (parametric, Monte Carlo).
 - Revaluation: `F' = F exp(x)`, options at `T - h/365` (expired → intrinsic), same vol (sticky strike), same rate.
   P&L = sum of `quantity x (V' - V) x currency factor`; futures `V = F`.
-- `historical_var(portfolio, returns, level=0.99, horizon=1, window=500)`, `parametric_var(...)` (delta-normal:
+- Valuation date `as_of` (a required argument): options use `T = (expiry - as_of)/365`, scenario returns use dates
+  `<= as_of` only. `window` counts daily dates (the last `window` common dates); fewer → all available, logged.
+  Historical uses `window - horizon + 1` overlapping h-day scenarios. Too little data gives a NaN result with the
+  reason in `RiskResult.note` (no exception): historical with fewer than `ceil(1 / (1 - level))` scenarios,
+  parametric / Monte Carlo with fewer than 30 dates. Option vols: the `vol` column where finite, else
+  `surfaces[underlying].vol_at_strike(K, T, F)` from an optional `surfaces` mapping, else `ConfigError`.
+- `historical_var(portfolio, returns, as_of, level=0.99, horizon=1, window=500)`, `parametric_var(...)` (delta-normal:
   dollar deltas `quantity x delta x F x factor` against the sample covariance (ddof 1) of the last `window` returns;
   VaR = `z sigma`, ES = `sigma phi(z) / (1 - level)`, mean 0), `monte_carlo_var(..., n_paths=100_000, seed=0,
-  device=None)`; each returns `RiskResult(method, level, horizon, var, es, n_scenarios, currency)`.
+  device=None)`; each returns `RiskResult(method, level, horizon, var, es, n_scenarios, currency, as_of, note)`.
 - `var_es(pnl, level=0.99)`: losses `L = -pnl` sorted descending, `n_tail = ceil(n (1 - level))`, VaR = `L[n_tail-1]`,
   ES = mean of the `n_tail` largest losses; accepts an array, a Series or a `BacktestResult` (its `net`).
 - Monte Carlo: Gaussian factors `x = A z`, `A` = Cholesky of `h Sigma` (eigen square root with negative eigenvalues
@@ -138,13 +147,15 @@ module; host inputs stay on NumPy unless `device` says otherwise).
   likewise `OPTIONS_GPU_PAYS` for `implied_vol` / `black76_*` on host inputs.
 
 ### CLI
-- `commodities-quant iv QUOTES [--rate 0] [--output F]` → implied vols Parquet (default
+- `commodities-quant iv QUOTES [--rate 0] [--config F] [--output F]` (missing forwards filled by `attach_forwards`
+  from the stored histories) → implied vols Parquet (default
   `<data_dir>/options/<stem>_iv.parquet`); prints per `(base_date, underlying, expiry)` the ATM vol (nearest `k` to
   0), the number of quotes and of NaN vols. Exit 1 when no quote is usable, 2 on a bad file/option.
 - `commodities-quant risk PORTFOLIO [--method all|historical|parametric|mc] [--level 0.99] [--horizon 1]
-  [--window 500] [--paths 100000] [--seed 0] [--device ...] [--config F]`: scenario returns from the stored
-  histories (front continuous series of each root); prints VaR and ES per method with the currency. A root without
-  stored history → exit 1 with its name.
+  [--window 500] [--paths 100000] [--seed 0] [--as-of D] [--device ...] [--config F]`: scenario returns from the
+  stored histories (front continuous series of each root); `--as-of` defaults to the last date on which every root of
+  the portfolio has a finite return; option rows need `vol`. Prints VaR and ES per method with the currency and the
+  `as_of`. A root without stored history → exit 1 with its name; every method NaN → exit 1 (notes printed).
 
 ### Notebook 05 (`notebooks/05_options_and_risk.ipynb`)
 Black-76 vs Haug; Greeks vs finite differences; implied-vol round trip on a large chain, CPU vs GPU time; a synthetic
@@ -187,3 +198,19 @@ Internal helpers, log wording, the block-to-chunk packing in Monte Carlo, frame 
 | 12 | Defaults | level 0.99, horizon 1 day, window 500, 100 000 paths | Common desk settings | None |
 | 13 | Quotes source | User files only; no fetcher in M4 | No free source of futures options | Author must supply quotes (queued question) |
 | 14 | GPU keep rule | Benchmarks: IV on 10^6 quotes; Monte Carlo 10^5 paths x 10 roots x 200 options | AGENTS hard rule | None |
+
+## Calls made after the builder check (all **(default)**)
+
+1. **Valuation date:** an explicit `as_of` argument (CLI `--as-of`, default the last common return date of the
+   portfolio's roots); returns after `as_of` are never used. Rejected: the wall clock (not reproducible) and a
+   per-row date (one book, one date).
+2. **Device of host inputs:** host in → host out, device in → device out. `device=None` sends host inputs to the GPU
+   only when the benchmark set `OPTIONS_GPU_PAYS` and the batch has >= 65 536 elements (a round trip per small call
+   costs more than it saves). Rejected: always NumPy for host inputs (a large chain would never use the GPU).
+3. **Short histories:** `window` counts daily dates; fewer → use what exists (logged); below the minimum (historical:
+   one tail scenario; parametric / Monte Carlo: 30 dates) → NaN result with a note, never an exception (non-stop).
+4. **Vols in risk:** `vol` column first, then an optional `surfaces` mapping, else `ConfigError`; the CLI needs `vol`
+   in the file (a `--quotes` option is left for later).
+5. **Implied vol range:** NaN for any price the `[1e-6, 10]` bracket does not contain (counted as NaN in `iv`);
+   `price` is the market premium (undiscounted inside).
+6. **Forwards:** optional in the quotes; filled from the stored histories by `attach_forwards` (CLI `iv --config`).
