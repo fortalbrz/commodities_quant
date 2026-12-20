@@ -71,13 +71,33 @@ def test_value_hand_numbers() -> None:
     np.testing.assert_allclose(val.to_numpy(), -0.10, rtol=1e-9, atol=1e-12)
 
 
+def test_value_survives_isolated_gap() -> None:  # final review, Important 2
+    days = pd.bdate_range("2020-01-01", periods=40)
+    ret = np.full(40, 0.01)
+    ret[30] = np.nan
+    panel = asset_panel({"A": pd.DataFrame({"base_date": days, "ret": ret, "rolled": False})})
+    val = value(panel, lookback=10, half_window=1)["A"]
+    assert val.iloc[11:].notna().all()  # one missing return does not flatten the position
+    assert val.iloc[30] == pytest.approx(-0.09)  # the gap row adds nothing to the cumulative pnl
+    sparse = ret.copy()
+    sparse[20:30] = np.nan
+    gappy = asset_panel({"A": pd.DataFrame({"base_date": days, "ret": sparse, "rolled": False})})
+    assert value(gappy, lookback=10, half_window=1)["A"].iloc[29:32].isna().all()  # < 80 % finite: NaN
+
+
+def test_carry_signal_duplicate_dates() -> None:  # final review, Minor 5 (promoted)
+    panel = asset_panel({"ZS": pd.DataFrame({"base_date": DAYS[:3], "ret": 0.0, "rolled": False})})
+    ry = {"ZS": pd.DataFrame({"base_date": [DAYS[0], DAYS[1], DAYS[1], DAYS[2]], "roll_yield": [0.1, 9.0, 0.2, 0.3]})}
+    np.testing.assert_allclose(carry_signal(ry, panel)["ZS"].to_numpy(), [0.1, 0.2, 0.3])
+
+
 SIGNALS = {
     "momentum": lambda p: momentum(p, lookback=30, skip=5),
     "value": lambda p: value(p, lookback=60, half_window=5),
     "seasonal": lambda p: seasonal_signal(p, by="week", min_years=1),
     "carry": lambda p: carry_signal({c: _ry(p, c) for c in p.pnl.columns}, p, window=3),
     "vol_target": lambda p: vol_target(ts_sign(momentum(p, 30, 5)), p, window=20),
-    "cs_rank": lambda p: cs_rank(momentum(p, 30, 5)),
+    "cs_rank": lambda p: cs_rank(momentum(p, 30, 5), p),
     "risk_adjust": lambda p: risk_adjust(momentum(p, 30, 5), p, window=20),
 }
 

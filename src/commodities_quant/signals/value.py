@@ -7,14 +7,16 @@ import pandas as pd
 
 from commodities_quant.errors import ConfigError
 from commodities_quant.panel import AssetPanel
-from commodities_quant.signals._windows import per_asset, rolling_mean, shift
+from commodities_quant.signals._windows import per_asset, rolling_mean, rolling_sum, shift
 
 
 def value(panel: AssetPanel, lookback: int = 1260, half_window: int = 63) -> pd.DataFrame:
     """``mean(cum[t-lookback-h .. t-lookback+h]) - cum[t]``, ``cum`` = cumulative sum of the finite unit pnl.
 
     Positive means the asset is cheap against where it was about ``lookback`` rows ago. ``cum`` only uses data up
-    to each row (adjusted price levels would not: they change when later data arrives).
+    to each row (adjusted price levels would not: they change when later data arrives). A missing return adds
+    nothing to ``cum``, so an isolated gap does not flatten the score; NaN when fewer than 80 % of the last
+    ``lookback`` returns are finite.
 
     Args:
         panel: The assets.
@@ -32,7 +34,9 @@ def value(panel: AssetPanel, lookback: int = 1260, half_window: int = 63) -> pd.
 
     def fn(u: np.ndarray) -> np.ndarray:
         finite = np.isfinite(u)
-        cum = np.where(finite, np.cumsum(np.where(finite, u, 0.0)), np.nan)
-        return shift(rolling_mean(cum, 2 * half_window + 1, np), lookback - half_window, np) - cum
+        cum = np.cumsum(np.where(finite, u, 0.0))  # defined on gap rows too: a gap adds nothing
+        enough = np.isfinite(rolling_sum(np.where(finite, 1.0, np.nan), lookback, np))  # 80 % finite over lookback
+        out = shift(rolling_mean(cum, 2 * half_window + 1, np), lookback - half_window, np) - cum
+        return np.where(enough, out, np.nan)
 
     return per_asset(panel.pnl, panel.traded, fn)

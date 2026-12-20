@@ -79,7 +79,7 @@ A signal is a pure function `f(panel, ...) -> DataFrame` (dates x assets, the pa
   look-ahead test replaces every value after a cut with noise and requires identical scores before it;
 - bad parameters raise `ConfigError` before any work; missing data gives NaN (flat), never an exception.
 
-Positions are `vol_target(ts_sign(score), panel)` or `vol_target(cs_rank(risk_adjust(score, panel)), panel)`;
+Positions are `vol_target(ts_sign(score), panel)` or `vol_target(cs_rank(risk_adjust(score, panel), panel), panel)`;
 `backtest` and `performance` take them as they are. The CLI's `backtest` command lists its signals in `SIGNALS`.
 
 ## GPU

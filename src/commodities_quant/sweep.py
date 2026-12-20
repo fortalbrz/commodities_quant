@@ -23,7 +23,7 @@ from commodities_quant.backtest import _run, cost_vector
 from commodities_quant.errors import ConfigError
 from commodities_quant.panel import AssetPanel, carry_index, own_index
 from commodities_quant.performance import PERIODS_PER_YEAR, STAT_FIELDS, _stats
-from commodities_quant.signals._windows import min_count
+from commodities_quant.signals._windows import min_count, window_variance
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ def _scaled(u: Any, combos: list[tuple[int, int, int]], target: float, xp: Modul
     needw = xp.asarray([max(min_count(w), 2) for w in wins], dtype=xp.float64)
     ok = qn >= needw[:, None]
     nn = xp.where(ok, qn, 2.0)
-    sigma = xp.where(ok, xp.sqrt(xp.maximum((q2 - q1 * q1 / nn) / (nn - 1.0), 0.0)), xp.nan)
+    sigma = xp.where(ok, xp.sqrt(window_variance(q1, q2, nn, xp)), xp.nan)
     sigma = xp.where(sigma > 0, sigma, xp.nan)
     pi = xp.asarray([pairs.index((lb, sk)) for lb, sk, _ in combos])
     wi = xp.asarray([wins.index(vw) for _, _, vw in combos])

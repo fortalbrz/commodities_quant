@@ -67,7 +67,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
   their pnl per package, so one engine covers both and positions are units held. A `traded` mask separates a market
   holiday (position carried, nothing earned) from a data gap (earns 0, counted in `n_missing`, logged). A position
   decided at the close of `t` earns `t+1`; on a roll row the asset trades `|old| + |new|`. Volatility targeting is per
-  asset and split by the number of assets held. An event-driven engine and external backtest libraries were rejected.
+  asset and split by the number of assets with a position that day (carried over holidays). An event-driven engine and external backtest libraries were rejected.
 - 2026-12-19 — GPU keep rule (M3): a GPU path is the default only when a recorded end-to-end benchmark wins.
   `momentum_sweep` (N=20, T=5000, P=256): CPU 1.41 s, GPU 0.12 s, equal within 1e-9 — `SWEEP_GPU_PAYS = True`. A
   single backtest stays on pandas/NumPy. CuPy lacks `maximum.accumulate`, so the running peak is a log-step scan.

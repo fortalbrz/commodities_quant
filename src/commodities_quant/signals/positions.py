@@ -25,23 +25,28 @@ def ts_sign(score: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(np.sign(score.to_numpy(dtype=float)), index=score.index, columns=score.columns)
 
 
-def cs_rank(score: pd.DataFrame) -> pd.DataFrame:
+def cs_rank(score: pd.DataFrame, panel: AssetPanel) -> pd.DataFrame:
     """Per date, ranks of the finite scores mapped linearly to [-1, 1] and demeaned; < 2 scores -> all NaN.
 
-    Scores of different units (roots vs spreads) should go through :func:`risk_adjust` first.
+    An asset whose market is closed that day keeps its last score in the ranking (so another market's holiday does
+    not move the open assets' ranks) and gets NaN itself (its position is carried). Scores of different units
+    (roots vs spreads) should go through :func:`risk_adjust` first.
 
     Args:
-        score: Score frame.
+        score: Score frame on the panel.
+        panel: The assets (its ``traded`` mask).
 
     Returns:
         A new frame.
     """
-    ranks = score.rank(axis=1, method="average")
-    n = score.notna().sum(axis=1)
+    traded = panel.traded.reindex(index=score.index, columns=score.columns).fillna(True).astype(bool)
+    carried = carry_untraded(score, traded)
+    ranks = carried.rank(axis=1, method="average")
+    n = carried.notna().sum(axis=1)
     ok = n >= 2
     scaled = (ranks.sub(1.0)).mul(2.0).div((n - 1).where(ok), axis=0).sub(1.0)
     out = scaled.sub(scaled.mean(axis=1), axis=0)
-    return out.where(ok, axis=0)
+    return out.where(ok, axis=0).where(traded)
 
 
 def rolling_sigma(panel: AssetPanel, window: int = 60) -> pd.DataFrame:

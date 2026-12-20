@@ -193,11 +193,13 @@ momentum(panel, lookback=252, skip=21): sum of unit pnl over rows t-lookback+1 .
 carry_signal(roll_yields, panel, window=1): {root: roll_yield output} on the panel's dates, rolling mean over
   `window` own rows; assets without a roll yield are NaN (logged).
 value(panel, lookback=1260, half_window=63): mean cumulative pnl over a centred window `lookback` rows ago minus
-  today's cumulative pnl (positive = cheap); ConfigError unless 0 <= half_window < lookback.
+  today's cumulative pnl (positive = cheap); a missing return adds nothing to the cumulative pnl; NaN with < 80 %
+  finite returns over lookback. ConfigError unless 0 <= half_window < lookback.
 seasonal_signal(panel, by="month", min_years=3): mean, over strictly earlier years, of the bucket of the NEXT session
   (t + 1 business day); NaN before min_years.
-ts_sign(score): sign, NaN kept.   cs_rank(score): ranks per date mapped to [-1, 1] and demeaned (NaN with < 2 scores).
-rolling_sigma(panel, window=60): daily std of unit pnl (ddof 1).   risk_adjust(score, panel, window=60): score / sigma
+ts_sign(score): sign, NaN kept.   cs_rank(score, panel): ranks per date mapped to [-1, 1] and demeaned (NaN with < 2 scores);
+  a closed market keeps its last score in the ranking and gets NaN (position carried).
+rolling_sigma(panel, window=60): daily std of unit pnl (ddof 1); 0 (-> NaN positions) for a constant series.   risk_adjust(score, panel, window=60): score / sigma
   (use before cs_rank when roots and spreads are mixed).
 vol_target(raw, panel, target=0.10, window=60): raw / (sigma * sqrt(252)) * target / n_active, n_active = assets with
   a position (carried over holidays); zero sigma -> NaN (flat). ConfigError: target <= 0, window < 2.

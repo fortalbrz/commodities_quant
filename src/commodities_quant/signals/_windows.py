@@ -89,8 +89,27 @@ def rolling_std(x: Any, window: int, xp: ModuleType) -> Any:
     s1, s2, n = _window_sums(xp.asarray(x, dtype=xp.float64), window, xp)
     ok = (n >= min_count(window)) & (n >= 2)
     nn = xp.where(ok, n, 2.0)
-    var = xp.maximum((s2 - s1 * s1 / nn) / (nn - 1.0), 0.0)
-    return xp.where(ok, xp.sqrt(var), xp.nan)
+    return xp.where(ok, xp.sqrt(window_variance(s1, s2, nn, xp)), xp.nan)
+
+
+#: A window variance below this fraction of the window's mean square is rounding noise of the cumulative sums: 0.
+VAR_FLOOR = 1e-10
+
+
+def window_variance(s1: Any, s2: Any, n: Any, xp: ModuleType) -> Any:
+    """Sample variance (ddof 1) from window sums, with cancellation noise set to exactly 0.
+
+    Args:
+        s1: Sums of the values.
+        s2: Sums of the squares.
+        n: Counts (>= 2 where the result is used).
+        xp: Array module.
+
+    Returns:
+        Variance, >= 0; 0 when below :data:`VAR_FLOOR` times the mean square (a constant series).
+    """
+    var = xp.maximum((s2 - s1 * s1 / n) / (n - 1.0), 0.0)
+    return xp.where(var > VAR_FLOOR * s2 / n, var, 0.0)
 
 
 def shift(x: Any, k: int, xp: ModuleType) -> Any:

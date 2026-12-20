@@ -38,7 +38,8 @@ def carry_signal(roll_yields: Mapping[str, pd.DataFrame], panel: AssetPanel, win
         if frame is None or frame.empty:
             missing.append(asset)
             continue
-        series = frame.drop_duplicates("base_date", keep="last").set_index(pd.to_datetime(frame["base_date"]))
+        unique = frame.drop_duplicates("base_date", keep="last")
+        series = unique.set_index(pd.to_datetime(unique["base_date"]))
         raw[asset] = pd.to_numeric(series["roll_yield"], errors="coerce").reindex(raw.index)
     if missing:
         logger.warning("carry: no roll yield for %s; NaN scores", ", ".join(map(str, missing)))

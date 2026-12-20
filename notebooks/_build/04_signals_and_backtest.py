@@ -144,7 +144,7 @@ CELLS = [
     ---
     ## 4. Positions
 
-    **What.** `ts_sign(score)`; `cs_rank(score)` (ranks mapped to [-1, 1], demeaned; use `risk_adjust` first when
+    **What.** `ts_sign(score)`; `cs_rank(score, panel)` (ranks mapped to [-1, 1], demeaned; use `risk_adjust` first when
     roots and spreads are mixed); `vol_target(raw, panel, target, window)` scales each asset to `target` annual
     volatility, split equally among the assets active that day.
 
@@ -156,7 +156,7 @@ CELLS = [
 
     mom = momentum(book, 252, 21)
     pos_ts = vol_target(ts_sign(mom), book, target=0.10, window=60)
-    pos_cs = vol_target(cs_rank(risk_adjust(mom, book)), book, target=0.10, window=60)
+    pos_cs = vol_target(cs_rank(risk_adjust(mom, book), book), book, target=0.10, window=60)
     pos_ts.iloc[[300, 2000, 4999], :5].round(3)
     """),
     # ---------------------------------------------------------------------------------------------------------------

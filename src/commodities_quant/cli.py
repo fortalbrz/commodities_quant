@@ -484,7 +484,8 @@ def backtest_command(
         typer.echo("no data for any asset (fetch the roots first)")
         raise typer.Exit(1)
     try:
-        score = _score(name, panel, yields, lookback or _DEFAULT_LOOKBACK[name], skip, by, min_years)
+        window = lookback if lookback is not None else _DEFAULT_LOOKBACK[name]
+        score = _score(name, panel, yields, window, skip, by, min_years)
         positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
         costs = {a: 0.0 if a in spread_names else cost_bps * 1e-4 for a in panel.pnl.columns}
         result = run_backtest(positions, panel, costs)
@@ -527,6 +528,8 @@ def sweep(
     grid = (_ints(lookbacks, "--lookbacks"), _ints(skips, "--skips"), _ints(vol_windows, "--vol-windows"))
     if not any(0 <= s < lb for lb in grid[0] for s in grid[1]):
         _fail("no valid combination: every skip must be < its lookback")
+    if depth < 1:
+        _fail(f"depth must be >= 1, got {depth}")
     settings = _settings(config)
     frames, _, spread_names = _asset_frames(settings, assets, depth)
     panel = asset_panel(frames)

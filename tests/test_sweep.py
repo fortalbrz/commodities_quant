@@ -57,3 +57,14 @@ def test_invalid_combinations_skipped(caplog) -> None:
     assert list(none.columns) == list(SWEEP_COLUMNS)
     with pytest.raises(ConfigError, match="vol_window"):
         momentum_sweep(PANEL, lookbacks=(21,), vol_windows=(1,), device="cpu")
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_constant_pnl_flat_on_every_device(device) -> None:  # final review, Minor 3 (promoted)
+    if device == "gpu" and not gpu_available():
+        pytest.skip("no usable CUDA device")
+    days = pd.bdate_range("2020-01-01", periods=200)
+    flat = asset_panel({"A": pd.DataFrame({"base_date": days, "ret": 0.01, "rolled": False})})
+    got = momentum_sweep(flat, lookbacks=(20,), skips=(0,), vol_windows=(20,), device=device)
+    assert got["n_days"].tolist() == [0]
+    assert np.isnan(got["sharpe"]).all()

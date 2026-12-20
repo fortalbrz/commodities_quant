@@ -667,3 +667,15 @@ def test_sweep_command(cfg, data):
     assert runner.invoke(app, ["sweep", "momentum", "ZS", "--lookbacks", "a,b", "--config", str(cfg)]).exit_code == 2
     none = runner.invoke(app, ["sweep", "momentum", "ZS", "--lookbacks", "5", "--skips", "5", "--config", str(cfg)])
     assert none.exit_code == 2
+
+
+def test_backtest_and_sweep_reject_zero_values(cfg, data):  # final review, Minor 6 (promoted)
+    _two_roots(data)
+    zero = runner.invoke(app, ["backtest", "momentum", "ZS", "--lookback", "0", "--config", str(cfg)])
+    assert zero.exit_code == 2
+    assert "lookback" in zero.output
+    depth = runner.invoke(
+        app, ["sweep", "momentum", "ZS", "--lookbacks", "5", "--skips", "0", "--depth", "0", "--config", str(cfg)]
+    )
+    assert depth.exit_code == 2
+    assert "depth" in depth.output
