@@ -206,6 +206,133 @@ CELLS = [
     In the grid the January column is positive in 14 of 15 years and July negative in 12 of 15, the planted +2 % and
     -1 % showing through the noise.
     """),
+    # ---------------------------------------------------------------------------------------------------------------
+    md("""
+    ---
+    ## 3. Signals and backtest  *(synthetic, seeded)*
+
+    **Question.** Do slow trends pay, how much do roll costs take, how deep and how long are the losses, and how
+    fragile is the choice of parameters?
+
+    **Why synthetic.** A momentum signal needs a year of history per asset and a backtest needs many years. The book
+    is 20 independent assets x 20 years whose returns carry a *planted* slow trend, so a working signal must find
+    something; the Sharpe ratios below say nothing about real markets.
+
+    **Reading the figures.** Equity lines are cumulative net return as a fraction of capital. The second figure is
+    the loss from the previous peak (top) and the one-year Sharpe ratio (bottom) of the time-series strategy. The
+    heatmap is the whole parameter grid at once (`momentum_sweep`), the best cell starred. The last figure splits
+    the profit by asset.
+    """),
+    code("""
+    from commodities_quant.backtest import backtest
+    from commodities_quant.panel import asset_panel
+    from commodities_quant.performance import performance
+    from commodities_quant.signals import cs_rank, momentum, risk_adjust, ts_sign, vol_target
+    from commodities_quant.sweep import momentum_sweep
+
+
+    def synthetic_book(n_assets=20, n_days=5000, seed=7):
+        \"\"\"Assets whose mean return drifts slowly (a persistent planted trend) plus noise; A00 has its own holidays.\"\"\"
+        rng = np.random.default_rng(seed)
+        bdays = pd.bdate_range("2005-01-03", periods=n_days)
+        out = {}
+        for i in range(n_assets):
+            drift = np.zeros(n_days)
+            for t in range(1, n_days):
+                drift[t] = 0.995 * drift[t - 1] + rng.normal(0, 0.00008)
+            ret = drift + rng.normal(0, 0.01, n_days)
+            keep = np.ones(n_days, dtype=bool)
+            if i == 0:
+                keep[::17] = False
+            out[f"A{i:02d}"] = pd.DataFrame({"base_date": bdays[keep], "ret": ret[keep],
+                                             "rolled": (np.arange(n_days) % 63 == 62)[keep]})
+        return asset_panel(out)
+
+
+    book = synthetic_book()
+    costs = dict.fromkeys(book.pnl.columns, 2e-4)  # 2 bp of notional per unit traded, rolls included
+    mom = momentum(book, 252, 21)
+    pos = {"time-series": vol_target(ts_sign(mom), book, target=0.10, window=60),
+           "cross-sectional": vol_target(cs_rank(risk_adjust(mom, book), book), book, target=0.10, window=60)}
+    runs = {(name, kind): backtest(p, book, costs if kind == "net" else None)
+            for name, p in pos.items() for kind in ("gross", "net")}
+    pd.DataFrame({f"{n} ({k})": performance(r).__dict__ for (n, k), r in runs.items()}).loc[
+        ["ann_return", "ann_vol", "sharpe", "max_drawdown", "cost_drag"]].round(3)
+    """),
+    code("""
+    # (e) Equity curves: two ways of turning the same score into positions, before and after costs.
+    fig = fig_base("Momentum 252/21 on a 20-asset book: cumulative net return (synthetic, seeded)", "Date",
+                   "Cumulative net return (fraction of capital)")
+    styles = {("time-series", "gross"): (COLORS[0], "dot"), ("time-series", "net"): (COLORS[0], "solid"),
+              ("cross-sectional", "gross"): (COLORS[1], "dot"), ("cross-sectional", "net"): (COLORS[1], "solid")}
+    for key, r in runs.items():
+        color, dash = styles[key]
+        sharpe = performance(r).sharpe
+        weekly_equity = r.frame.set_index("base_date")["net"].cumsum().resample("W-FRI").last().dropna()  # weekly: small file
+        fig.add_scatter(x=weekly_equity.index, y=weekly_equity, mode="lines",
+                        name=f"{key[0]}, {key[1]} (Sharpe {sharpe:.2f})", line=dict(color=color, dash=dash, width=2.4))
+    show(fig, 470)
+    """),
+    code("""
+    # (f) The price of that return: time under water and the instability of the Sharpe ratio.
+    net = runs[("time-series", "net")].frame.set_index("base_date")["net"]
+    equity = net.cumsum()
+    underwater = equity - equity.cummax()
+    roll_sharpe = net.rolling(252).mean() / net.rolling(252).std() * np.sqrt(252)
+    fig = psub.make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.5, 0.5], vertical_spacing=0.07)
+    uw_w, rs_w = underwater.resample("W-FRI").min().dropna(), roll_sharpe.resample("W-FRI").last().dropna()  # weekly: small file
+    fig.add_trace(go.Scatter(x=uw_w.index, y=uw_w, fill="tozeroy", line=dict(width=1, color=COLORS[1]),
+                             fillcolor="rgba(244,114,48,0.35)", name="drawdown", showlegend=False,
+                             hovertemplate="%{x|%Y-%m-%d}: %{y:.1%}<extra>drawdown</extra>"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=rs_w.index, y=rs_w, line=dict(width=1.6, color=COLORS[0]),
+                             name="1-year Sharpe", showlegend=False,
+                             hovertemplate="%{x|%Y-%m-%d}: %{y:.2f}<extra>1-year Sharpe</extra>"), row=2, col=1)
+    fig.add_hline(y=0, line=dict(color=GREY, width=1, dash="dot"), row=2, col=1)
+    fig.update_yaxes(title_text="Below peak (fraction of capital)", tickformat=".0%", row=1, col=1)
+    fig.update_yaxes(title_text="Sharpe, 252-day window", row=2, col=1)
+    fig.update_xaxes(title_text="Date", row=2, col=1)
+    fig.update_layout(title=f"Time-series momentum: worst loss {underwater.min():.1%} and a one-year Sharpe that "
+                            f"ranges from {roll_sharpe.min():.1f} to {roll_sharpe.max():.1f} (synthetic, seeded)",
+                      hovermode="x unified")
+    show(fig, 520)
+    """),
+    code("""
+    # (g) The whole parameter grid at once, and the cell a data miner would pick.
+    sweep = momentum_sweep(book, lookbacks=(21, 42, 63, 126, 189, 252, 378, 504), skips=(0, 5, 10, 21, 42, 63),
+                           vol_windows=(60,), costs=costs)
+    heat = sweep.pivot(index="skip", columns="lookback", values="sharpe")
+    best = sweep.loc[sweep["sharpe"].idxmax()]
+    fig = go.Figure(go.Heatmap(z=heat.to_numpy(), x=[str(c) for c in heat.columns], y=[str(i) for i in heat.index],
+                               colorscale=SEQ, colorbar=dict(title="Net Sharpe"),
+                               hovertemplate="lookback %{x}, skip %{y}<br>Sharpe %{z:.2f}<extra></extra>"))
+    fig.add_scatter(x=[str(int(best["lookback"]))], y=[str(int(best["skip"]))], mode="markers",
+                    marker=dict(symbol="star", size=16, color=COLORS[1], line=dict(width=1, color="white")),
+                    name=f"best: {best['sharpe']:.2f}")
+    fig.update_layout(title=f"Net Sharpe over {len(sweep)} parameter sets: Sharpe peaks at 126 to 252 sessions (synthetic, seeded)",
+                      xaxis_title="Lookback (sessions)", yaxis_title="Skip (sessions)")
+    show(fig, 420)
+    """),
+    code("""
+    # (h) Who made the money: pnl of each asset in the time-series run (position held x unit pnl).
+    r = runs[("time-series", "net")]
+    contrib = (r.held * book.pnl).sum().sort_values()
+    fig = go.Figure(go.Bar(x=contrib.values, y=contrib.index, orientation="h",
+                           marker_color=[COLORS[0] if v >= 0 else COLORS[1] for v in contrib.values],
+                           hovertemplate="%{y}: %{x:.3f}<extra></extra>"))
+    fig.update_layout(title=f"Profit by asset: {int((contrib > 0).sum())} of {len(contrib)} assets made money "
+                            "(synthetic, seeded)", xaxis_title="Total gross pnl (fraction of capital)",
+                      yaxis_title="Asset")
+    show(fig, 520)
+    """),
+    md("""
+    **What to see.** Both ways of building positions earn the planted trend. The cross-sectional book has the higher
+    Sharpe (2.6 against 2.2 net) but earns less (3.6 % a year against 5.1 %) with steadier years; the dotted gross
+    lines sit above the solid net lines by the cost of the rolls, 0.2 to 0.3 % a year. The drawdown panel shows the
+    flat spells that one Sharpe ratio hides, and the one-year Sharpe swings widely around its average. In the
+    heatmap the best cell (126 sessions, no skip, 2.72) is no better than its neighbours: read the grid as a map of
+    robustness, not a recommendation; blank cells are combinations where the skip is as long as the lookback.
+    All 20 assets made money, from 1.5 % to 16.6 % of capital over the 20 years, because every one has a drift.
+    """),
 ]
 
 
