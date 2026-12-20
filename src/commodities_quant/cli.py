@@ -18,7 +18,7 @@ from typing import Annotated, Any, NoReturn
 import pandas as pd
 import typer
 
-from commodities_quant import __version__, services
+from commodities_quant import __version__, _ui, services
 from commodities_quant.backfill import backfill_files
 from commodities_quant.config import Settings, load_settings
 from commodities_quant.contracts import ContractSpec
@@ -36,7 +36,15 @@ DEFAULT_SPAN_DAYS = 30
 #: Default number of constant positions kept by ``backfill``.
 DEFAULT_N_POSITIONS = 18
 
-app = typer.Typer(add_completion=False, help="Commodity futures research toolkit.")
+app = typer.Typer(
+    add_completion=False,
+    help="Commodity futures research toolkit.",
+    rich_markup_mode="rich",
+    pretty_exceptions_show_locals=False,  # locals can hold configuration and credentials: never printed
+)
+
+#: Help panels.
+DATA, CURVES, RESEARCH, RISK, SERVER = "Data", "Curves and spreads", "Research", "Options and risk", "Server"
 
 Root = Annotated[str, typer.Argument(help="Product root, e.g. ZS, KC, CL (case-insensitive).")]
 Config = Annotated[Path | None, typer.Option("--config", help="config.toml (default: discovery, see the docs).")]
@@ -63,7 +71,7 @@ def _factories() -> Mapping[str, Callable[..., Any]]:
 
 
 def _fail(message: str, code: int = 2) -> NoReturn:
-    typer.echo(f"error: {message}", err=True)
+    _ui.error(message)
     raise typer.Exit(code)
 
 
@@ -131,18 +139,20 @@ def root(
 ) -> None:
     """Commodity futures research toolkit: fetch curves, backfill constant positions, show curves."""
     if version:
-        typer.echo(f"commodities-quant {__version__}")
+        _ui.info(f"commodities-quant {__version__}")
         raise typer.Exit
     if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
         return
+    from rich.logging import RichHandler
+
+    handler = RichHandler(console=_ui.console(stderr=True), show_path=False, markup=False, rich_tracebacks=False)
     logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        level=logging.DEBUG if verbose else logging.INFO, format="%(name)s: %(message)s", handlers=[handler]
     )
 
 
-@app.command()
+@app.command(rich_help_panel=DATA)
 def fetch(
     product: Root,
     start: Annotated[str | None, typer.Option(help="First date (default: day after the last stored date).")] = None,
@@ -163,33 +173,34 @@ def fetch(
         else:
             first = stored["base_date"].max().date() + dt.timedelta(days=1)
             if not _sessions(spec, first, last):
-                typer.echo(f"{spec.root}: already up to date ({target} ends on {first - dt.timedelta(days=1)})")
+                _ui.ok(f"{spec.root}: already up to date ({target} ends on {first - dt.timedelta(days=1)})")
                 return
     if first > last:
         _fail(f"--start {first} is after --end {last}")
     try:
-        result = fetch_history(spec, first, last, settings, _factories())
+        with _ui.status(f"fetching {spec.root} {first}..{last}"):
+            result = fetch_history(spec, first, last, settings, _factories())
     except ConfigError as exc:
         _fail(str(exc))
     if result.failed_dates:
         days = ", ".join(d.isoformat() for d in result.failed_dates)
-        typer.echo(f"warning: {len(result.failed_dates)} session(s) failed and should be re-fetched: {days}")
+        _ui.warn(f"warning: {len(result.failed_dates)} session(s) failed and should be re-fetched: {days}")
     for line in result.errors:
-        typer.echo(f"warning: provider error: {line}")
+        _ui.warn(f"warning: provider error: {line}")
     if result.history.empty:
         if incremental and _sessions(spec, first, last) == [_today()]:
-            typer.echo(f"{spec.root}: no settled data yet for {_today()}; {target} left unchanged (re-run later)")
+            _ui.warn(f"{spec.root}: no settled data yet for {_today()}; {target} left unchanged (re-run later)")
             return
-        typer.echo(f"nothing fetched for {spec.root} {first}..{last}; {target} left unchanged")
+        _ui.problem(f"nothing fetched for {spec.root} {first}..{last}; {target} left unchanged")
         raise typer.Exit(1)
     merged = merge_history(stored, result.history)
     if not save_history(merged, target):
-        typer.echo(f"could not save {target} (see the log); file left unchanged")
+        _ui.problem(f"could not save {target} (see the log); file left unchanged")
         raise typer.Exit(1)
-    typer.echo(f"fetched {len(result.history)} rows; saved {len(merged)} rows to {target}")
+    _ui.ok(f"fetched {len(result.history)} rows; saved {len(merged)} rows to {target}")
 
 
-@app.command()
+@app.command(rich_help_panel=DATA)
 def backfill(
     product: Root,
     n_positions: Annotated[int, typer.Option("--n-positions", help="Keep positions 01..n.")] = DEFAULT_N_POSITIONS,
@@ -206,15 +217,15 @@ def backfill(
     except ContractError as exc:
         _fail(str(exc))
     if result.empty:
-        typer.echo(f"nothing written: no usable {spec.root} history in {source} (see the log)")
+        _ui.problem(f"nothing written: no usable {spec.root} history in {source} (see the log)")
         raise typer.Exit(1)
     counts = result["source"].value_counts()
-    typer.echo(
+    _ui.ok(
         f"wrote {len(result)} rows to {target}: {counts.get('actual', 0)} actual, "
         f"{counts.get('backfilled', 0)} backfilled; positions {result['position'].min()}..{result['position'].max()}, "
         f"{result['base_date'].min().date()}..{result['base_date'].max().date()}"
     )
-    typer.echo(f"proxy rule: same delivery month one year earlier, {len(spec.months)} positions closer")
+    _ui.info(f"proxy rule: same delivery month one year earlier, {len(spec.months)} positions closer")
 
 
 def _span(frame: pd.DataFrame) -> str:
@@ -227,7 +238,7 @@ def _data(source: Path | str) -> Generator[None, None, None]:
     try:
         yield
     except DataNotFoundError as exc:
-        typer.echo(f"no data in {source}: {exc}")
+        _ui.problem(f"no data in {source}: {exc}")
         raise typer.Exit(1) from None
 
 
@@ -238,14 +249,14 @@ def _input(path: Path | None) -> pd.DataFrame | None:
 
 def _write(frame: pd.DataFrame, target: Path, label: str, source: Path | str, value: str) -> None:
     if frame.empty or frame[value].isna().all():
-        typer.echo(f"nothing written: no usable {label} {value} from {source} (see the log)")
+        _ui.problem(f"nothing written: no usable {label} {value} from {source} (see the log)")
         raise typer.Exit(1)
     if not save_frame(frame, target):
-        typer.echo(f"could not save {target} (see the log)")
+        _ui.problem(f"could not save {target} (see the log)")
         raise typer.Exit(1)
 
 
-@app.command()
+@app.command(rich_help_panel=CURVES)
 def continuous(
     product: Root,
     depth: Annotated[int, typer.Option(help="Roll-cycle depth: 1 = front, 2 = next, ...")] = 1,
@@ -265,16 +276,16 @@ def continuous(
     _write(result, target, spec.root, source, "price")
     last = result.iloc[-1]
     gaps = int(result["ret"].iloc[1:].isna().sum())
-    typer.echo(
+    _ui.ok(
         f"wrote {len(result)} rows to {target}: {_span(result)}, "
         f"{int(result['rolled'].sum())} roll(s), {gaps} NaN return(s)"
     )
-    typer.echo(
+    _ui.info(
         f"last: {last['contract']} at {last['price']:g} {spec.unit} [{spec.currency}] on {last['base_date'].date()}"
     )
 
 
-@app.command()
+@app.command(rich_help_panel=CURVES)
 def carry(
     product: Root,
     near: Annotated[int, typer.Option(help="Near contract's roll-cycle depth.")] = 1,
@@ -294,10 +305,10 @@ def carry(
         _fail(str(exc))
     _write(result, target, spec.root, source, "roll_yield")
     last = result.iloc[-1]
-    typer.echo(
+    _ui.ok(
         f"wrote {len(result)} rows to {target}: {_span(result)}, {int(result['roll_yield'].isna().sum())} NaN row(s)"
     )
-    typer.echo(
+    _ui.info(
         f"last: {last['near']}/{last['far']} roll yield {last['roll_yield']:+.2%} a year on {last['base_date'].date()}"
     )
 
@@ -309,7 +320,7 @@ def _get_spread(settings: Settings, name: str) -> SpreadSpec:
         _fail(str(exc))
 
 
-@app.command()
+@app.command(rich_help_panel=CURVES)
 def spread(
     name: Annotated[str, typer.Argument(help="Spread name (see `spreads`), e.g. crush.")],
     depth: Annotated[int, typer.Option(help="Driver roll-cycle depth: 1 = front, 2 = next, ...")] = 1,
@@ -327,21 +338,20 @@ def spread(
     _write(result, target, spec.name, "the legs' histories", "value")
     last = result.iloc[-1]
     package = "/".join(str(last[f"contract_{i + 1}"]) for i in range(len(spec.legs)))
-    typer.echo(
+    _ui.ok(
         f"wrote {len(result)} rows to {target}: {_span(result)}, {int(result['rolled'].sum())} roll(s), "
         f"{int(result['pnl'].iloc[1:].isna().sum())} NaN pnl row(s)"
     )
-    typer.echo(f"last: {package} = {last['value']:.4g} {spec.unit} on {last['base_date'].date()}")
+    _ui.info(f"last: {package} = {last['value']:.4g} {spec.unit} on {last['base_date'].date()}")
 
 
-@app.command()
+@app.command(rich_help_panel=CURVES)
 def spreads(config: Config = None) -> None:
     """List the configured spreads (built-ins plus config.toml)."""
-    with pd.option_context("display.max_colwidth", None):
-        typer.echo(services.spreads_table(_settings(config)).to_string(index=False))
+    _ui.show(_ui.table(services.spreads_table(_settings(config)), title="Spreads"))
 
 
-@app.command()
+@app.command(rich_help_panel=CURVES)
 def seasonal(
     target: Annotated[str, typer.Argument(help="A spread name (its pnl) or a root (front log returns).")],
     by: Annotated[str, typer.Option(help="month | week | dayofyear")] = "month",
@@ -360,17 +370,17 @@ def seasonal(
     with _data(input_path if input_path is not None else settings.data_dir / "curves"):
         view = services.seasonal(settings, target, by=by, depth=depth, frame=_input(input_path))
     if view.profile.empty:
-        typer.echo(f"nothing to profile for {target} (see the log)")
+        _ui.problem(f"nothing to profile for {target} (see the log)")
         raise typer.Exit(1)
     profile, what, unit = view.profile, view.label, view.unit
-    typer.echo(f"{what} by {by} ({unit}; per-year sums, then across years):")
-    typer.echo(profile.to_string(float_format=lambda v: f"{v:.4g}"))
+    _ui.info(f"{what} by {by} ({unit}; per-year sums, then across years):")
+    _ui.show(_ui.table(profile.reset_index()))
 
 
 SIGNALS = services.SIGNALS
 
 
-@app.command("backtest")
+@app.command("backtest", rich_help_panel=RESEARCH)
 def backtest_command(
     signal: Annotated[str, typer.Argument(help="momentum | carry | value | seasonal")],
     assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names.")],
@@ -393,31 +403,31 @@ def backtest_command(
         _fail(f"depth must be >= 1, got {depth}")
     settings = _settings(config)
     try:
-        run = services.backtest_run(
-            settings, name, assets, lookback=lookback, skip=skip, target=target, vol_window=vol_window,
-            cost_bps=cost_bps, by=by, min_years=min_years, depth=depth,
-        )  # fmt: skip
+        with _ui.status(f"backtesting {name} on {', '.join(assets)}"):
+            run = services.backtest_run(
+                settings, name, assets, lookback=lookback, skip=skip, target=target, vol_window=vol_window,
+                cost_bps=cost_bps, by=by, min_years=min_years, depth=depth,
+            )  # fmt: skip
     except ContractError as exc:
         _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
     except ConfigError as exc:
         _fail(str(exc))
     _report_skipped(run.skipped)
     if run.result is None or run.stats is None:
-        typer.echo("no data for any asset (fetch the roots first)")
+        _ui.problem("no data for any asset (fetch the roots first)")
         raise typer.Exit(1)
     result, stats = run.result, run.stats
     target_path = output if output is not None else settings.backtest_path(name)
     if not save_frame(result.frame, target_path):
-        typer.echo(f"could not save {target_path} (see the log)")
+        _ui.problem(f"could not save {target_path} (see the log)")
         raise typer.Exit(1)
-    typer.echo(f"{name} on {', '.join(run.assets)}: {_span(result.frame)} -> {target_path}")
-    for key, val in stats.__dict__.items():
-        typer.echo(f"  {key:13s} {val:.4g}" if isinstance(val, float) else f"  {key:13s} {val}")
+    _ui.ok(f"{name} on {', '.join(run.assets)}: {_span(result.frame)} -> {target_path}")
+    _ui.show(_ui.kv_table(stats.__dict__, title="Performance"))
 
 
 def _report_skipped(skipped: Mapping[str, str]) -> None:
     for asset, reason in skipped.items():
-        typer.echo(f"{asset}: {reason}; skipped")
+        _ui.warn(f"{asset}: {reason}; skipped")
 
 
 def _ints(text: str, option: str) -> list[int]:
@@ -427,7 +437,7 @@ def _ints(text: str, option: str) -> list[int]:
         _fail(f"{option} must be comma-separated integers, got {text!r}")
 
 
-@app.command()
+@app.command(rich_help_panel=RESEARCH)
 def sweep(
     family: Annotated[str, typer.Argument(help="Signal family: momentum.")],
     assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names.")],
@@ -451,25 +461,28 @@ def sweep(
         _fail(f"depth must be >= 1, got {depth}")
     settings = _settings(config)
     try:
-        run = services.sweep_run(settings, assets, *grid, target=target, cost_bps=cost_bps, device=device, depth=depth)
+        with _ui.status(f"sweeping {len(grid[0]) * len(grid[1]) * len(grid[2])} combination(s)"):
+            run = services.sweep_run(
+                settings, assets, *grid, target=target, cost_bps=cost_bps, device=device, depth=depth
+            )
     except ContractError as exc:
         _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
     except (ConfigError, BackendError) as exc:
         _fail(str(exc))
     _report_skipped(run.skipped)
     if not run.assets:
-        typer.echo("no data for any asset (fetch the roots first)")
+        _ui.problem("no data for any asset (fetch the roots first)")
         raise typer.Exit(1)
     table = run.table
     target_path = output if output is not None else settings.backtest_path("momentum_sweep")
     if not save_frame(table, target_path):
-        typer.echo(f"could not save {target_path} (see the log)")
+        _ui.problem(f"could not save {target_path} (see the log)")
         raise typer.Exit(1)
-    typer.echo(f"{len(table)} combination(s) on {', '.join(run.assets)} -> {target_path}")
-    typer.echo(table.sort_values("sharpe", ascending=False).to_string(index=False, float_format=lambda v: f"{v:.4g}"))
+    _ui.ok(f"{len(table)} combination(s) on {', '.join(run.assets)} -> {target_path}")
+    _ui.show(_ui.table(table.sort_values("sharpe", ascending=False), title="Sorted by Sharpe"))
 
 
-@app.command()
+@app.command(rich_help_panel=DATA)
 def show(
     product: Root,
     date: Annotated[str | None, typer.Option(help="Curve date (default: the latest).")] = None,
@@ -486,19 +499,17 @@ def show(
         view = services.curve(settings, spec.root, date=day, backfilled=backfilled, frame=_input(input_path))
     stamp, rows, cols = view.base_date, view.rows, list(view.rows.columns)
     table = rows.loc[:, cols].assign(maturity=lambda df: pd.to_datetime(df["maturity"]).dt.date)
-    typer.echo(
-        f"{spec.root} ({spec.name}, {spec.exchange}) on {stamp.date()}, prices in {spec.unit} [{spec.currency}]:"
-    )
-    typer.echo(table.to_string(index=False))
+    _ui.info(f"{spec.root} ({spec.name}, {spec.exchange}) on {stamp.date()}, prices in {spec.unit} [{spec.currency}]:")
+    _ui.show(_ui.table(table))
 
 
-@app.command()
+@app.command(rich_help_panel=DATA)
 def instruments(config: Config = None) -> None:
     """List the configured instruments (built-ins plus config.toml)."""
-    typer.echo(services.instruments_table(_settings(config)).to_string(index=False))
+    _ui.show(_ui.table(services.instruments_table(_settings(config)), title="Instruments"))
 
 
-@app.command("iv")
+@app.command("iv", rich_help_panel=RISK)
 def iv_command(
     quotes: Annotated[Path, typer.Argument(help="Option quotes, CSV or Parquet (see the docs for the columns).")],
     rate: Annotated[float, typer.Option(help="Continuously compounded rate where the quotes have none.")] = 0.0,
@@ -512,33 +523,34 @@ def iv_command(
     except ConfigError as exc:
         _fail(str(exc))
     if frame.empty:
-        typer.echo(f"no usable quote in {quotes} (see the log)")
+        _ui.problem(f"no usable quote in {quotes} (see the log)")
         raise typer.Exit(1)
-    out = services.quotes_with_vols(settings, frame, rate=rate)
+    with _ui.status(f"implied vols of {len(frame)} quote(s)"):
+        out = services.quotes_with_vols(settings, frame, rate=rate)
     if out["iv"].isna().all():
-        typer.echo("no implied vol could be computed (prices outside the no-arbitrage bounds? see the log)")
+        _ui.problem("no implied vol could be computed (prices outside the no-arbitrage bounds? see the log)")
         raise typer.Exit(1)
     target = output if output is not None else settings.options_path(quotes.stem)
     if not save_frame(out, target):
-        typer.echo(f"could not save {target} (see the log)")
+        _ui.problem(f"could not save {target} (see the log)")
         raise typer.Exit(1)
-    typer.echo(f"{len(out)} quote(s), {int(out['iv'].isna().sum())} without a vol -> {target}")
+    _ui.ok(f"{len(out)} quote(s), {int(out['iv'].isna().sum())} without a vol -> {target}")
+    rows = []
     for (date, root, expiry), group in out.groupby(["base_date", "underlying", "expiry"], sort=True):
         usable = group[group["iv"].notna()]
-        if usable.empty:
-            typer.echo(f"  {pd.Timestamp(date).date()} {root} {pd.Timestamp(expiry).date()}: no vol")
-            continue
-        atm = usable.loc[usable["k"].abs().idxmin()]
-        typer.echo(
-            f"  {pd.Timestamp(date).date()} {root} {pd.Timestamp(expiry).date()}: ATM vol {atm['iv']:.4f} "
-            f"(k {atm['k']:+.3f}), {len(group)} quote(s)"
-        )
+        atm = usable.loc[usable["k"].abs().idxmin()] if not usable.empty else None
+        rows.append({
+            "date": str(pd.Timestamp(date).date()), "root": root, "expiry": str(pd.Timestamp(expiry).date()),
+            "ATM vol": f"{atm['iv']:.4f}" if atm is not None else "no vol",
+            "k": f"{atm['k']:+.3f}" if atm is not None else "", "quotes": len(group),
+        })  # fmt: skip
+    _ui.show(_ui.table(pd.DataFrame(rows), title="At-the-money vols"))
 
 
 RISK_METHODS = services.RISK_METHODS
 
 
-@app.command("risk")
+@app.command("risk", rich_help_panel=RISK)
 def risk_command(
     portfolio: Annotated[Path, typer.Argument(help="Portfolio, CSV or Parquet (see the docs for the columns).")],
     method: Annotated[str, typer.Option(help="all | historical | parametric | mc")] = "all",
@@ -568,7 +580,7 @@ def risk_command(
         if root.strip().upper() not in settings.instruments:
             _fail(f"unknown root {root!r} in the portfolio (see `instruments`)")
     try:
-        with _data(settings.data_dir / "curves"):
+        with _data(settings.data_dir / "curves"), _ui.status("revaluing the book"):
             run = services.risk_run(
                 settings, frame, methods=choice, level=level, horizon=horizon, window=window, paths=paths,
                 seed=seed, as_of=_parse_date(as_of, "--as-of"), device=device,
@@ -576,23 +588,28 @@ def risk_command(
     except (ConfigError, BackendError) as exc:
         _fail(str(exc))
     if run.book is None or run.as_of is None:
-        typer.echo(run.results[0].note)
+        _ui.problem(run.results[0].note)
         raise typer.Exit(1)
     the_book, when, results = run.book, run.as_of, run.results
-    typer.echo(
+    _ui.info(
         f"{len(frame)} position(s) on {', '.join(the_book.roots)}, as of {when.date()}, level {level}, "
         f"horizon {horizon} day(s), {the_book.currency}"
     )
+    table = pd.DataFrame({
+        "method": [r.method for r in results],
+        "VaR": ["nan" if r.note else f"{r.var:,.2f}" for r in results],
+        "ES": ["nan" if r.note else f"{r.es:,.2f}" for r in results],
+        "scenarios": [r.n_scenarios for r in results],
+    })  # fmt: skip
+    _ui.show(_ui.table(table, title=f"VaR and ES ({the_book.currency})"))
     for res in results:
-        if res.note:
-            typer.echo(f"  {res.method:12s} VaR nan  ES nan  ({res.note})")
-        else:
-            typer.echo(f"  {res.method:12s} VaR {res.var:,.2f}  ES {res.es:,.2f}  ({res.n_scenarios} scenarios)")
+        if res.note:  # under the table, so a long note is never wrapped inside a cell
+            _ui.warn(f"{res.method}: {res.note}")
     if all(res.note for res in results):
         raise typer.Exit(1)
 
 
-@app.command("serve")
+@app.command("serve", rich_help_panel=SERVER)
 def serve_command(
     port: Annotated[
         int, typer.Option(min=1, max=65535, help="Port on 127.0.0.1 (the server never binds another address).")
@@ -604,15 +621,15 @@ def serve_command(
     try:
         api = importlib.import_module("commodities_quant.api")
     except DependencyError as exc:
-        typer.echo(str(exc), err=True)
+        _ui.error(str(exc))
         raise typer.Exit(2) from None
-    typer.echo(f"serving http://{api.HOST}:{port} (docs at /docs); Ctrl+C stops")
+    _ui.ok(f"serving http://{api.HOST}:{port} (docs at /docs); Ctrl+C stops")
     try:
         api.serve(port=port, settings=settings)
     except (OSError, SystemExit) as exc:
         if isinstance(exc, SystemExit) and not exc.code:
             return
-        typer.echo(f"could not serve on {api.HOST}:{port} (port in use? see the log)")
+        _ui.problem(f"could not serve on {api.HOST}:{port} (port in use? see the log)")
         raise typer.Exit(1) from None
 
 
