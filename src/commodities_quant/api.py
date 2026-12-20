@@ -15,6 +15,7 @@ import datetime as dt
 import logging
 import math
 from collections.abc import Mapping
+from dataclasses import asdict
 from typing import Annotated, Any, Literal
 
 import numpy as np
@@ -37,6 +38,7 @@ try:
     from fastapi import FastAPI, Query, Request
     from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse
+    from pydantic import BaseModel, Field, model_validator
     from starlette.exceptions import HTTPException as StarletteHTTPException
 except ImportError as exc:  # pragma: no cover - exercised by a test that hides fastapi
     raise DependencyError("the HTTP API needs the api extra: pip install 'commodities-quant[api]'") from exc
@@ -46,6 +48,14 @@ logger = logging.getLogger(__name__)
 Day = Annotated[dt.date | None, Query(description="ISO date, e.g. 2026-12-08.")]
 Depth = Annotated[int, Query(ge=1, description="Roll-cycle depth: 1 = front.")]
 Bucket = Literal["month", "week", "dayofyear"]
+
+Device = Literal["cpu", "gpu", "auto"] | None
+
+#: Request size limits (422 beyond).
+MAX_ELEMENTS = 10**6
+MAX_PATHS = 10**7
+MAX_COMBINATIONS = 10**4
+MAX_PORTFOLIO_ROWS = 10**4
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -58,6 +68,139 @@ STATUS: tuple[tuple[type[Exception], int], ...] = (
     (ContractError, 400),
     (BackendError, 400),
 )
+
+
+class BacktestBody(BaseModel):
+    """``POST /v1/backtest``: :func:`~commodities_quant.services.backtest_run` arguments."""
+
+    signal: str
+    assets: list[str] = Field(min_length=1, max_length=1000)
+    lookback: int | None = Field(None, ge=1)
+    skip: int = Field(21, ge=0)
+    target: float = Field(0.10, gt=0)
+    vol_window: int = Field(60, ge=2)
+    cost_bps: float = Field(2.0, ge=0)
+    by: Bucket = "month"
+    min_years: int = Field(3, ge=1)
+    depth: int = Field(1, ge=1)
+    include_daily: bool = False
+
+
+class SweepBody(BaseModel):
+    """``POST /v1/sweep``: :func:`~commodities_quant.services.sweep_run` arguments."""
+
+    assets: list[str] = Field(min_length=1, max_length=1000)
+    lookbacks: list[int] = Field([63, 126, 252], min_length=1)
+    skips: list[int] = Field([21], min_length=1)
+    vol_windows: list[int] = Field([60], min_length=1)
+    target: float = Field(0.10, gt=0)
+    cost_bps: float = Field(2.0, ge=0)
+    device: Device = None
+    depth: int = Field(1, ge=1)
+
+    @model_validator(mode="after")
+    def _combinations(self) -> SweepBody:
+        n = len(self.lookbacks) * len(self.skips) * len(self.vol_windows)
+        if n > MAX_COMBINATIONS:
+            raise ValueError(f"{n} combinations; at most {MAX_COMBINATIONS} per request")
+        return self
+
+
+class PriceBody(BaseModel):
+    """``POST /v1/options/price``: Black-76 inputs, scalars or equal-length lists."""
+
+    f: float | list[float]
+    k: float | list[float]
+    t: float | list[float]
+    sigma: float | list[float]
+    r: float | list[float] = 0.0
+    is_call: bool | list[bool] = True
+    greeks: bool = False
+    device: Device = None
+
+    @model_validator(mode="after")
+    def _lengths(self) -> PriceBody:
+        lengths = {len(v) for v in (self.f, self.k, self.t, self.sigma, self.r, self.is_call) if isinstance(v, list)}
+        if lengths and max(lengths) > MAX_ELEMENTS:
+            raise ValueError(f"at most {MAX_ELEMENTS} elements per array")
+        if len(lengths - {1}) > 1:
+            raise ValueError(f"lists must have equal lengths (or length 1), got {sorted(lengths)}")
+        return self
+
+
+class QuoteRow(BaseModel):
+    """One option quote (:data:`~commodities_quant.options.QUOTE_COLUMNS`, optional ``forward`` and ``rate``)."""
+
+    base_date: dt.date
+    underlying: str
+    contract: str
+    expiry: dt.date
+    strike: float
+    kind: str
+    price: float
+    forward: float | None = None
+    rate: float | None = None
+
+
+class QuotesBody(BaseModel):
+    """``POST /v1/options/iv``: quote rows."""
+
+    quotes: list[QuoteRow] = Field(min_length=1, max_length=MAX_ELEMENTS)
+    rate: float = 0.0
+    device: Device = None
+
+
+class Grid(BaseModel):
+    """Points at which to evaluate a surface: every ``(t, k)`` pair."""
+
+    k: list[float] = Field(min_length=1, max_length=1000)
+    t: list[float] = Field(min_length=1, max_length=1000)
+
+
+class SurfaceBody(BaseModel):
+    """``POST /v1/options/surface``: quote rows of one date and root, and an optional grid."""
+
+    quotes: list[QuoteRow] = Field(min_length=1, max_length=MAX_ELEMENTS)
+    rate: float = 0.0
+    grid: Grid | None = None
+
+
+class PositionRow(BaseModel):
+    """One position (:data:`~commodities_quant.risk.PORTFOLIO_COLUMNS`, optional ``vol`` and ``rate``)."""
+
+    underlying: str
+    kind: str
+    strike: float | None = None
+    expiry: dt.date | None = None
+    quantity: float
+    forward: float
+    vol: float | None = None
+    rate: float | None = None
+
+
+class RiskBody(BaseModel):
+    """``POST /v1/risk``: :func:`~commodities_quant.services.risk_run` arguments."""
+
+    portfolio: list[PositionRow] = Field(min_length=1, max_length=MAX_PORTFOLIO_ROWS)
+    method: Literal["all", "historical", "parametric", "mc"] = "all"
+    level: float = Field(0.99, gt=0, lt=1)
+    horizon: int = Field(1, ge=1)
+    window: int = Field(500, ge=2)
+    paths: int = Field(100_000, ge=1, le=MAX_PATHS)
+    seed: int = Field(0, ge=0)
+    as_of: dt.date | None = None
+    device: Device = None
+
+
+def _rows(models: list[Any], optional: tuple[str, ...]) -> pd.DataFrame:
+    """Request rows as a frame; an ``optional`` column null in every row is left out, as in a file without it."""
+    frame = pd.DataFrame([m.model_dump() for m in models])
+    empty = [c for c in optional if c in frame.columns and frame[c].isna().all()]
+    return frame.drop(columns=empty)
+
+
+def _array(value: Any, dtype: type = float) -> Any:
+    return np.asarray(value, dtype=dtype) if isinstance(value, list) else value
 
 
 def jsonable(value: Any) -> Any:
@@ -73,7 +216,9 @@ def jsonable(value: Any) -> Any:
         return {str(k): jsonable(v) for k, v in value.items()}
     if isinstance(value, pd.DataFrame):
         return to_records(value)
-    if isinstance(value, (pd.Series, pd.Index, np.ndarray, list, tuple)):
+    if isinstance(value, np.ndarray):
+        return jsonable(value.tolist())  # 0-d -> scalar
+    if isinstance(value, (pd.Series, pd.Index, list, tuple)):
         return [jsonable(v) for v in list(value)]
     return _scalar(value)
 
@@ -204,7 +349,84 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"target": name, "series": view.label, "unit": view.unit, "by": by,
                 "rows": to_records(view.profile.reset_index())}  # fmt: skip
 
+    _compute_routes(app, cfg)
     return app
+
+
+def _compute_routes(app: FastAPI, cfg: Settings) -> None:
+    from commodities_quant import services
+    from commodities_quant.options import black76_greeks, black76_price
+
+    @app.post("/v1/backtest")
+    def backtest(body: BacktestBody) -> dict[str, Any]:
+        params = body.model_dump(exclude={"include_daily"})
+        run = services.backtest_run(cfg, params.pop("signal"), params.pop("assets"), **params)
+        out: dict[str, Any] = {
+            "signal": body.signal.strip().lower(),
+            "assets": run.assets,
+            "skipped": run.skipped,
+            "stats": jsonable(asdict(run.stats)) if run.stats is not None else None,
+        }
+        if body.include_daily:
+            out["daily"] = to_records(run.result.frame) if run.result is not None else []
+        return out
+
+    @app.post("/v1/sweep")
+    def sweep(body: SweepBody) -> dict[str, Any]:
+        run = services.sweep_run(cfg, body.assets, body.lookbacks, body.skips, body.vol_windows, target=body.target,
+                                 cost_bps=body.cost_bps, device=body.device, depth=body.depth)  # fmt: skip
+        return {"assets": run.assets, "skipped": run.skipped, "rows": to_records(run.table)}
+
+    @app.post("/v1/options/price")
+    def price(body: PriceBody) -> dict[str, Any]:
+        args = (_array(body.f), _array(body.k), _array(body.t), _array(body.sigma), _array(body.r),
+                _array(body.is_call, bool))  # fmt: skip
+        out: dict[str, Any] = {"price": jsonable(black76_price(*args, device=body.device))}
+        if body.greeks:
+            out["greeks"] = jsonable(black76_greeks(*args, device=body.device))
+        return out
+
+    @app.post("/v1/options/iv")
+    def iv(body: QuotesBody) -> dict[str, Any]:
+        rows = services.quotes_with_vols(
+            cfg, _rows(body.quotes, ("forward", "rate")), rate=body.rate, device=body.device
+        )
+        return {"rows": to_records(rows)}
+
+    @app.post("/v1/options/surface")
+    def surface(body: SurfaceBody) -> dict[str, Any]:
+        vs = services.surface_from_quotes(cfg, _rows(body.quotes, ("forward", "rate")), rate=body.rate)
+        points = [
+            {"expiry": jsonable(e), "t": float(t), "k": float(k), "vol": jsonable(v)}
+            for e, t, ks, vols in zip(vs.expiries, vs.t, vs.ks, vs.vols, strict=True)
+            for k, v in zip(ks, vols, strict=True)
+        ]
+        out: dict[str, Any] = {
+            "underlying": vs.underlying,
+            "base_date": jsonable(vs.base_date),
+            "expiries": jsonable(list(vs.expiries)),
+            "t": jsonable(vs.t),
+            "forwards": jsonable(vs.forwards),
+            "points": points,
+            "arbitrage": to_records(vs.arbitrage()),
+        }
+        if body.grid is not None:
+            k = np.asarray(body.grid.k, dtype=float)[None, :]
+            t = np.asarray(body.grid.t, dtype=float)[:, None]
+            out["grid"] = {"k": body.grid.k, "t": body.grid.t}
+            out["vols"] = jsonable(np.asarray(vs.vol(k, t)))
+        return out
+
+    @app.post("/v1/risk")
+    def risk(body: RiskBody) -> dict[str, Any]:
+        run = services.risk_run(cfg, _rows(body.portfolio, ("vol", "rate")), methods=body.method, level=body.level,
+                                horizon=body.horizon, window=body.window, paths=body.paths, seed=body.seed,
+                                as_of=body.as_of, device=body.device)  # fmt: skip
+        return {
+            "as_of": jsonable(run.as_of),
+            "currency": run.book.currency if run.book is not None else None,
+            "results": [jsonable(asdict(r)) for r in run.results],
+        }
 
 
 def serve(port: int = DEFAULT_PORT, settings: Settings | None = None) -> None:

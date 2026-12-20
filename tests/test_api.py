@@ -257,3 +257,151 @@ def test_root_case_insensitive(client) -> None:
     upper = client.get("/v1/continuous/ZS").json()
     assert client.get("/v1/continuous/zs").json() == upper
     assert client.get("/v1/continuous/%20zs").json() == upper
+
+
+# --- compute routes -----------------------------------------------------------------------------------------------
+
+
+def test_backtest_route_equals_service(client, seeded) -> None:
+    body = {"signal": "momentum", "assets": ["ZS", "ZC", "crush"], "lookback": 21, "skip": 5, "vol_window": 20}
+    out = client.post("/v1/backtest", json=body).json()
+    run = services.backtest_run(seeded, "momentum", ["ZS", "ZC", "crush"], lookback=21, skip=5, vol_window=20)
+    assert run.stats is not None
+    assert run.result is not None
+    from dataclasses import asdict
+
+    assert out["stats"] == api.jsonable(asdict(run.stats))
+    assert (out["assets"], out["skipped"], "daily" in out) == (["ZS", "ZC", "crush"], {}, False)
+    daily = client.post("/v1/backtest", json=body | {"include_daily": True}).json()["daily"]
+    assert daily == api.to_records(run.result.frame)
+    seeded.history_path("ZS").unlink()
+    none = client.post("/v1/backtest", json=body | {"assets": ["ZS"]})
+    assert none.status_code == 200  # every asset skipped: empty, not 404 (spec call 1)
+    assert none.json()["stats"] is None
+    assert set(none.json()["skipped"]) == {"ZS"}
+    assert client.post("/v1/backtest", json=body | {"signal": "nope"}).status_code == 400
+
+
+def test_sweep_route(client, seeded) -> None:
+    body = {"assets": ["ZS", "ZC"], "lookbacks": [21, 42], "skips": [0, 5], "vol_windows": [20], "device": "cpu"}
+    out = client.post("/v1/sweep", json=body).json()
+    run = services.sweep_run(seeded, ["ZS", "ZC"], [21, 42], [0, 5], [20], device="cpu")
+    assert out["rows"] == api.to_records(run.table)
+    assert out["assets"] == ["ZS", "ZC"]
+
+
+def test_price_scalar_and_list(client) -> None:
+    from commodities_quant.options import GREEKS, black76_greeks, black76_price
+
+    haug = client.post(
+        "/v1/options/price", json={"f": 19, "k": 19, "t": 0.75, "sigma": 0.28, "r": 0.1, "is_call": False}
+    )
+    assert round(haug.json()["price"], 4) == 1.7011
+    lists = {"f": [100, 110], "k": 100, "t": 0.5, "sigma": [0.2, 0.3], "is_call": [True, False], "greeks": True}
+    out = client.post("/v1/options/price", json=lists).json()
+    expected = black76_price(np.array([100, 110.0]), 100.0, 0.5, np.array([0.2, 0.3]), is_call=np.array([True, False]))
+    np.testing.assert_allclose(out["price"], expected, rtol=1e-12)
+    assert set(out["greeks"]) == set(GREEKS)
+    g = black76_greeks(np.array([100, 110.0]), 100.0, 0.5, np.array([0.2, 0.3]), is_call=np.array([True, False]))
+    np.testing.assert_allclose(out["greeks"]["vega"], g["vega"], rtol=1e-12)
+    bad = client.post("/v1/options/price", json={"f": [1, 2, 3], "k": [1, 2], "t": 1, "sigma": 0.2})
+    assert bad.status_code == 422
+
+
+def _quote_rows(seeded) -> list[dict]:
+    from tests.test_services import _chain
+
+    return api.to_records(_chain(seeded))
+
+
+def test_iv_route_equals_service(client, seeded) -> None:
+    from tests.test_services import _chain
+
+    out = client.post("/v1/options/iv", json={"quotes": _quote_rows(seeded)}).json()
+    expected = services.quotes_with_vols(seeded, _chain(seeded))
+    np.testing.assert_allclose([r["iv"] for r in out["rows"]], expected["iv"], rtol=1e-12)
+    assert {"T", "k", "iv", "otm"} <= set(out["rows"][0])
+    empty = client.post("/v1/options/iv", json={"quotes": [_quote_rows(seeded)[0] | {"kind": "X"}]})
+    assert (empty.status_code, empty.json()["rows"]) == (200, [])
+
+
+def test_surface_route(client, seeded) -> None:
+    from commodities_quant.options import black76_price
+    from tests.test_services import _chain
+
+    near = _chain(seeded, drop_forward=False)
+    far = near.assign(expiry="2027-02-19")
+    f = float(near["forward"].iloc[0])
+    t_far = (pd.Timestamp("2027-02-19") - pd.Timestamp("2026-12-08")).days / 365
+    # far vols at 0.05: total variance below the near expiry's at every k -> calendar violations
+    far["price"] = [
+        float(black76_price(f, k, t_far, 0.05, is_call=c == "C"))
+        for k, c in zip(far["strike"], far["kind"], strict=True)
+    ]
+    rows = api.to_records(pd.concat([near, far], ignore_index=True))
+    out = client.post(
+        "/v1/options/surface", json={"quotes": rows, "grid": {"k": [-0.02, 0.0, 0.02], "t": [0.05, 0.1]}}
+    ).json()
+    assert out["expiries"] == ["2026-12-24", "2027-02-19"]
+    assert {"expiry", "t", "k", "vol"} <= set(out["points"][0])
+    assert any(r["kind"] == "calendar" for r in out["arbitrage"])
+    assert np.asarray(out["vols"]).shape == (2, 3)
+    surface = services.surface_from_quotes(seeded, pd.DataFrame(rows))
+    np.testing.assert_allclose(
+        out["vols"], surface.vol(np.array([-0.02, 0.0, 0.02])[None, :], np.array([0.05, 0.1])[:, None])
+    )
+
+
+def _portfolio_rows() -> list[dict]:
+    from tests.test_services import _portfolio
+
+    return api.to_records(_portfolio())
+
+
+def test_risk_route_equals_service(client, seeded) -> None:
+    from tests.test_services import _portfolio
+
+    body = {"portfolio": _portfolio_rows(), "level": 0.95, "window": 60, "paths": 5000, "device": "cpu"}
+    out = client.post("/v1/risk", json=body).json()
+    run = services.risk_run(seeded, _portfolio(), level=0.95, window=60, paths=5000, device="cpu")
+    assert out["as_of"] == "2026-12-08"
+    assert [(r["method"], r["var"], r["es"], r["note"]) for r in out["results"]] == [
+        (r.method, r.var, r.es, r.note) for r in run.results
+    ]
+    assert out["results"][0]["as_of"] == "2026-12-08"
+    missing = client.post("/v1/risk", json=body | {"portfolio": [_portfolio_rows()[0] | {"underlying": "CL"}]})
+    assert missing.status_code == 404
+
+
+def test_limits_422(client) -> None:
+    too_many = list(range(10**6 + 1))
+    assert client.post("/v1/options/price", json={"f": too_many, "k": 1, "t": 1, "sigma": 0.2}).status_code == 422
+    paths = {"portfolio": _portfolio_rows(), "paths": 10**7 + 1}
+    assert client.post("/v1/risk", json=paths).status_code == 422
+    rows = {"portfolio": _portfolio_rows() * 3334}  # 10_002 rows
+    assert client.post("/v1/risk", json=rows).status_code == 422
+    grid = {"assets": ["ZS"], "lookbacks": list(range(2, 202)), "skips": list(range(51)), "vol_windows": [20]}
+    assert client.post("/v1/sweep", json=grid).status_code == 422  # 200 x 51 = 10_200 combinations
+
+
+def test_nan_in_body(client) -> None:
+    raw = '{"f": NaN, "k": 100, "t": 0.5, "sigma": 0.2}'
+    response = client.post("/v1/options/price", content=raw, headers={"content-type": "application/json"})
+    assert response.status_code == 200
+    assert response.json()["price"] is None
+    inf = '{"f": [100, Infinity], "k": 100, "t": 0.5, "sigma": 0.2}'
+    response = client.post("/v1/options/price", content=inf, headers={"content-type": "application/json"})
+    assert response.status_code == 200
+    assert response.json()["price"][0] is not None
+
+
+def test_concurrent_requests_identical(client, seeded) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    risk = {"portfolio": _portfolio_rows(), "level": 0.95, "window": 60, "paths": 20_000, "device": "cpu"}
+    iv = {"quotes": _quote_rows(seeded), "device": "cpu"}
+    calls = [("/v1/risk", risk), ("/v1/options/iv", iv)] * 4
+    sequential = [client.post(path, json=body).json() for path, body in calls]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        concurrent = list(pool.map(lambda c: client.post(c[0], json=c[1]).json(), calls))
+    assert concurrent == sequential
