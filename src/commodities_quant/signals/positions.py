@@ -9,10 +9,8 @@ import pandas as pd
 
 from commodities_quant.errors import ConfigError
 from commodities_quant.panel import AssetPanel, carry_untraded
+from commodities_quant.performance import PERIODS_PER_YEAR
 from commodities_quant.signals._windows import per_asset, rolling_std
-
-#: Sessions per year used to annualise volatility.
-PERIODS_PER_YEAR = 252
 
 
 def ts_sign(score: pd.DataFrame) -> pd.DataFrame:
