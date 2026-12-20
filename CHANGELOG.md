@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Validation of backtests** (`commodities_quant.validation`): probabilistic and deflated Sharpe ratio, minimum track
+  record, Bonferroni / Holm / BH / BHY adjusted p-values and the Harvey-Liu-Zhu haircut and hurdle, White's Reality
+  Check and Hansen's SPA on a stationary bootstrap, bootstrap intervals of Sharpe and max drawdown, the probability of
+  backtest overfitting (CSCV), purged / embargoed K-fold and walk-forward splits, and `validate_trials` with a
+  `robust` / `overfit` / `inconclusive` verdict. Also `sweep.sweep_returns` (the net returns of every sweep
+  combination), `services.validate_run`, the `validate` command and `POST /v1/validate`. The bootstrap is identical on
+  every device, chunk size and worker.
 - **Notebook gallery**: `notebooks/09_gallery.ipynb`, fourteen finished plotly figures (term structures, soybean roll
   yield, seasonal paths, momentum equity / drawdown / sweep, lead-lag matrix, a Kalman hedge, volatility surface, VaR
   and a bootstrap fan, deseasonalization, curve PCA), each a small analysis on seed or seeded synthetic data.

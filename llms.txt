@@ -44,7 +44,8 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/signals/](src/commodities_quant/signals/): momentum, carry, value, seasonal; sign, rank, vol targeting
 - [src/commodities_quant/backtest.py](src/commodities_quant/backtest.py): point-in-time backtest with roll costs
 - [src/commodities_quant/performance.py](src/commodities_quant/performance.py): performance statistics
-- [src/commodities_quant/sweep.py](src/commodities_quant/sweep.py): GPU-batched momentum parameter sweep
+- [src/commodities_quant/sweep.py](src/commodities_quant/sweep.py): GPU-batched momentum parameter sweep (`sweep_returns`: the net returns of every combination)
+- [src/commodities_quant/validation.py](src/commodities_quant/validation.py): is the best of many trials more than luck? Deflated Sharpe, PBO (CSCV), White Reality Check / Hansen SPA, Holm / BH / BHY and the Harvey-Liu-Zhu haircut, stationary-bootstrap intervals, purged K-fold and walk-forward splits, `validate_trials`
 - [notebooks/04_signals_and_backtest.ipynb](notebooks/04_signals_and_backtest.ipynb): signals, backtests, sweeps
 - [src/commodities_quant/special.py](src/commodities_quant/special.py): erfc, normal cdf / pdf / ppf on NumPy or CuPy
 - [src/commodities_quant/options.py](src/commodities_quant/options.py): Black-76 prices, Greeks, implied vols; option quote files

@@ -35,7 +35,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 |---|---|---|
 | `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError` (→ `UnitError`), `ContractError`, `DataNotFoundError`, `DependencyError`. | M0, M1a, M2, M5 |
 | `backend.py` | `array_module(device)`, `gpu_available()`, `to_numpy()`; device precedence argument > `COMMODITIES_QUANT_DEVICE` > `auto`. | M0 |
-| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`, `iv`, `risk`, `leadlag`, `coint`, `unitroot`, `deseason`, `curve-season`, `serve`; argument parsing and printing over `services`. | M1a, M1b, M2, M3, M4, M5, M6, M7 |
+| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`, `validate`, `iv`, `risk`, `leadlag`, `coint`, `unitroot`, `deseason`, `curve-season`, `serve`; argument parsing and printing over `services`. | M1a, M1b, M2, M3, M4, M5, M6, M7 |
 | `config.py` | `Settings` (TOML + env): `data_dir`, `device`, provider options, instruments; `load_settings`. | M1a |
 | `calendars.py` | Exchange holiday calendars `us`, `b3`, `weekdays`. | M1a |
 | `contracts.py` | `ContractSpec`, parametric `ExpiryRule`, `RollRule`, `Mirror`, month codes, symbol templates, listing. | M1a, M1b |
@@ -57,7 +57,8 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `signals/` | `momentum`, `carry_signal`, `value`, `seasonal_signal`; `ts_sign`, `cs_rank`, `risk_adjust`, `vol_target`; window kernels on `xp`. | M3 |
 | `backtest.py` | Point-in-time backtest: t+1 earnings, roll trades, per-asset costs, gap counting; `_run` kernel on `xp`. | M3 |
 | `performance.py` | `PerformanceStats`, `performance`; `_stats` on `(P, T)` arrays shared with the sweep. | M3 |
-| `sweep.py` | `momentum_sweep`: every (lookback, skip, vol window) at once on `xp`, chunked by memory. | M3 |
+| `sweep.py` | `momentum_sweep`: every (lookback, skip, vol window) at once on `xp`, chunked by memory; `sweep_returns`: their net daily returns. | M3, M8 |
+| `validation.py` | Is the best of many trials more than luck: PSR / deflated Sharpe, p-value adjusters and the HLZ haircut, stationary bootstrap (Reality Check, SPA, intervals) by count-matrix matmul on `xp`, PBO (CSCV), purged K-fold and walk-forward splits, `validate_trials`. Per-replicate `SeedSequence` streams: device, chunk and worker invariant. | M8 |
 | `special.py` | `erfc`, `norm_cdf`, `norm_pdf`, `norm_ppf` on `xp` (no SciPy). | M4 |
 | `options.py` | Black-76 price and Greeks, implied vol (bracketed Newton on ln price, active-set loop) on `xp`; option quote files, forwards, `implied_vols`. | M4 |
 | `surface.py` | `VolSurface` (linear in k, linear in total variance across expiries), `vol_surface`, `arbitrage()`. | M4 |

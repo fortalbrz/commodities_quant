@@ -321,6 +321,36 @@ momentum_sweep(panel, lookbacks, skips=(21,), vol_windows=(60,), target=0.10, co
   combination in grid order: vol_target(ts_sign(momentum)) backtested, all combinations at once on xp, equal to the
   pandas path within 1e-9. skip >= lookback combinations are skipped (logged). SWEEP_GPU_PAYS = True (benchmark
   N=20, T=5000, P=256: CPU 1.41 s, GPU 0.12 s), so device=None runs on "auto".
+sweep_returns(panel, lookbacks, skips=(21,), vol_windows=(60,), target=0.10, costs=None, device=None, max_bytes=2**30)
+  -> DataFrame T x P of the net daily returns of every combination (columns MultiIndex lookback, skip, vol_window; NaN
+  before the first held row); the input of validation.validate_trials. Same numbers as momentum_sweep's statistics.
+
+# --- validation (validation.py) --- is the best of many trials more than luck?
+probabilistic_sharpe(sharpe, n_obs, skew=0, kurtosis=3, benchmark=0) -> PSR (Bailey-Lopez de Prado, non-normal);
+min_track_record(sharpe, skew=0, kurtosis=3, benchmark=0, confidence=0.95) -> rows needed; expected_max_sharpe(n_trials, trial_variance)
+  -> SR0 (Euler gamma); sharpe_pvalue(sharpe, n_obs, skew=0, kurtosis=3); deflated_sharpe(returns, n_trials=None, periods=252) -> DeflatedSharpe(column,
+  sharpe, annual_sharpe, sr0, annual_sr0, psr0, dsr, n_trials, n_obs, skew, kurtosis, trial_variance): DSR = PSR of the
+  best trial against SR0 (a conservative deflation, not a size test).
+adjust_pvalues(p, method="holm"|"bonferroni"|"bh"|"bhy"); haircut_sharpe(annual_sharpes, n_obs, method="holm",
+  periods=252) -> Harvey-Liu-Zhu haircut fraction; hlz_hurdle(n_tests, level=0.05) -> Bonferroni t hurdle (m=100: 3.48).
+reality_check(returns, benchmark=None, n_boot=2000, mean_block=None, seed=0, device=None) -> SPAResult(best, statistic_rc,
+  statistic_spa, pvalue_rc, p_lower, p_consistent, p_upper, n_boot, mean_block, n_obs, n_trials): White RC (no floor) and
+  Hansen SPA, stationary bootstrap by count matrices (replicate b seeded SeedSequence(seed, spawn_key=(b,)): the same on
+  every device, chunk size and worker).
+bootstrap_ci(returns, n_boot=2000, mean_block=None, level=0.95, seed=0, periods=252, device=None) -> BootstrapCI (Sharpe
+  and max drawdown with percentile intervals and samples).
+pbo(returns, n_blocks=16, device=None) -> PBOResult(pbo, prob_loss, logits, is_sharpe, oos_sharpe, n_combinations,
+  n_blocks, n_trials): CSCV, ranks ascending, omega = rank / (K + 1), PBO = share(logit <= 0); n_blocks even, 4..20.
+purged_kfold(n_obs, n_splits=5, horizon=0, embargo=0) / walk_forward(n_obs, train_size, test_size, step=None,
+  horizon=0, expanding=False) -> list[Split(train, test)] (sorted int64): K-fold excludes rows a - horizon ..
+  b + max(horizon, embargo) around each test fold a..b; walk-forward purges the last `horizon` train rows.
+validate_trials(returns, n_trials=None, n_boot=1000, mean_block=None, n_blocks=16, seed=0, periods=252, device=None)
+  -> ValidationReport(table, best, dsr, pbo, spa, ci, n_trials, n_obs, first_row, verdict): all on the COMMON SAMPLE
+  (all-NaN and flat columns dropped, then rows with any non-finite value). table columns annual_sharpe, psr, pvalue,
+  p_holm, p_bhy, haircut_holm, haircut_bhy. verdict "robust" (dsr >= 0.95 and pbo < 0.5 and spa.p_consistent < 0.05),
+  "overfit" (none) or "inconclusive". Degenerate input (< 2 usable trials or < 2 * n_blocks rows) -> NaN report,
+  never an exception. VALIDATION_GPU_PAYS = False until bench_validation.py is run on an idle machine.
+
 # --- special functions (special.py) ---
 erfc(x, xp), norm_cdf(x, xp), norm_pdf(x, xp), norm_ppf(p, xp): elementwise on NumPy or CuPy, no SciPy. erfc is the
   power series (|x| < 1.5) + continued fraction (< 30) CPython's math module used: abs <= 1e-15, rel <= 1e-13 vs
@@ -404,6 +434,8 @@ services.backtest_run(settings, signal, assets, lookback=None, skip=21, target=0
   by="month", min_years=3, depth=1) -> BacktestRun(result | None, stats | None, assets, skipped)
 services.sweep_run(settings, assets, lookbacks, skips, vol_windows, target=0.10, cost_bps=2.0, device=None, depth=1)
   -> SweepRun(table, assets, skipped)
+services.validate_run(settings, assets, lookbacks, skips, vol_windows, target=0.10, cost_bps=2.0, depth=1, n_boot=1000,
+  mean_block=None, n_blocks=16, seed=0, device=None) -> ValidationRun(report | None, assets, skipped)
 services.quotes_with_vols(settings, quotes, rate=0.0, device=None) -> implied_vols frame (forwards from stored
   histories of configured roots only; other roots keep NaN)
 services.surface_from_quotes(settings, quotes, rate=0.0) -> VolSurface
@@ -443,6 +475,8 @@ GET  /v1/seasonal/{target}?by=month|week|dayofyear&depth   {target, series, unit
 POST /v1/backtest   {signal, assets, lookback?, skip, target, vol_window, cost_bps, by, min_years, depth,
                      include_daily} -> {signal, assets, skipped, stats | null, daily?}
 POST /v1/sweep      {assets, lookbacks, skips, vol_windows, target, cost_bps, device, depth} -> {assets, skipped, rows}
+POST /v1/validate   the sweep body + {n_boot (2..9999), mean_block?, n_blocks (4..20), seed} -> {assets, skipped, verdict,
+                     best, n_trials, n_obs, first_row, dsr, pbo, spa, ci, table}; NaN -> null; verdict null if no data
 POST /v1/options/price    {f, k, t, sigma, r=0, is_call=true (scalars or equal-length lists), greeks=false, device}
                           -> {price, greeks?}
 POST /v1/options/iv       {quotes: [{base_date, underlying, contract, expiry, strike, kind, price, forward?, rate?}],
@@ -495,6 +529,10 @@ commodities-quant backtest SIGNAL ASSET... [--lookback N] [--skip 21] [--target 
 commodities-quant sweep momentum ASSET... [--lookbacks 63,126,252] [--skips 21] [--vol-windows 60] [--target 0.10]
   [--cost-bps 2] [--device cpu|gpu|auto] [--depth 1] [--config F] [--output F]   -> backtest_path("momentum_sweep");
   prints the table sorted by Sharpe (2 when no combination is valid)
+commodities-quant validate momentum ASSET... [--lookbacks 63,126,252] [--skips 21] [--vol-windows 60] [--target 0.10]
+  [--cost-bps 2] [--n-boot 1000] [--block L] [--blocks 16] [--seed 0] [--device cpu|gpu|auto] [--depth 1] [--config F]
+  [--output F]   -> backtest_path("validation"); prints the top 10, the best combination's DSR / PBO / SPA / intervals and
+  the verdict (2 on bad input, 1 when no asset has data)
 commodities-quant iv QUOTES [--rate 0] [--config F] [--output F]   -> options_path(QUOTES stem); forwards missing
   from the file come from the stored histories; prints the ATM vol of each (date, root, expiry); 1 when no quote is
   usable or no vol could be computed, 2 for a bad file
