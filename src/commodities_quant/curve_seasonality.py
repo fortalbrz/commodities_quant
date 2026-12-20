@@ -431,15 +431,17 @@ def _sorensen_model(mlemodel: ModuleType, endog: np.ndarray, tau: np.ndarray, wa
         def start_params(self) -> np.ndarray:
             return np.array([1.0, 0.2, 0.2, 0.0, 0.0, 0.0, 0.0, *np.zeros(n_seasonal), *np.full(n_pos, 0.01)])
 
+        # every array keeps the parameters' dtype: statsmodels differentiates the likelihood by complex step, and a
+        # cast to float would drop the imaginary part (wrong standard errors)
         def transform_params(self, unconstrained: np.ndarray) -> np.ndarray:
-            out = np.array(unconstrained, dtype=float)
+            out = np.array(unconstrained)
             out[[0, 1, 2]] = np.exp(unconstrained[[0, 1, 2]])
             out[3] = np.tanh(unconstrained[3])
             out[-n_pos:] = np.exp(unconstrained[-n_pos:])
             return out
 
         def untransform_params(self, constrained: np.ndarray) -> np.ndarray:
-            out = np.array(constrained, dtype=float)
+            out = np.array(constrained)
             out[[0, 1, 2]] = np.log(constrained[[0, 1, 2]])
             out[3] = np.arctanh(constrained[3])
             out[-n_pos:] = np.log(constrained[-n_pos:])
@@ -449,17 +451,18 @@ def _sorensen_model(mlemodel: ModuleType, endog: np.ndarray, tau: np.ndarray, wa
             params = super().update(params, **kwargs)
             kappa, sc, sx, rho, mu, lam, mu_star = params[:7]
             seasonal = waves @ params[7 : 7 + n_seasonal]  # (T, J)
-            design = np.empty((n_pos, 2, len(dt)))
+            dtype = np.result_type(params, float)
+            design = np.empty((n_pos, 2, len(dt)), dtype=dtype)
             design[:, 0, :], design[:, 1, :] = np.exp(-kappa * tau0).T, 1.0
             self["design"] = design
             self["obs_intercept"] = (_a_tau(tau0, kappa, sc, sx, rho, lam, mu_star) + seasonal).T
             self["obs_cov"] = np.diag(params[-n_pos:] ** 2)
             decay = np.exp(-kappa * dt)
-            transition = np.zeros((2, 2, len(dt)))
+            transition = np.zeros((2, 2, len(dt)), dtype=dtype)
             transition[0, 0], transition[1, 1] = decay, 1.0
             self["transition"] = transition
-            self["state_intercept"] = np.vstack([np.zeros(len(dt)), mu * dt])
-            cov = np.empty((2, 2, len(dt)))
+            self["state_intercept"] = np.vstack([np.zeros(len(dt), dtype=dtype), mu * dt])
+            cov = np.empty((2, 2, len(dt)), dtype=dtype)
             cov[0, 0] = sc**2 * (1 - decay**2) / (2 * kappa)
             cov[1, 1] = sx**2 * dt
             cov[0, 1] = cov[1, 0] = rho * sc * sx * (1 - decay) / kappa

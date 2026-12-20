@@ -310,3 +310,11 @@ def test_unobserved_months_are_nan() -> None:
     assert fit.premium[[3, 9, 12]].notna().all()
     assert fit.premium[[3, 9, 12]].sum() == pytest.approx(0.0, abs=1e-12)
     assert fit.premium[9] - fit.premium[3] == pytest.approx(PLANTED[9] - PLANTED[3], abs=0.006)
+
+
+def test_sorensen_standard_errors_sane(sorensen_case) -> None:
+    _, fit = sorensen_case
+    assert fit.se[["kappa", "sigma_chi", "sigma_xi", "rho", "a1"]].notna().all()
+    assert fit.se["kappa"] < 0.5  # the estimate is within 0.35 of the truth; a numerical Hessian must agree
+    assert fit.se["sigma_chi"] < 0.1
+    assert fit.se["a1"] < 0.005
