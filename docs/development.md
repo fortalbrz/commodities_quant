@@ -23,7 +23,7 @@ make help                    # every task
 ## Notebooks
 Every feature ships a notebook section. Notebooks are generated, never edited by hand:
 `notebooks/_build/<NN>_<topic>.py` lists cells with `md()` / `code()` (first code cell: `SETUP_CELL`) and calls
-`build()`, which executes it headless in the repo root and saves the outputs. `make nb-01` rebuilds one,
+`build()`, which executes it headless in the repo root and saves the outputs. `make nb-02` rebuilds one,
 `make notebooks` all; `tests/test_notebooks.py` checks validity, execution, errors, size and local paths. Notebooks
 run offline (fixtures, scratch dir); network cells sit behind `NOTEBOOK_LIVE=1`.
 
@@ -40,10 +40,13 @@ unit = "US$/cwt"
 expiry = { rule = "business_days_before", day = 15, n = 1 }
 symbols = { yahoo = "{root}{month}{yy}.CBT" }
 providers = ["yahoo"]               # priority order
+roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }   # optional; default 5 sessions before expiry
+roll_months = "NX"                  # optional: months a rolled position holds (default: all listed)
 ```
 
 Expiry rules: `business_days_before` (`day`, `n`, `month_offset`, `n_if_holiday`), `business_days_before_month_end`
 (`n`, `month_offset`), `day_of_month` (`day`, `month_offset`). Symbol fields: `{root} {month} {yy} {yyyy} {code}`.
+`roll` takes the same rule kinds or `{ before_expiry = n }`; a roll that would fall after its expiry is a `ConfigError`.
 To ship it built in, add it to `src/commodities_quant/instruments.toml` with the exchange source in a comment and a
 test pinning published expiry dates (`tests/test_instruments.py`).
 
