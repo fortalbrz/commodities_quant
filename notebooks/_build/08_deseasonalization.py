@@ -117,9 +117,10 @@ CELLS = [
     """),
     md("""
     **Takeaway.** With a real seasonal, both fits recover a1 with the same spread (0.052 ± 0.014 on levels, 0.051 ±
-    0.013 on differences). With no seasonal at all, the level fit finds a larger spurious one (mean amplitude 0.054
-    against 0.034) and claims to explain 2.8 % of the variance against 0.1 %. Differences are the default
-    (`on="differences"`); levels are for stationary series.
+    0.013 on differences). With no seasonal at all, BIC on the differences chooses no harmonic for every one of the
+    hundred walks (mean K 0.00, amplitude 0), while the level fit finds one in most (mean K 0.89, amplitude 0.045)
+    and claims to explain 2.7 % of the variance. Differences are the default (`on="differences"`); levels are for
+    stationary series.
     """),
     # ---------------------------------------------------------------------------------------------------------------
     md("""
@@ -366,9 +367,9 @@ CELLS = [
     print(f"premium: max gap Sørensen vs cross-section {abs(sf.premium - reduced.premium).max():.4f}")
     """),
     md("""
-    **Takeaway.** The likelihood recovers the model: κ 1.50 ± 0.08 (true 1.5), σ_ξ 0.151 ± 0.008 (0.15), ρ 0.31 ±
-    0.10 (0.3) and the seasonal a1 0.0301 ± 0.0004 (0.03); σ_χ 0.337 ± 0.017 for 0.30 is two standard errors off. Its
-    premium agrees with the model-free cross-section to 0.0033. The state-space fit adds the factor dynamics; the
+    **Takeaway.** The likelihood recovers the model within about one standard error: κ 1.47 ± 0.08 (true 1.5), σ_χ
+    0.315 ± 0.017 (0.30), σ_ξ 0.143 ± 0.007 (0.15), ρ 0.20 ± 0.11 (0.3) and the seasonal a1 0.0301 ± 0.0004 (0.03).
+    Its premium agrees with the model-free cross-section to 0.0033. The state-space fit adds the factor dynamics; the
     premium itself needs only the cross-section.
     """),
     # ---------------------------------------------------------------------------------------------------------------
@@ -506,7 +507,7 @@ CELLS = [
     ## Summary
 
     - **Single series:** harmonic regression in calendar time on the differences, with harmonics chosen by
-      BIC, robust to gaps and batched over many columns; an expanding version without look-ahead; MSTL and
+      BIC (none on a random walk), robust to gaps and batched over many columns; an expanding version without look-ahead; MSTL and
       unobserved components for a seasonal that drifts; three tests and a conservative verdict (size near 5 %).
     - **Futures curves:** one premium per delivery month from every contract (level and slope projected out per
       date) with Driscoll-Kraay standard errors, by month dummies or a Fourier basis; an expanding version; the
