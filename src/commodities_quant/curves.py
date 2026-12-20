@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
 from commodities_quant.contracts import ContractSpec, listed_contracts
 from commodities_quant.models import CURVE_COLUMNS, HISTORY_COLUMNS, CurveResult
-from commodities_quant.providers.base import HistorySource
+
+if TYPE_CHECKING:  # providers.yahoo imports this module: a runtime import here is circular
+    from commodities_quant.providers.base import HistorySource
 
 logger = logging.getLogger(__name__)
 
