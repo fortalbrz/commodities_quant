@@ -65,8 +65,9 @@ CELLS = [
     does that change as the curve rolls forward?
 
     **Reading the figures.** In the term structures each line is one date: it slopes down in backwardation and up
-    in contango, and the legend gives the front-to-second-month slope. The heatmap shows the annualised roll
-    yield (`roll_yield`: positive when the near contract trades above the far one) for every root and week.
+    in contango, and the legend gives the front-to-second-month slope. The second figure shows the annualised roll
+    yield (`roll_yield`: positive when the near contract trades above the far one) of soybeans, with the B3 contract
+    on top. Most roots in the seed have gaps in their prices: only soybeans have a usable roll yield for most days.
     """),
     code("""
     from commodities_quant.carry import roll_yield
@@ -86,7 +87,8 @@ CELLS = [
     fig = psub.make_subplots(rows=1, cols=2, subplot_titles=("CL (crude oil)", "ZS (soybeans)"), horizontal_spacing=0.09)
     for col, root in ((1, "CL"), (2, "ZS")):
         h = HIST[root]
-        dates = pd.Series(sorted(h["base_date"].unique()))
+        listed = h.groupby("base_date")["contract"].nunique()
+        dates = pd.Series(listed.index[listed >= 6])  # a date with fewer than six contracts is not a curve
         picks = dates.iloc[np.linspace(0, len(dates) - 1, 6).round().astype(int)]
         for i, d in enumerate(picks):
             curve = h[h["base_date"] == d].sort_values("maturity").head(10)
@@ -110,23 +112,27 @@ CELLS = [
     show(fig, 460)
     """),
     code("""
-    # (b) Annualised roll yield, roots x weeks (positive = backwardation, carry earned by holding the near contract).
-    weekly = pd.DataFrame({r: y.set_index("base_date")["roll_yield"].resample("W").mean() for r, y in YIELDS.items()}).T
-    weekly = weekly.dropna(how="all")  # a root with no usable pair of prices (SOY in the seed) has no row to show
-    bound = float(np.nanquantile(np.abs(weekly.to_numpy()), 0.95))
-    fig = go.Figure(go.Heatmap(
-        z=weekly.to_numpy(), x=weekly.columns, y=weekly.index, colorscale=SIGNED, zmid=0, zmin=-bound, zmax=bound,
-        colorbar=dict(title="Annualised<br>roll yield", tickformat=".0%"), hoverongaps=False,
-        hovertemplate="%{y} week of %{x|%Y-%m-%d}<br>%{z:.1%}<extra></extra>"))
-    fig.update_layout(title="Roll yield by market and week: where carry is paid (seed data)", xaxis_title="Week",
-                      yaxis_title="Root", yaxis_autorange="reversed")
-    show(fig, 400)
+    # (b) Soybean roll yield (annualised): positive = backwardation, carry earned by holding the near contract.
+    zs_y = YIELDS["ZS"].set_index("base_date")["roll_yield"]
+    sjc_y = YIELDS["SJC"].set_index("base_date")["roll_yield"]
+    fig = fig_base("Soybean roll yield: contango most of the year, backwardation around the crop changeover "
+                   "(seed data)", "Date", "Annualised roll yield")
+    for sign, name, color in ((1, "ZS backwardation", "rgba(244,114,48,0.55)"), (-1, "ZS contango", "rgba(37,125,224,0.45)")):
+        part = zs_y.clip(lower=0) if sign > 0 else zs_y.clip(upper=0)  # NaN stays NaN: no fake zero line
+        fig.add_scatter(x=part.index, y=part, fill="tozeroy", fillcolor=color, line=dict(width=0), name=name,
+                        hovertemplate="%{x|%Y-%m-%d}: %{y:.1%}<extra>" + name + "</extra>")
+    fig.add_scatter(x=sjc_y.index, y=sjc_y, mode="lines", line=dict(width=1.6, color="#191919"),
+                    name=f"B3 SJC (correlation {zs_y.corr(sjc_y):.2f})",
+                    hovertemplate="%{x|%Y-%m-%d}: %{y:.1%}<extra>B3 SJC</extra>")
+    fig.update_yaxes(tickformat=".0%", zeroline=True, zerolinecolor=GREY)
+    show(fig, 440)
     """),
     md("""
-    **What to see.** Crude oil (median roll yield about +15 % a year) and heating oil are in backwardation in every
-    week of the sample, so holding the near contract earned carry. Soybean oil and soybeans sit in contango most
-    weeks (negative), and soybean meal hovers near zero. Blank cells are weeks without a usable pair of prices
-    (reported, never filled); a root with none at all (SOY in the seed) is left out.
+    **What to see.** Soybean futures are in contango for most of the sample (the roll yield is negative in 84 % of
+    weeks, median -6.6 % a year) and turn positive around the old-crop / new-crop changeover (June and July 2025,
+    May and July 2026), when the near contract is the scarce one. B3's contract follows CBOT closely (correlation
+    0.93 on the days both have a value). CL, HO, RB, ZM and ZL have only 4 to 6 usable weeks in the seed, because
+    most of their daily price pairs are missing; they are left out rather than filled.
     """),
     # ---------------------------------------------------------------------------------------------------------------
     md("""
@@ -380,7 +386,7 @@ CELLS = [
     code("""
     # (i) Who leads whom: best lag per pair, kept where it is significant.
     shown = ll.best_lag.where(ll.pvalue < 0.01)
-    labels = shown.map(lambda v: "" if pd.isna(v) else f"{v:+.0f}")
+    labels = shown.map(lambda v: "" if pd.isna(v) else ("0" if v == 0 else f"{v:+.0f}"))
     hover = ll.best_corr.round(3).astype(str) + " (p " + ll.pvalue.map("{:.1e}".format) + ")"
     fig = go.Figure(go.Heatmap(
         z=shown.to_numpy(), x=list(shown.columns), y=list(shown.index), colorscale=SIGNED, zmid=0, zmin=-4, zmax=4,
@@ -484,8 +490,7 @@ CELLS = [
     zz = np.array([surf.vol(kk, t) for t in tt])  # rows: expiry, columns: moneyness
     fig = psub.make_subplots(rows=1, cols=2, specs=[[{"type": "scene"}, {"type": "xy"}]], column_widths=[0.55, 0.45],
                              horizontal_spacing=0.04)
-    fig.add_trace(go.Surface(x=kk, y=tt, z=zz, colorscale=SEQ, showscale=True,
-                             colorbar=dict(title="Implied vol", x=0.5, len=0.7, tickformat=".0%"),
+    fig.add_trace(go.Surface(x=kk, y=tt, z=zz, colorscale=SEQ, showscale=False,
                              hovertemplate="k %{x:.2f}, t %{y:.2f} y<br>vol %{z:.1%}<extra></extra>"), row=1, col=1)
     for i, (e, t_e, ks, vs) in enumerate(zip(surf.expiries, surf.t, surf.ks, surf.vols, strict=True)):
         label = f"{e:%b %Y}, t = {t_e:.2f} y"
@@ -493,7 +498,7 @@ CELLS = [
                                  name=label, legendgroup=label), row=1, col=2)
         fig.add_trace(go.Scatter(x=ks, y=vs, mode="markers", marker=dict(color=COLORS[i], size=7), name=label,
                                  legendgroup=label, showlegend=False), row=1, col=2)
-    fig.update_scenes(xaxis_title="k = ln(K / F)", yaxis_title="Time to expiry (years)", zaxis_title="Implied vol",
+    fig.update_scenes(xaxis_title="k", yaxis_title="Expiry (y)", zaxis_title="Implied vol",
                       zaxis_tickformat=".0%")
     fig.update_xaxes(title_text="k = ln(K / F)", row=1, col=2)
     fig.update_yaxes(title_text="Implied vol", tickformat=".0%", row=1, col=2)
@@ -525,13 +530,17 @@ CELLS = [
     fig = psub.make_subplots(rows=1, cols=2, column_widths=[0.55, 0.45], horizontal_spacing=0.09,
                              subplot_titles=("One-day P&L (2,000 historical days)", "20-day bootstrap of cumulative P&L"))
     fig.add_trace(go.Histogram(x=pnl, nbinsx=80, marker_color="rgba(37,125,224,0.55)", showlegend=False,
-                               hovertemplate="P&L %{x:,.0f}<br>%{y} days<extra></extra>"), row=1, col=1)
-    for (name, res), color in zip(var.items(), (COLORS[1], COLORS[2], COLORS[6]), strict=True):
-        fig.add_vline(x=-res.var, line=dict(color=color, width=2.4), row=1, col=1,
-                      annotation=dict(text=f"{name} VaR {res.var:,.0f}", textangle=-90, font=dict(color=color, size=11)))
-    fig.add_vline(x=-var["historical"].es, line=dict(color=COLORS[7], width=2.4, dash="dash"), row=1, col=1,
-                  annotation=dict(text=f"historical ES {var['historical'].es:,.0f}", textangle=-90,
-                                  font=dict(color=COLORS[7], size=11)))
+                               hovertemplate="P&L %{x:,.0f}<br>%{y} days<extra></extra>", name="days"), row=1, col=1)
+    ymax = float(np.histogram(pnl, bins=80)[0].max())
+    lines = [(f"{name} VaR {res.var:,.0f}", res.var, color, "solid")
+             for (name, res), color in zip(var.items(), (COLORS[1], COLORS[2], COLORS[6]), strict=True)]
+    lines.append((f"historical ES {var['historical'].es:,.0f}", var["historical"].es, COLORS[7], "dash"))
+    for label, loss, color, dash in lines:  # one legend entry per risk line: they are too close to label in place
+        fig.add_trace(go.Scatter(x=[-loss, -loss], y=[0, ymax], mode="lines", line=dict(color=color, width=2.6, dash=dash),
+                                 name=label, hovertemplate=label + "<extra></extra>"), row=1, col=1)
+    fig.add_annotation(x=-12000, y=ymax * 0.12, ax=45, ay=0, xref="x", yref="y", showarrow=True, arrowhead=2,
+                       text=f"worst day {pnl.min():,.0f}", xanchor="left", font=dict(size=11), bgcolor="white")
+    fig.update_xaxes(range=[-12000, 10000], row=1, col=1)  # the body of the distribution; the worst day is off the edge
     day = np.arange(1, 21)
     fig.add_trace(go.Scatter(x=day, y=band[0.95], line=dict(width=0), hoverinfo="skip", showlegend=False), row=1, col=2)
     fig.add_trace(go.Scatter(x=day, y=band[0.05], line=dict(width=0), fill="tonexty", fillcolor="rgba(37,125,224,0.18)",
@@ -546,8 +555,8 @@ CELLS = [
     fig.update_xaxes(title_text="Days ahead", row=1, col=2)
     fig.update_yaxes(title_text="Cumulative P&L (USD)", row=1, col=2)
     fig.update_layout(title="Risk of a short-option book: 99 % VaR by three methods and a bootstrap fan "
-                            "(synthetic, seeded)", hovermode="closest")
-    show(fig, 500)
+                            "(synthetic, seeded)", hovermode="closest", legend=dict(orientation="h", y=-0.22, yanchor="top"))
+    show(fig, 540)
     print({k: (round(v.var), round(v.es)) for k, v in var.items()})
     """),
     md("""
