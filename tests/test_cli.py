@@ -679,3 +679,71 @@ def test_backtest_and_sweep_reject_zero_values(cfg, data):  # final review, Mino
     )
     assert depth.exit_code == 2
     assert "depth" in depth.output
+
+
+# --- M4: iv and risk -------------------------------------------------------------------------------------------------
+
+
+def _zs_quotes(data: Path, sigma: float = 0.25) -> pd.DataFrame:
+    stored = load_frame(data / "curves" / "zs_curve_history.parquet")
+    row = stored[(stored["base_date"] == pd.Timestamp("2026-12-08")) & (stored["contract"] == "ZSF27")].iloc[0]
+    f = float(row["last_price"])
+    expiry = pd.Timestamp("2026-12-24")
+    strikes = np.round(f * np.array([0.95, 1.0, 1.05]), 2)
+    t = (expiry - pd.Timestamp("2026-12-08")).days / 365
+    from commodities_quant.options import black76_price
+
+    rows = []
+    for kind in ("C", "P"):
+        prices = black76_price(f, strikes, t, sigma, is_call=kind == "C")
+        rows += [("2026-12-08", "ZS", "ZSF27", "2026-12-24", k, kind, p) for k, p in zip(strikes, prices, strict=True)]
+    return pd.DataFrame(rows, columns=["base_date", "underlying", "contract", "expiry", "strike", "kind", "price"])
+
+
+def test_iv_command(cfg, data, tmp_path):
+    _two_roots(data)
+    quotes = tmp_path / "chain.csv"
+    _zs_quotes(data).to_csv(quotes, index=False)
+    result = runner.invoke(app, ["iv", str(quotes), "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    out = load_frame(data / "options" / "chain_iv.parquet")
+    np.testing.assert_allclose(out["iv"], 0.25, atol=1e-9)
+    assert "0.2500" in result.stdout
+    _zs_quotes(data).drop(columns="price").to_csv(tmp_path / "bad.csv", index=False)
+    assert runner.invoke(app, ["iv", str(tmp_path / "bad.csv"), "--config", str(cfg)]).exit_code == 2
+    _zs_quotes(data).assign(price=1e9).to_csv(tmp_path / "zero.csv", index=False)  # above F and K: no vol
+    assert runner.invoke(app, ["iv", str(tmp_path / "zero.csv"), "--config", str(cfg)]).exit_code == 1
+
+
+def _portfolio(path: Path) -> Path:
+    exp = "2027-02-19"
+    pd.DataFrame(
+        {"underlying": ["ZS", "ZS", "ZC"], "kind": ["F", "C", "P"], "strike": [np.nan, 1100.0, 950.0],
+         "expiry": ["", exp, exp], "quantity": [5000.0, -5000.0, 5000.0], "forward": [1050.0, 1050.0, 1000.0],
+         "vol": [np.nan, 0.2, 0.25]}
+    ).to_csv(path, index=False)  # fmt: skip
+    return path
+
+
+def test_risk_command(cfg, data, tmp_path):
+    _two_roots(data)
+    book_file = _portfolio(tmp_path / "book.csv")
+    result = runner.invoke(app, ["risk", str(book_file), "--level", "0.95", "--paths", "20000", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    for word in ("historical", "parametric", "monte_carlo", "USD", "2026-12-08"):
+        assert word in result.stdout
+    one = runner.invoke(app, ["risk", str(book_file), "--method", "parametric", "--config", str(cfg)])
+    assert one.exit_code == 0
+    assert "historical" not in one.stdout
+    default = runner.invoke(app, ["risk", str(book_file), "--method", "historical", "--config", str(cfg)])
+    assert default.exit_code == 1  # about 90 dates: fewer than the 100 scenarios 0.99 needs
+    assert "needs at least 100" in default.stdout
+    assert runner.invoke(app, ["risk", str(book_file), "--level", "1.5", "--config", str(cfg)]).exit_code == 2
+    assert runner.invoke(app, ["risk", str(book_file), "--method", "nope", "--config", str(cfg)]).exit_code == 2
+
+
+def test_risk_missing_history_exit_1(cfg, data, tmp_path):
+    book_file = _portfolio(tmp_path / "book.csv")
+    result = runner.invoke(app, ["risk", str(book_file), "--config", str(cfg)])
+    assert result.exit_code == 1
+    assert "ZS" in result.stdout
