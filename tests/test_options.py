@@ -307,3 +307,24 @@ def test_year_fraction_broadcasts_scalar_start() -> None:  # final review, Impor
     starts = pd.Series(pd.to_datetime(["2026-01-01", "2026-01-01"]), index=[0, 1])
     np.testing.assert_allclose(year_fraction(starts, ends), [10 / 365, 20 / 365])
     assert float(year_fraction("2026-01-01", "2026-01-02")[0]) == pytest.approx(1 / 365)
+
+
+def test_benchmarked_gpu_defaults() -> None:
+    # scripts/bench_options.py on an idle RTX 5060 Ti: the GPU wins from ~10^5 quotes (implied_vol is slower at 65 536)
+    assert options.OPTIONS_GPU_PAYS is True
+    assert options.OPTIONS_GPU_MIN_SIZE == 131_072
+
+
+def test_device_none_picks_gpu_only_for_large_inputs(monkeypatch) -> None:
+    asked: list[str] = []
+
+    def fake(device: str):
+        asked.append(device)
+        return np
+
+    monkeypatch.setattr(options, "array_module", fake)
+    small = np.full(options.OPTIONS_GPU_MIN_SIZE - 1, 100.0)
+    black76_price(small, 100.0, 0.5, 0.3, 0.0)
+    assert asked == []  # numpy without asking for a device
+    black76_price(np.full(options.OPTIONS_GPU_MIN_SIZE, 100.0), 100.0, 0.5, 0.3, 0.0)
+    assert asked == ["auto"]

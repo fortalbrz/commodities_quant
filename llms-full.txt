@@ -341,7 +341,7 @@ implied_vol(price, f, k, t, r=0.0, is_call=True, device=None) -> vols
   1e-6 (no time value), t <= 0, invalid inputs. Round trip <= 1e-10 where vega >= 1e-5 F.
 Device rule (price, greeks, implied_vol): host inputs -> host outputs, CuPy inputs -> CuPy outputs; device="cpu" |
   "gpu" | "auto"; None = GPU only if OPTIONS_GPU_PAYS (benchmark, scripts/bench_options.py) and size >=
-  OPTIONS_GPU_MIN_SIZE = 65,536.
+  OPTIONS_GPU_MIN_SIZE = 131,072 (OPTIONS_GPU_PAYS = True: 10^6 implied vols CPU 28.0 s, GPU 1.65 s).
 QUOTE_COLUMNS = (base_date, underlying, contract, expiry, strike, kind, price); optional forward, rate.
 load_option_quotes(path) -> DataFrame: CSV or Parquet; kind C/P; price = market premium in the strike's unit. Rows
   with a bad kind, strike, price, forward or expiry are dropped (counted, logged). ConfigError: file missing or
@@ -381,7 +381,8 @@ parametric_var(...same...): delta-normal, dollar deltas d against the sample cov
 monte_carlo_var(..., n_paths=100_000, seed=0, device=None, max_bytes=2**28): Gaussian returns with covariance x
   horizon (Cholesky; eigen square root with negative eigenvalues clipped, logged, when not positive definite), full
   revaluation. Paths come in blocks of MC_BLOCK = 65,536, block b from SeedSequence(seed, spawn_key=(b,)) on the
-  host: the result does not depend on max_bytes, and CPU and GPU agree to 1e-9. device None -> "auto" if MC_GPU_PAYS.
+  host: the result does not depend on max_bytes, and CPU and GPU agree to 1e-9. device None -> "auto" if MC_GPU_PAYS
+  (True: 100 000 paths x 210 positions CPU 51.0 s, GPU 1.97 s).
   NaN below MIN_DATES; ConfigError n_paths < 1.
 RiskResult(method, level, horizon, var, es, n_scenarios, currency, as_of, note): note says why a result is NaN.
 risk.validate_portfolio(frame, source="frame"), options.validate_quotes(frame, source="frame"): the file loaders'

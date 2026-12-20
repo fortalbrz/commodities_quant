@@ -41,7 +41,9 @@ KINDS = ("F", "C", "P")
 MIN_DATES = 30
 
 #: Whether the recorded benchmark (``scripts/bench_options.py``) found the GPU faster for :func:`monte_carlo_var`.
-MC_GPU_PAYS = False
+#: 2026-12-20, idle RTX 5060 Ti: 100 000 paths x 210 positions CPU 50.97 s, GPU 1.97 s (x25.9, equal within 1e-9);
+#: 10 000 paths x 30 positions CPU 0.49 s, GPU 0.05 s; futures-only books tie (about 1 ms).
+MC_GPU_PAYS = True
 #: Paths per random block; block ``b`` always uses the stream ``SeedSequence(seed, spawn_key=(b,))``.
 MC_BLOCK = 65_536
 #: Peak bytes of :func:`revalue` per scenario row and position (about 33 x 8 measured; margin included).

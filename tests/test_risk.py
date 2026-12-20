@@ -297,3 +297,18 @@ def test_non_finite_scenarios_give_a_note() -> None:  # final review, Important 
         res = historical_var(nan_book, huge, 0.99)
     assert math.isnan(res.var) or math.isfinite(res.var)
     assert (res.note != "") == (not math.isfinite(res.var))
+
+
+def test_mc_device_none_is_auto(monkeypatch) -> None:
+    from commodities_quant import risk
+
+    assert risk.MC_GPU_PAYS is True  # scripts/bench_options.py: the GPU wins even on small books
+    asked: list[str] = []
+
+    def fake(device: str):
+        asked.append(device)
+        return np
+
+    monkeypatch.setattr(risk, "array_module", fake)
+    monte_carlo_var(book(futures(), AS_OF, UNITS), returns(), n_paths=1000, seed=3)
+    assert asked == ["auto"]
