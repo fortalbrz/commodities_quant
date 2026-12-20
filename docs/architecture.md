@@ -33,9 +33,9 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 ## Modules (`src/commodities_quant/`)
 | Module | Responsibility | Status |
 |---|---|---|
-| `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError`, `ContractError`. | M0, M1a |
+| `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError` (→ `UnitError`), `ContractError`, `DependencyError`. | M0, M1a, M2 |
 | `backend.py` | `array_module(device)`, `gpu_available()`, `to_numpy()`; device precedence argument > `COMMODITIES_QUANT_DEVICE` > `auto`. | M0 |
-| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`. | M1a, M1b |
+| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`. | M1a, M1b, M2 |
 | `config.py` | `Settings` (TOML + env): `data_dir`, `device`, provider options, instruments; `load_settings`. | M1a |
 | `calendars.py` | Exchange holiday calendars `us`, `b3`, `weekdays`. | M1a |
 | `contracts.py` | `ContractSpec`, parametric `ExpiryRule`, `RollRule`, `Mirror`, month codes, symbol templates, listing. | M1a, M1b |
@@ -49,7 +49,10 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `continuous.py` | `continuous_series`: booked contract, its price and own return, chart-only adjusted levels. | M1b |
 | `carry.py` | `roll_yield`: annualised ln(F_near / F_far) along the held cycle. | M1b |
 | `backfill.py` | Proxy backfill into constant positions `<prefix>01..nn`. | M1a |
-| `spreads.py`, `seasonality.py`, `stats.py` | Spreads with unit conversion; seasonal profiles; ADF, Engle-Granger, half-life (`stats` extra). | M2 |
+| `units.py` | Price units `currency/quantity`, quantity registry (mass, volume, energy, bushel), `price_factor`; no FX. | M2 |
+| `spreads.py`, `spreads.toml` | `SpreadSpec` from metadata (driver leg, coefficients, load-time checks); `spread_series`, `calendar_spread`. | M2 |
+| `seasonality.py` | `seasonal_profile`, `seasonal_paths`, `expanding_seasonal` (earlier years only). | M2 |
+| `stats.py` | `half_life` (masked OLS on `xp`, many columns at once), `adf`, `engle_granger` (statsmodels, `stats` extra). | M2 |
 | `signals/` | Carry, momentum, value, seasonality → score/position panels. | M3 |
 | `backtest.py`, `performance.py` | Vectorised backtest, costs, statistics; parameter sweeps batched on `xp`. | M3 |
 | `options.py` | Black-76 price, Greeks, implied vol on `xp`; vol surfaces. | M4 |
@@ -69,5 +72,10 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
   optional `roll_months` per instrument. Volume/open-interest rolls were rejected: they need data the free sources lack
   and make the schedule depend on prices. Tradable returns are the booked contract's own returns; back-adjusted
   levels are for charts only and break at a missing price instead of being filled.
+- 2026-12-19 — Spreads are metadata (M2): legs (root, signed quantity, unit) in `spreads.toml` / `config.toml
+  [spreads]`, converted by a unit registry into the spread's unit; no FX (a currency mismatch is a `UnitError`). The
+  first leg drives the roll cycle and dates; each other leg holds its first listed month on or after the driver's
+  delivery month, and a leg that would roll before the driver is a `ConfigError`. Rows are the legs' common dates; the
+  pnl of a row is the change of the package booked since the previous row. pint and per-spread functions were rejected.
 - 2026-12-19 — Expiry rules are parametric (`business_days_before`, `business_days_before_month_end`, `day_of_month`)
   and pinned by tests to published exchange dates and to the maturities stored in the seed data.

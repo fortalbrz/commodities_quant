@@ -17,8 +17,12 @@ written.
     plan: [plan](superpowers/plans/2026-12-19-rolls-continuous-carry.md).
   - [ ] Part 2, paid providers: Bloomberg / LSEG / Databento behind the same protocol (each its own extra, lazy SDK
     import). Waits for the author's choice of vendor.
-- [ ] **M2 — Spreads and seasonality**: calendar, inter-commodity, crack/crush spreads with unit conversion; seasonal
-  profiles; ADF, Engle-Granger and half-life (`stats` extra).
+- [x] **M2 — Spreads and seasonality**: unit registry; spreads as metadata (`spreads.toml`, `config.toml [spreads]`):
+  board crush, 3:2:1 crack, Brazil FOB premium, calendar spreads, fixed packages; tradable spread pnl on the legs'
+  common dates; seasonal profiles and an expanding (no look-ahead) seasonal mean; half-life on the GPU, ADF and
+  Engle-Granger (`stats` extra); RB and HO built in; CLI `spread / spreads / seasonal`; notebook 03.
+  Spec: [spreads](superpowers/specs/2026-12-19-spreads-seasonality-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-19-spreads-seasonality.md).
 - [ ] **M3 — Signals and backtesting**: carry, momentum, value and seasonality signals; vectorised backtester with a cost
   model, performance statistics, GPU-batched parameter sweeps.
 - [ ] **M4 — Options and risk**: Black-76 prices, Greeks and implied vol (vectorised on `xp`); vol surfaces; historical,

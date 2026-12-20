@@ -50,6 +50,25 @@ Expiry rules: `business_days_before` (`day`, `n`, `month_offset`, `n_if_holiday`
 To ship it built in, add it to `src/commodities_quant/instruments.toml` with the exchange source in a comment and a
 test pinning published expiry dates (`tests/test_instruments.py`).
 
+## Adding a spread
+Spreads are data. Add a table to `config.toml` (or to `src/commodities_quant/spreads.toml` with a test, to ship it):
+
+```toml
+[spreads.zs_nx]
+name = "Soybeans July/November"
+unit = "USc/bu"                     # the spread's price unit: currency/quantity
+roll_months = "NX"                  # optional: restrict the driver's cycle
+legs = [
+  { root = "ZS", qty = 1, unit = "bu" },               # first leg = driver (roll cycle and dates)
+  { root = "ZS", qty = -1, unit = "bu", offset = 1 },  # same root: `offset` steps along the cycle
+]
+```
+
+Leg keys: `root`, `qty` (signed), `unit` (quantity), optional `months` (restrict the leg's listing) and `offset` (same
+root as the driver only). Units: currencies `US$`, `USc`, `R$`; mass `lb kg t st cwt ozt bag` (`sc` = `bag`), volume
+`gal bbl`, `MMBtu`, `bu`. Every rule is checked at load time (`ConfigError` / `UnitError`), including that no leg rolls
+before the driver over 2020-2035. `commodities-quant spreads` lists what loaded.
+
 ## GPU
 - `uv sync --all-extras` installs CuPy (`gpu` extra, CUDA 13). Check: `uv run python -c "import commodities_quant as cq; print(cq.gpu_available())"`.
 - Tests: GPU parity tests run when a device is usable and skip otherwise; the CPU fallback is always tested with fakes.
