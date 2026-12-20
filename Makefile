@@ -50,7 +50,10 @@ nb-04: ## notebooks/04_signals_and_backtest.ipynb (offline, about 60 s)
 nb-03: ## notebooks/03_spreads_and_seasonality.ipynb (offline, about 30 s)
 	$(NB)/03_spreads_and_seasonality.py
 
-notebooks: nb-01 nb-02 nb-03 nb-04 nb-05 ## Rebuild every notebook
+nb-06: ## notebooks/06_http_api.ipynb (offline, in-process client, about 30 s)
+	$(NB)/06_http_api.py
+
+notebooks: nb-01 nb-02 nb-03 nb-04 nb-05 nb-06 ## Rebuild every notebook
 
 # ---- knowledge graph: scope to src/ ----
 graph: ## Build the graphify knowledge graph of src/
