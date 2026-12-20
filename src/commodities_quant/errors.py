@@ -23,3 +23,7 @@ class UnitError(ConfigError):
 
 class DependencyError(CommoditiesQuantError, ImportError):
     """An optional dependency (an extra such as ``stats``) is not installed."""
+
+
+class DataNotFoundError(CommoditiesQuantError):
+    """Stored data that a call names is absent (no stored history for a root, no curve on a date, no backfill)."""

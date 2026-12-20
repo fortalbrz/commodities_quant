@@ -7,31 +7,31 @@ Any root defined in ``instruments.toml`` or in the ``[instruments]`` table of ``
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
-import numpy as np
 import pandas as pd
 import typer
 
-from commodities_quant import __version__
+from commodities_quant import __version__, services
 from commodities_quant.backfill import backfill_files
 from commodities_quant.backtest import backtest as run_backtest
 from commodities_quant.carry import roll_yield
 from commodities_quant.config import Settings, load_settings
 from commodities_quant.continuous import continuous_series
 from commodities_quant.contracts import MONTH_CODES, ContractSpec
-from commodities_quant.errors import BackendError, ConfigError, ContractError
+from commodities_quant.errors import BackendError, ConfigError, ContractError, DataNotFoundError
 from commodities_quant.fetch import fetch_history
 from commodities_quant.options import attach_forwards, implied_vols, load_option_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
 from commodities_quant.performance import performance
 from commodities_quant.providers import PROVIDERS
 from commodities_quant.risk import book, historical_var, load_portfolio, monte_carlo_var, parametric_var, risk_returns
-from commodities_quant.seasonality import BUCKETS, seasonal_profile
+from commodities_quant.seasonality import BUCKETS
 from commodities_quant.signals import carry_signal, momentum, seasonal_signal, ts_sign, value, vol_target
 from commodities_quant.spreads import SpreadSpec, spread_series
 from commodities_quant.storage import load_frame, load_history, merge_history, save_frame, save_history
@@ -231,12 +231,19 @@ def _span(frame: pd.DataFrame) -> str:
     return f"{frame['base_date'].min().date()}..{frame['base_date'].max().date()}"
 
 
-def _actual_input(source: Path) -> pd.DataFrame:
-    frame = load_frame(source)
-    if frame.empty:
-        typer.echo(f"no data in {source} (missing or unreadable file)")
-        raise typer.Exit(1)
-    return frame
+@contextlib.contextmanager
+def _data(source: Path | str) -> Generator[None, None, None]:
+    """Report a :class:`DataNotFoundError` as ``no data in <source>: ...`` and exit 1."""
+    try:
+        yield
+    except DataNotFoundError as exc:
+        typer.echo(f"no data in {source}: {exc}")
+        raise typer.Exit(1) from None
+
+
+def _input(path: Path | None) -> pd.DataFrame | None:
+    """The ``--input`` file's frame (None without one; an unreadable file gives an empty frame)."""
+    return load_frame(path) if path is not None else None
 
 
 def _write(frame: pd.DataFrame, target: Path, label: str, source: Path | str, value: str) -> None:
@@ -260,9 +267,9 @@ def continuous(
     settings, spec = _load(config, product)
     source = input_path if input_path is not None else settings.history_path(spec.root)
     target = output if output is not None else settings.continuous_path(spec.root, depth)
-    frame = _actual_input(source)
     try:
-        result = continuous_series(frame, spec, depth=depth)
+        with _data(source):
+            result = services.continuous(settings, spec.root, depth=depth, frame=_input(input_path))
     except ContractError as exc:
         _fail(str(exc))
     _write(result, target, spec.root, source, "price")
@@ -290,9 +297,9 @@ def carry(
     settings, spec = _load(config, product)
     source = input_path if input_path is not None else settings.history_path(spec.root)
     target = output if output is not None else settings.carry_path(spec.root)
-    frame = _actual_input(source)
     try:
-        result = roll_yield(frame, spec, near=near, far=far)
+        with _data(source):
+            result = services.carry(settings, spec.root, near=near, far=far, frame=_input(input_path))
     except ContractError as exc:
         _fail(str(exc))
     _write(result, target, spec.root, source, "roll_yield")
@@ -303,18 +310,6 @@ def carry(
     typer.echo(
         f"last: {last['near']}/{last['far']} roll yield {last['roll_yield']:+.2%} a year on {last['base_date'].date()}"
     )
-
-
-def _spread_inputs(settings: Settings, spread: SpreadSpec) -> dict[str, pd.DataFrame]:
-    histories = {}
-    for root in dict.fromkeys(leg.root for leg in spread.legs):
-        path = settings.history_path(root)
-        frame = load_history(path)
-        if frame.empty:
-            typer.echo(f"no data in {path} (missing or unreadable file; fetch {root} first)")
-            raise typer.Exit(1)
-        histories[root] = frame
-    return histories
 
 
 def _get_spread(settings: Settings, name: str) -> SpreadSpec:
@@ -337,7 +332,8 @@ def spread(
     if depth < 1:
         _fail(f"depth must be >= 1 (1 = front of the roll cycle), got {depth}")
     target = output if output is not None else settings.spread_path(spec.name, depth)
-    result = spread_series(_spread_inputs(settings, spec), spec, depth=depth)
+    with _data(settings.data_dir / "curves"):
+        result = services.spread(settings, spec.name, depth=depth)
     _write(result, target, spec.name, "the legs' histories", "value")
     last = result.iloc[-1]
     package = "/".join(str(last[f"contract_{i + 1}"]) for i in range(len(spec.legs)))
@@ -388,24 +384,14 @@ def seasonal(
         _fail(f"--by must be one of {', '.join(BUCKETS)}, got {by!r}")
     if depth < 1:
         _fail(f"depth must be >= 1, got {depth}")
-    if target.strip().lower() in settings.spreads:
-        spec = settings.spread(target)
-        frame = spread_series(_spread_inputs(settings, spec), spec, depth=depth)
-        series, what, unit = frame.set_index("base_date")["pnl"], f"spread {spec.name} pnl", spec.unit
-    else:
-        _, root_spec = _load(config, target)
-        source = input_path if input_path is not None else settings.history_path(root_spec.root)
-        frame = continuous_series(_actual_input(source), root_spec, depth=depth)
-        rets = frame.set_index("base_date")["ret"]
-        series, what, unit = (
-            pd.Series(np.log1p(rets.to_numpy(dtype=float)), index=rets.index),
-            f"{root_spec.root} log returns",
-            "log",
-        )
-    if frame.empty or series.isna().all():
+    if target.strip().lower() not in settings.spreads:
+        _load(config, target)  # unknown root -> exit 2
+    with _data(input_path if input_path is not None else settings.data_dir / "curves"):
+        view = services.seasonal(settings, target, by=by, depth=depth, frame=_input(input_path))
+    if view.profile.empty:
         typer.echo(f"nothing to profile for {target} (see the log)")
         raise typer.Exit(1)
-    profile = seasonal_profile(series, by=by)
+    profile, what, unit = view.profile, view.label, view.unit
     typer.echo(f"{what} by {by} ({unit}; per-year sums, then across years):")
     typer.echo(profile.to_string(float_format=lambda v: f"{v:.4g}"))
 
@@ -563,22 +549,10 @@ def show(
     settings, spec = _load(config, product)
     default = settings.backfill_path(spec.root) if backfilled else settings.history_path(spec.root)
     source = input_path if input_path is not None else default
-    frame = load_frame(source)
-    if frame.empty or "base_date" not in frame.columns:
-        typer.echo(f"no data in {source} (missing or unreadable file)")
-        raise typer.Exit(1)
     day = _parse_date(date, "--date")
-    stamp = pd.Timestamp(day) if day is not None else frame["base_date"].max()
-    rows = frame.loc[frame["base_date"] == stamp]
-    if rows.empty:
-        typer.echo(f"no rows on {stamp.date()} in {source}")
-        raise typer.Exit(1)
-    if "position" in rows.columns:
-        cols = ["position", "contract", "maturity", "price", "source"]
-        rows = rows.sort_values("position")
-    else:
-        cols = ["contract", "maturity", "last_price"]
-        rows = rows.sort_values(["maturity", "contract"])
+    with _data(source):
+        view = services.curve(settings, spec.root, date=day, backfilled=backfilled, frame=_input(input_path))
+    stamp, rows, cols = view.base_date, view.rows, list(view.rows.columns)
     table = rows.loc[:, cols].assign(maturity=lambda df: pd.to_datetime(df["maturity"]).dt.date)
     typer.echo(
         f"{spec.root} ({spec.name}, {spec.exchange}) on {stamp.date()}, prices in {spec.unit} [{spec.currency}]:"

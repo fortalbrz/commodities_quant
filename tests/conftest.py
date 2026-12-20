@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
 import pytest
 
+from commodities_quant.config import Settings, load_settings
 from commodities_quant.instruments import load_instruments
+from commodities_quant.storage import save_history
+
+#: Contracts of the synthetic stored histories written by the ``seeded`` fixture.
+SEEDED_CONTRACTS = {
+    "ZS": ("ZSX26", "ZSF27", "ZSH27"),
+    "ZC": ("ZCZ26", "ZCH27", "ZCK27"),
+    "ZM": ("ZMZ26", "ZMF27", "ZMH27"),
+    "ZL": ("ZLZ26", "ZLF27", "ZLH27"),
+}
 
 
 @pytest.fixture(autouse=True)
@@ -25,3 +39,31 @@ def instruments():
         Mapping root -> ContractSpec.
     """
     return load_instruments()
+
+
+def write_histories(data: Path, roots=tuple(SEEDED_CONTRACTS), seed: int = 4) -> None:
+    """Synthetic stored histories (weekdays 2026-08-03..2026-12-08) for ``roots`` under ``data/curves``."""
+    specs = load_instruments()
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2026-08-03", "2026-12-08")
+    for root in roots:
+        level = 1000 * np.cumprod(1 + rng.normal(0.001, 0.01, len(days)))
+        rows = [(d, c, float(level[i]) + k) for i, d in enumerate(days) for k, c in enumerate(SEEDED_CONTRACTS[root])]
+        frame = pd.DataFrame(
+            {
+                "base_date": [d for d, _, _ in rows],
+                "contract": [c for _, c, _ in rows],
+                "maturity": [pd.Timestamp(specs[root].maturity(c)) for _, c, _ in rows],
+                "last_price": [p for _, _, p in rows],
+            }
+        ).astype({"base_date": "datetime64[ns]", "maturity": "datetime64[ns]", "last_price": "float64"})
+        assert save_history(frame, data / "curves" / f"{root.lower()}_curve_history.parquet")
+
+
+@pytest.fixture
+def seeded(tmp_path: Path) -> Settings:
+    """Settings on a temporary data dir holding synthetic ZS, ZC, ZM and ZL histories."""
+    path = tmp_path / "config.toml"
+    path.write_text('data_dir = "data"\n', encoding="utf-8")
+    write_histories(tmp_path / "data")
+    return load_settings(path)
