@@ -286,3 +286,62 @@ def deseasonalize_curve(history: pd.DataFrame, spec: ContractSpec, premium: pd.S
     out["deseasonalized_price"] = out["last_price"] * np.exp(-out["seasonal"])
     del spec
     return out
+
+
+def expanding_premium(
+    history: pd.DataFrame,
+    spec: ContractSpec,
+    basis: str = "months",
+    harmonics: int = 2,
+    min_contracts: int = 3,
+    max_tau: float = 2.0,
+    min_dates: int = 250,
+    device: str | None = None,
+) -> pd.DataFrame:
+    """Seasonal premium on each date from the curve dates strictly before it (no look-ahead; for signals).
+
+    Each usable date contributes its projected cross-products once; their cumulative sums, shifted by one date, give
+    the premium a date may use. Dates are projected in chunks under :data:`CURVE_SEASON_MAX_BYTES`.
+
+    Args:
+        history: Stored long format.
+        spec: The product.
+        basis: As :func:`seasonal_premium`.
+        harmonics: As :func:`seasonal_premium`.
+        min_contracts: As :func:`seasonal_premium`.
+        max_tau: As :func:`seasonal_premium`.
+        min_dates: NaN until this many usable dates came before.
+        device: As :func:`seasonal_premium`.
+
+    Returns:
+        Index: every curve date of the history; columns: delivery months 1..12 (NaN for months not listed).
+
+    Raises:
+        ConfigError: As :func:`seasonal_premium`, or ``min_dates < 1``.
+    """
+    problem = _problem(basis, harmonics, min_contracts, max_tau, None)
+    if problem:
+        raise ConfigError(problem)
+    if min_dates < 1:
+        raise ConfigError(f"min_dates must be >= 1, got {min_dates}")
+    month_basis, listed = _basis(spec, basis, harmonics)
+    points = curve_points(history, spec, max_tau)
+    all_days = pd.DatetimeIndex(np.unique(points["base_date"].to_numpy()))
+    days, y, tau, z, mask, _ = _panel(points, month_basis, min_contracts)
+    q = month_basis.shape[1]
+    ztz, zty = np.zeros((len(days), q, q)), np.zeros((len(days), q))
+    xp = array_module(_device(device))
+    size = max(1, CURVE_SEASON_MAX_BYTES // (8 * max(y.shape[1], 1) * (3 * q + 6)))
+    for a in range(0, len(days), size):
+        part = slice(a, a + size)
+        ry, rz = _project(*(xp.asarray(arr[part]) for arr in (y, tau, z, mask)))
+        ztz[part] = to_numpy(xp.einsum("dcq,dcr->dqr", rz, rz))
+        zty[part] = to_numpy(xp.einsum("dcq,dc->dq", rz, ry))
+    before = np.searchsorted(days.to_numpy(), all_days.to_numpy(), side="left")  # usable dates strictly before
+    cum_ztz = np.concatenate([np.zeros((1, q, q)), np.cumsum(ztz, axis=0)])[before]
+    cum_zty = np.concatenate([np.zeros((1, q)), np.cumsum(zty, axis=0)])[before]
+    coef = np.einsum("dqr,dr->dq", np.linalg.pinv(cum_ztz, rcond=1e-10), cum_zty)
+    premium = coef @ month_basis.T
+    premium[:, ~np.isin(_MONTHS, listed)] = np.nan
+    premium[before < min_dates] = np.nan
+    return pd.DataFrame(premium, index=all_days.rename("base_date"), columns=pd.Index(_MONTHS, name="month"))

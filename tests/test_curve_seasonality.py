@@ -137,3 +137,47 @@ def test_gpu_equals_cpu() -> None:
     cpu = cs.seasonal_premium(history, ZC, device="cpu")
     gpu = cs.seasonal_premium(history, ZC, device="gpu")
     pd.testing.assert_series_equal(gpu.premium, cpu.premium, rtol=1e-9, atol=1e-12)
+
+
+# --- expanding premium (no look-ahead) -----------------------------------------------------------------------------
+
+
+def test_expanding_premium_no_lookahead() -> None:
+    history = seasonal_history(ZC, years=2, premium=PLANTED, seed=8)
+    days = np.sort(history["base_date"].unique())
+    cut = days[300]
+    base = cs.expanding_premium(history, ZC, min_dates=100)
+    altered = history.copy()
+    later = altered["base_date"] > cut
+    altered.loc[later, "last_price"] *= np.exp(np.random.default_rng(3).normal(0, 0.05, int(later.sum())))
+    again = cs.expanding_premium(altered, ZC, min_dates=100)
+    pd.testing.assert_frame_equal(again.loc[:cut], base.loc[:cut], atol=1e-12, rtol=0)
+    assert base.loc[:cut].notna().any().any()
+    assert np.isfinite(base.loc[days[100], 3])  # the first value uses exactly min_dates dates
+    assert np.isnan(base.loc[days[99], 3])
+
+
+def test_expanding_premium_last_equals_full() -> None:
+    history = seasonal_history(ZC, years=2, premium=PLANTED, seed=9)
+    last_day = history["base_date"].max()
+    expanding = cs.expanding_premium(history, ZC)
+    full = cs.seasonal_premium(history[history["base_date"] < last_day], ZC)
+    np.testing.assert_allclose(expanding.loc[last_day].to_numpy(dtype=float), full.premium.to_numpy(), atol=1e-10)
+    assert list(expanding.columns) == list(range(1, 13))
+
+
+def test_expanding_premium_chunk_invariant(monkeypatch) -> None:
+    history = seasonal_history(CL, years=2, seed=10)
+    full = cs.expanding_premium(history, CL, basis="fourier")
+    monkeypatch.setattr(cs, "CURVE_SEASON_MAX_BYTES", 2**14)
+    pd.testing.assert_frame_equal(cs.expanding_premium(history, CL, basis="fourier"), full, atol=1e-12, rtol=0)
+
+
+def test_deseasonalize_curve_with_expanding() -> None:
+    history = seasonal_history(ZC, years=2, premium=PLANTED, seed=11)
+    expanding = cs.expanding_premium(history, ZC)
+    out = cs.deseasonalize_curve(history, ZC, expanding)
+    row = out[out["base_date"] == history["base_date"].max()].iloc[0]
+    month = {"H": 3, "K": 5, "N": 7, "U": 9, "Z": 12}[row["contract"][2]]
+    assert row["seasonal"] == pytest.approx(expanding.loc[row["base_date"], month])
+    assert out.loc[out["base_date"] == history["base_date"].min(), "seasonal"].isna().all()
