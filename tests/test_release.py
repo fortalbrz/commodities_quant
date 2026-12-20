@@ -56,3 +56,13 @@ def test_workflows() -> None:
     assert "pypa/gh-action-pypi-publish" in release
     assert "id-token: write" in release
     assert "secrets." not in release  # trusted publishing: no token
+
+
+def test_third_party_actions_pinned_to_commits() -> None:
+    import re
+
+    for name in ("ci.yml", "release.yml"):
+        text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        for action in re.findall(r"uses:\s*(\S+)", text):
+            if not action.startswith("actions/"):
+                assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", action), f"{name}: {action} is not pinned"
