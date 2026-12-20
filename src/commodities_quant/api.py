@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from commodities_quant import __version__
-from commodities_quant.backend import array_module
+from commodities_quant.backend import array_module, gpu_available
 from commodities_quant.config import Settings, load_settings
 from commodities_quant.errors import (
     BackendError,
@@ -32,13 +32,14 @@ from commodities_quant.errors import (
     DataNotFoundError,
     DependencyError,
 )
+from commodities_quant.rolls import MAX_DEPTH
 
 try:
     import uvicorn
     from fastapi import FastAPI, Query, Request
     from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse
-    from pydantic import BaseModel, Field, model_validator
+    from pydantic import AfterValidator, BaseModel, Field, model_validator
     from starlette.exceptions import HTTPException as StarletteHTTPException
 except ImportError as exc:  # pragma: no cover - exercised by a test that hides fastapi
     raise DependencyError("the HTTP API needs the api extra: pip install 'commodities-quant[api]'") from exc
@@ -46,10 +47,27 @@ except ImportError as exc:  # pragma: no cover - exercised by a test that hides 
 logger = logging.getLogger(__name__)
 
 Day = Annotated[dt.date | None, Query(description="ISO date, e.g. 2026-12-08.")]
-Depth = Annotated[int, Query(ge=1, description="Roll-cycle depth: 1 = front.")]
+Depth = Annotated[int, Query(ge=1, le=MAX_DEPTH, description="Roll-cycle depth: 1 = front.")]
 Bucket = Literal["month", "week", "dayofyear"]
 
 Device = Literal["cpu", "gpu", "auto"] | None
+
+#: Largest window (rows) and horizon (days) a request may ask for.
+MAX_WINDOW = 10_000
+MAX_HORIZON = 1_000
+#: Dates a request may carry (pandas holds 1677-09-22..2262-04-11; a placeholder such as 9999-12-31 is refused).
+FIRST_DATE, LAST_DATE = dt.date(1900, 1, 1), dt.date(2200, 12, 31)
+
+
+def _in_range(day: dt.date) -> dt.date:
+    if not FIRST_DATE <= day <= LAST_DATE:
+        raise ValueError(f"date must be between {FIRST_DATE} and {LAST_DATE}, got {day}")
+    return day
+
+
+BodyDate = Annotated[dt.date, AfterValidator(_in_range)]
+BodyDepth = Annotated[int, Field(ge=1, le=MAX_DEPTH)]
+Rows = Annotated[int, Field(ge=1, le=MAX_WINDOW)]
 
 #: Request size limits (422 beyond).
 MAX_ELEMENTS = 10**6
@@ -75,14 +93,14 @@ class BacktestBody(BaseModel):
 
     signal: str
     assets: list[str] = Field(min_length=1, max_length=1000)
-    lookback: int | None = Field(None, ge=1)
-    skip: int = Field(21, ge=0)
+    lookback: int | None = Field(None, ge=1, le=MAX_WINDOW)
+    skip: int = Field(21, ge=0, le=MAX_WINDOW)
     target: float = Field(0.10, gt=0)
-    vol_window: int = Field(60, ge=2)
+    vol_window: int = Field(60, ge=2, le=MAX_WINDOW)
     cost_bps: float = Field(2.0, ge=0)
     by: Bucket = "month"
-    min_years: int = Field(3, ge=1)
-    depth: int = Field(1, ge=1)
+    min_years: int = Field(3, ge=1, le=200)
+    depth: BodyDepth = 1
     include_daily: bool = False
 
 
@@ -90,13 +108,13 @@ class SweepBody(BaseModel):
     """``POST /v1/sweep``: :func:`~commodities_quant.services.sweep_run` arguments."""
 
     assets: list[str] = Field(min_length=1, max_length=1000)
-    lookbacks: list[int] = Field([63, 126, 252], min_length=1)
-    skips: list[int] = Field([21], min_length=1)
-    vol_windows: list[int] = Field([60], min_length=1)
+    lookbacks: list[Rows] = Field([63, 126, 252], min_length=1)
+    skips: list[Annotated[int, Field(ge=0, le=MAX_WINDOW)]] = Field([21], min_length=1)
+    vol_windows: list[Annotated[int, Field(ge=2, le=MAX_WINDOW)]] = Field([60], min_length=1)
     target: float = Field(0.10, gt=0)
     cost_bps: float = Field(2.0, ge=0)
     device: Device = None
-    depth: int = Field(1, ge=1)
+    depth: BodyDepth = 1
 
     @model_validator(mode="after")
     def _combinations(self) -> SweepBody:
@@ -131,10 +149,10 @@ class PriceBody(BaseModel):
 class QuoteRow(BaseModel):
     """One option quote (:data:`~commodities_quant.options.QUOTE_COLUMNS`, optional ``forward`` and ``rate``)."""
 
-    base_date: dt.date
+    base_date: BodyDate
     underlying: str
     contract: str
-    expiry: dt.date
+    expiry: BodyDate
     strike: float
     kind: str
     price: float
@@ -171,7 +189,7 @@ class PositionRow(BaseModel):
     underlying: str
     kind: str
     strike: float | None = None
-    expiry: dt.date | None = None
+    expiry: BodyDate | None = None
     quantity: float
     forward: float
     vol: float | None = None
@@ -184,11 +202,11 @@ class RiskBody(BaseModel):
     portfolio: list[PositionRow] = Field(min_length=1, max_length=MAX_PORTFOLIO_ROWS)
     method: Literal["all", "historical", "parametric", "mc"] = "all"
     level: float = Field(0.99, gt=0, lt=1)
-    horizon: int = Field(1, ge=1)
-    window: int = Field(500, ge=2)
+    horizon: int = Field(1, ge=1, le=MAX_HORIZON)
+    window: int = Field(500, ge=2, le=MAX_WINDOW)
     paths: int = Field(100_000, ge=1, le=MAX_PATHS)
     seed: int = Field(0, ge=0)
-    as_of: dt.date | None = None
+    as_of: BodyDate | None = None
     device: Device = None
 
 
@@ -297,7 +315,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             device = "gpu" if array_module(cfg.device).__name__ == "cupy" else "cpu"
         except BackendError:
             device = "cpu"
-        return {"status": "ok", "version": __version__, "device": device}
+        return {"status": "ok", "version": __version__, "device": device, "gpu_available": gpu_available()}
 
     @app.get("/v1/instruments")
     def instruments() -> dict[str, Any]:
@@ -413,7 +431,7 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
         if body.grid is not None:
             k = np.asarray(body.grid.k, dtype=float)[None, :]
             t = np.asarray(body.grid.t, dtype=float)[:, None]
-            out["grid"] = {"k": body.grid.k, "t": body.grid.t}
+            out["grid"] = jsonable({"k": body.grid.k, "t": body.grid.t})
             out["vols"] = jsonable(np.asarray(vs.vol(k, t)))
         return out
 

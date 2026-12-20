@@ -594,7 +594,9 @@ def risk_command(
 
 @app.command("serve")
 def serve_command(
-    port: Annotated[int, typer.Option(help="Port on 127.0.0.1 (the server never binds another address).")] = 8765,
+    port: Annotated[
+        int, typer.Option(min=1, max=65535, help="Port on 127.0.0.1 (the server never binds another address).")
+    ] = 8765,
     config: Config = None,
 ) -> None:
     """Serve the HTTP API on 127.0.0.1 (needs the ``api`` extra); Ctrl+C stops it."""

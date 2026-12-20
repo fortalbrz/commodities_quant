@@ -405,3 +405,88 @@ def test_concurrent_requests_identical(client, seeded) -> None:
     with ThreadPoolExecutor(max_workers=8) as pool:
         concurrent = list(pool.map(lambda c: client.post(c[0], json=c[1]).json(), calls))
     assert concurrent == sequential
+
+
+# --- final review fixes -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "params"),
+    [
+        ("/v1/continuous/ZS", {"depth": 1000}),
+        ("/v1/continuous/ZS", {"depth": 10**20}),
+        ("/v1/carry/ZS", {"near": 500, "far": 1000}),
+        ("/v1/carry/ZS", {"far": 10**20}),
+        ("/v1/spreads/crush/series", {"depth": 1000}),
+        ("/v1/seasonal/crush", {"depth": 1000}),
+    ],
+)
+def test_unbounded_depth_422(client, path, params) -> None:
+    assert client.get(path, params=params).status_code == 422
+
+
+def _risk_rows() -> list[dict]:
+    from tests.test_services import _portfolio
+
+    return api.to_records(_portfolio())
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/v1/backtest", {"signal": "momentum", "assets": ["ZS"], "lookback": 10**30}),
+        ("/v1/backtest", {"signal": "momentum", "assets": ["ZS"], "vol_window": 10**30}),
+        ("/v1/backtest", {"signal": "momentum", "assets": ["ZS"], "depth": 1000}),
+        ("/v1/sweep", {"assets": ["ZS"], "lookbacks": [10**30]}),
+        ("/v1/sweep", {"assets": ["ZS"], "skips": [-1]}),
+        ("/v1/sweep", {"assets": ["ZS"], "depth": 1000}),
+        ("/v1/risk", {"portfolio": "ROWS", "horizon": 10**30}),
+        ("/v1/risk", {"portfolio": "ROWS", "window": 10**30}),
+        ("/v1/risk", {"portfolio": "ROWS", "as_of": "0001-01-01"}),
+    ],
+)
+def test_huge_or_out_of_range_body_422(client, path, body) -> None:
+    if body.get("portfolio") == "ROWS":
+        body |= {"portfolio": _risk_rows()}
+    response = client.post(path, json=body)
+    assert response.status_code == 422, response.text
+
+
+def test_out_of_range_dates_422(client, seeded) -> None:
+    quote = _quote_rows(seeded)[0]
+    assert client.post("/v1/options/iv", json={"quotes": [quote | {"base_date": "0001-01-01"}]}).status_code == 422
+    for expiry in ("9999-12-31", "2300-01-01", "1600-01-01"):
+        rows = _risk_rows()
+        rows[1] |= {"expiry": expiry}
+        assert client.post("/v1/risk", json={"portfolio": rows}).status_code == 422, expiry
+
+
+def test_backtest_without_priced_rows_is_empty(client, seeded) -> None:
+    run = services.backtest_run(seeded, "momentum", ["ZS"], lookback=21, skip=5, depth=10)  # 3 contracts stored
+    assert (run.result, run.stats, run.assets) == (None, None, [])
+    out = client.post(
+        "/v1/backtest", json={"signal": "momentum", "assets": ["ZS"], "lookback": 21, "skip": 5, "depth": 10}
+    )
+    assert out.status_code == 200
+    assert out.json()["stats"] is None
+    cfg = seeded.data_dir.parent / "config.toml"
+    result = CliRunner().invoke(
+        cli.app,
+        ["backtest", "momentum", "ZS", "--lookback", "21", "--skip", "5", "--depth", "10", "--config", str(cfg)],
+    )
+    assert result.exit_code == 1
+    assert "no data for any asset" in result.output
+
+
+def test_health_reports_gpu_available(client) -> None:
+    from commodities_quant import gpu_available
+
+    assert client.get("/v1/health").json()["gpu_available"] is gpu_available()
+
+
+def test_serve_port_out_of_range_exit_2(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(api.uvicorn, "run", lambda app, **kw: (_ for _ in ()).throw(AssertionError("must not serve")))
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('data_dir = "data"\n', encoding="utf-8")
+    for port in ("70000", "0", "-1"):
+        assert CliRunner().invoke(cli.app, ["serve", "--port", port, "--config", str(cfg)]).exit_code == 2

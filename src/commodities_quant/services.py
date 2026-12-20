@@ -492,6 +492,8 @@ def backtest_run(
     if not data.frames:
         return BacktestRun(None, None, [], data.skipped)
     panel = asset_panel(data.frames)
+    if panel.pnl.empty:  # series exist but no row has a price (e.g. a depth beyond the stored contracts)
+        return BacktestRun(None, None, [], data.skipped)
     window = lookback if lookback is not None else DEFAULT_LOOKBACK[name]
     score = _score(name, panel, data.yields, window, skip, by, min_years)
     positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)

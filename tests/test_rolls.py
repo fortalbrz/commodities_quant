@@ -120,3 +120,21 @@ def test_long_lead_roll_has_enough_contracts(instruments) -> None:  # final revi
         sched = roll_schedule(zs, D(2027, 1, 1), D(2027, 12, 31), depth=3)
         assert sched.iloc[0]["start"] <= D(2027, 1, 1)
         assert sched.iloc[-1]["roll_date"] >= D(2027, 12, 31)
+
+
+def test_depth_beyond_max_is_a_contract_error() -> None:
+    # final review M5: an unbounded depth grew the contract list without limit (and wrapped two-digit years)
+    from commodities_quant.errors import ContractError
+    from commodities_quant.instruments import load_instruments
+    from commodities_quant.rolls import MAX_DEPTH, held_contract, held_contracts, roll_schedule
+
+    spec = load_instruments()["ZS"]
+    day = dt.date(2026, 12, 8)
+    assert held_contract(spec, day, MAX_DEPTH)
+    for call in (
+        lambda: held_contract(spec, day, MAX_DEPTH + 1),
+        lambda: held_contracts(spec, [day], 10**20),
+        lambda: roll_schedule(spec, day, day, MAX_DEPTH + 1),
+    ):
+        with pytest.raises(ContractError, match="depth"):
+            call()

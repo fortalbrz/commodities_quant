@@ -324,7 +324,7 @@ api.HOST = "127.0.0.1", api.DEFAULT_PORT = 8765; api.to_records(frame), api.json
 <http_api>
 commodities-quant serve [--port 8765] [--config F]   binds 127.0.0.1 only; docs at /docs; 2 without the api extra,
   1 when the port cannot be bound. Request bodies are JSON; rows travel in the body, never as server paths.
-GET  /v1/health                         {status, version, device}
+GET  /v1/health                         {status, version, device, gpu_available}
 GET  /v1/instruments | /v1/spreads      {instruments: [...]} | {spreads: [...]}
 GET  /v1/history/{root}?start&end       {root, unit, currency, rows}
 GET  /v1/curves/{root}?date&backfilled  {root, base_date, unit, currency, rows}   exact date; 404 when none
@@ -348,7 +348,8 @@ Responses: frames as records, dates ISO, NaN / inf -> null (NaN accepted in requ
 Errors {error: <type>, detail}: 400 ConfigError / UnitError / ContractError / BackendError; 404 DataNotFoundError;
   422 ValidationError (bad query or body, limits); 501 DependencyError; 500 InternalError "internal error" (logged).
 Limits (422 beyond): 10^6 option elements or quotes, 10^7 paths, 10^4 sweep combinations, 10^4 portfolio rows,
-  1000 assets or grid points per axis.
+  1000 assets or grid points per axis; depth / near / far 1..36 (rolls.MAX_DEPTH); windows, lookbacks and skips
+  <= 10,000 rows; horizon <= 1,000 days; request dates 1900-01-01..2200-12-31.
 </http_api>
 
 <cli>
@@ -402,7 +403,7 @@ CommoditiesQuantError: base of everything raised by the package.
   ConfigError: invalid config.toml / instrument table, unknown provider or provider options, no providers for a root.
     UnitError: unknown unit, conversion across dimensions or currencies.
   ContractError (also ValueError): malformed contract code, unknown root, code of another root, backfill disabled,
-    depth < 1, near/far out of order, a fixed spread package of the wrong length or root.
+    depth outside 1..36 (rolls.MAX_DEPTH), near/far out of order, a fixed spread package of the wrong length or root.
   ConfigError (M4): bad option quotes or portfolio file, VaR level outside (0, 1), n_paths < 1, an option without
     a vol, a book in several currencies, a surface over several dates.
   DependencyError (also ImportError): an optional extra (e.g. stats, api) is not installed.
