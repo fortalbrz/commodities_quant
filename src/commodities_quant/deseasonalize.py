@@ -262,3 +262,65 @@ def by_month(source: HarmonicFit | pd.DataFrame) -> pd.DataFrame:
         source = seasonal_at(source, _ONE_YEAR)
     table = source.groupby(pd.DatetimeIndex(source.index).month).mean()
     return table.reindex(range(1, 13)).rename_axis("month")
+
+
+def expanding_harmonic(
+    frame: pd.DataFrame | pd.Series,
+    harmonics: int = 2,
+    min_years: float = 3.0,
+    on: str = "differences",
+    device: str | None = None,
+) -> pd.DataFrame:
+    """Harmonic seasonal on each date from the rows strictly before it (no look-ahead; for signals).
+
+    The per-row cross-products of the regression are summed cumulatively and shifted by one row, so the coefficients
+    used on a date never see that date or anything later. The number of harmonics is fixed (a BIC choice per date
+    would make the series jump).
+
+    Args:
+        frame: Levels on a DatetimeIndex, one column per series; NaN allowed.
+        harmonics: Number of harmonics.
+        min_years: NaN until the rows used span this many years.
+        on: ``differences`` (default) or ``levels``.
+        device: As :func:`harmonic_seasonal`.
+
+    Returns:
+        The seasonal per column on every input date; NaN before enough history.
+
+    Raises:
+        ConfigError: An unknown ``on``, ``harmonics`` outside 1..12, or a non-datetime index.
+    """
+    if on not in ON:
+        raise ConfigError(f"on must be one of {', '.join(ON)}, got {on!r}")
+    k = _check(on, harmonics, harmonics)
+    data = _as_frame(frame)
+    values = data.to_numpy()
+    years = calendar_years(pd.DatetimeIndex(data.index))
+    waves = _harmonics(years, k)
+    n, c = values.shape
+    p = 2 * k + 1
+    xp = array_module(_device(device))
+    size = max(1, DESEASON_MAX_BYTES // (8 * n * (3 * p * p + 3 * p + 4)))
+    out = np.full((n, c), np.nan)
+    for a in range(0, c, size):
+        x, y, rows = _design(values[:, a : a + size], years, waves, on)
+        xd, yd = xp.asarray(x), xp.asarray(y)
+        xtx = xp.cumsum(xd[..., :, None] * xd[..., None, :], axis=1)  # (c, n, p, p): rows up to t
+        xty = xp.cumsum(xd * yd[..., None], axis=1)
+        count = np.cumsum(rows, axis=1)
+        position = np.where(rows, np.arange(n), -1)
+        last = np.maximum.accumulate(position, axis=1)
+        first_obs = np.argmax(np.isfinite(values[:, a : a + size]).T, axis=1)
+        # on date t use rows up to t - 1
+        used_last = np.concatenate([np.full((len(rows), 1), -1), last[:, :-1]], axis=1)
+        used_count = np.concatenate([np.zeros((len(rows), 1), dtype=int), count[:, :-1]], axis=1)
+        span = np.where(used_last >= 0, years[np.maximum(used_last, 0)] - years[first_obs][:, None], 0.0)
+        ok = (span >= min_years) & (used_count > 2 * p)
+        a_mat = xp.concatenate([xp.broadcast_to(xp.eye(p), (len(rows), 1, p, p)), xtx[:, :-1]], axis=1)
+        b_vec = xp.concatenate([xp.zeros((len(rows), 1, p)), xty[:, :-1]], axis=1)
+        okd = xp.asarray(ok)
+        a_mat = xp.where(okd[..., None, None], a_mat, xp.eye(p))
+        coef = to_numpy(xp.linalg.solve(a_mat, b_vec[..., None]))[..., 0]  # (c, n, p)
+        seasonal = np.einsum("cnk,nk->cn", coef[..., 1:], waves)
+        out[:, a : a + size] = np.where(ok, seasonal, np.nan).T
+    return pd.DataFrame(out, index=data.index, columns=data.columns)

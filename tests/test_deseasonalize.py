@@ -140,3 +140,43 @@ def test_gpu_equals_cpu() -> None:
     cpu = deseasonalize.harmonic_seasonal(frame, device="cpu")
     gpu = deseasonalize.harmonic_seasonal(frame, device="gpu")
     np.testing.assert_allclose(gpu.coef, cpu.coef, rtol=1e-9, atol=1e-13)
+
+
+# --- expanding (no look-ahead) ------------------------------------------------------------------------------------
+
+
+def test_expanding_no_lookahead() -> None:
+    frame = _planted(seed=6).to_frame()
+    cut = frame.index[900]
+    base = deseasonalize.expanding_harmonic(frame)
+    noisy = frame.copy()
+    noisy.loc[noisy.index > cut, "x"] = np.random.default_rng(1).standard_normal(int((noisy.index > cut).sum()))
+    altered = deseasonalize.expanding_harmonic(noisy)
+    dropped = deseasonalize.expanding_harmonic(frame.loc[:cut])
+    np.testing.assert_array_equal(altered.loc[:cut, "x"], base.loc[:cut, "x"])
+    np.testing.assert_allclose(dropped["x"], base.loc[:cut, "x"], rtol=0, atol=1e-12)
+    assert base.loc[:cut, "x"].notna().any()
+
+
+def test_expanding_converges_to_full() -> None:
+    frame = _planted(seed=7).to_frame()
+    expanding = deseasonalize.expanding_harmonic(frame)
+    full = deseasonalize.harmonic_seasonal(frame.iloc[:-1], harmonics=2)
+    last = deseasonalize.seasonal_at(full, pd.DatetimeIndex(frame.index[-1:]))
+    assert expanding["x"].iloc[-1] == pytest.approx(float(last["x"].iloc[0]), abs=1e-8)
+
+
+def test_expanding_chunk_invariant(monkeypatch) -> None:
+    frame = pd.concat([_planted(seed=s).rename(f"c{s}") for s in range(3)], axis=1)
+    full = deseasonalize.expanding_harmonic(frame)
+    monkeypatch.setattr(deseasonalize, "DESEASON_MAX_BYTES", 2**16)
+    pd.testing.assert_frame_equal(deseasonalize.expanding_harmonic(frame), full, atol=1e-12, rtol=0)
+
+
+def test_expanding_nan_before_min_years() -> None:
+    frame = _planted(seed=8).to_frame()
+    out = deseasonalize.expanding_harmonic(frame, min_years=3.0)
+    first = out["x"].first_valid_index()
+    assert first is not None
+    assert (first - frame.index[0]).days >= 3 * 365
+    assert out.loc[: frame.index[0] + pd.Timedelta(days=3 * 365 - 5), "x"].isna().all()
