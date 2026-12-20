@@ -136,3 +136,10 @@ def test_force_color_keeps_the_pipe_layout(monkeypatch, capsys) -> None:
     assert sum("long_column_name_13" in line for line in captured.out.splitlines()) == 1
     assert "working" not in captured.err
     _ui._STDERR.clear()
+
+
+def test_nullable_dtype_missing_values_render_as_nan() -> None:  # post-merge review of cli-rich
+    frame = pd.DataFrame({"x": pd.array([1.5, pd.NA], dtype="Float64"), "n": pd.array([pd.NA, 2], dtype="Int64")})
+    text = _render(_ui.table(frame))
+    assert text.count("nan") == 2
+    assert "<NA>" not in text

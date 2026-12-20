@@ -316,13 +316,56 @@ CELLS = [
     print("ok:", res.ok, res.error)
     res.curve
     """),
+    md("""
+    The same market at several base dates, each point one listed contract at its maturity. `latest_curve` walks back
+    up to five days when the exact date has no print (a holiday).
+    """),
     code("""
+    # Curves of the same market at different base dates (each point = one listed contract at its maturity)
+    last = seed["base_date"].max().date()
     fig = go.Figure()
-    for i, when in enumerate(["2025-12-05", "2026-06-05", "2026-12-07"]):
-        curve = service.get_curve(pd.Timestamp(when).date(), n=12).curve
-        fig.add_scatter(x=curve["maturity"], y=curve["last_price"], mode="lines+markers", name=when)
-    fig.update_layout(title="ZS forward curves on three dates", xaxis_title="maturity", yaxis_title=ZS.unit)
+    for i, (label, back) in enumerate(
+        [("latest", 0), ("1 month ago", 30), ("3 months ago", 91), ("6 months ago", 182), ("12 months ago", 365)]
+    ):
+        res = service.latest_curve(last - dt.timedelta(days=back), n=12, max_lookback=5)
+        if not res.ok:
+            continue
+        curve = res.curve
+        fig.add_trace(go.Scatter(
+            x=curve["maturity"], y=curve["last_price"], mode="lines+markers", name=label,
+            line=dict(width=2.5, color=COLORS[i]), customdata=curve["contract"],
+            hovertemplate="%{customdata} (%{x|%b %Y})<br>%{y:,.2f} " + ZS.unit + "<extra>" + label + "</extra>",
+        ))
+    fig.update_layout(title="ZS futures curve at several base dates", xaxis_title="Contract maturity",
+                      yaxis_title=f"Settlement / close ({ZS.unit})", hovermode="closest")
     show(fig)
+    """),
+    md("""
+    `build_history` stacks the curves of a whole range. Its `position` is the rank of the contract in the **true**
+    listing of that date (1 = front), so a contract missing from the stored file leaves a gap (NaN, never filled)
+    instead of shifting the others.
+    """),
+    code("""
+    # Term-structure surface: base date x curve position x price (weekly sample keeps the figure light)
+    hist = service.build_history(seed["base_date"].min().date(), last, n=12)
+    print(hist.shape, "| identical to the stored file:", hist.equals(seed))
+    hist["position"] = [
+        listed_contracts(d.date(), 12, ZS).index(c) + 1 for d, c in zip(hist["base_date"], hist["contract"])
+    ]
+    weekly = hist[hist["base_date"].dt.day_of_week == 2]  # Wednesdays
+    surface = weekly.pivot(index="position", columns="base_date", values="last_price").reindex(range(1, 13))
+    fig = go.Figure(go.Surface(
+        x=surface.columns, y=surface.index, z=surface.values, colorscale="Blues", connectgaps=False,
+        colorbar=dict(title=ZS.unit, thickness=14),
+        hovertemplate="%{x|%Y-%m-%d}<br>position %{y}<br>%{z:,.2f} " + ZS.unit + "<extra></extra>",
+    ))
+    fig.update_layout(
+        title="ZS term-structure surface (stored history, Wednesdays)",
+        scene=dict(xaxis_title="Base date", yaxis_title="Curve position (1 = front)", zaxis_title=f"Price ({ZS.unit})",
+                   camera=dict(eye=dict(x=1.6, y=-1.6, z=0.8))),
+    )
+    show(fig, height=560)
+    print(f"gaps (stored file lacks the contract): {int(surface.isna().sum().sum())} of {surface.size} cells")
     """),
     # ---------------------------------------------------------------------------------------------------------------
     md("""
