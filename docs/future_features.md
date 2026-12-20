@@ -15,7 +15,7 @@ mostly selection luck.
 - Purged and embargoed walk-forward cross-validation.
 - Bootstrap confidence intervals on Sharpe and drawdown.
 
-## 2. Commodity-specific data and signals
+## 2. Commodity-specific data and signals — done in 0.1.1 (offline: data enter as files; no fetchers)
 
 Signals today are price-only (momentum, carry, value, seasonal). The literature's commodity factors also use:
 

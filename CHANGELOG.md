@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Commodity-specific signals**: curve factors (slope, curvature, whole-curve carry) and basis-momentum, skewness and
+  idiosyncratic-volatility factors, a Carver-style trend ensemble (EWMAC speeds, expanding forecast scalars, forecast
+  diversification multiplier), a Gaussian HMM (EM in NumPy, forward-filtered) and a CUSUM detector (`regime`), a ridge
+  signal with purged walk-forward (`ml`), and COT / fundamentals / weather loaders and signals aligned as of their
+  release date (`exogenous`; nothing is downloaded). `backtest_run`, the `backtest` command and `POST /v1/backtest`
+  accept `skewness`, `idio_vol` and `trend`. Notebook `11_commodity_signals.ipynb` (`make nb-11`), eleven figures.
 - **Validation of backtests** (`commodities_quant.validation`): probabilistic and deflated Sharpe ratio, minimum track
   record, Bonferroni / Holm / BH / BHY adjusted p-values and the Harvey-Liu-Zhu haircut and hurdle, White's Reality
   Check and Hansen's SPA on a stationary bootstrap, bootstrap intervals of Sharpe and max drawdown, the probability of

@@ -76,6 +76,16 @@ ensemble Sharpe, a planted predictor gives a positive OOS IC while pure noise gi
 means and variances of a simulated two-state series and its filtered probabilities use no future rows; CUSUM flags a
 planted level shift within a bounded delay; determinism; service / CLI / API equal the library.
 
+## Changes made while building
+
+- The forecast scalars are the expanding pooled mean of `|rule|` (target 10), not Carver's fixed table: no look-ahead
+  and no hard-coded constants.
+- `backtest_run` / CLI / API accept the panel-only signals (`skewness`, `idio_vol`, `trend`). Curve factors,
+  basis-momentum, ML and exogenous signals are library calls: their inputs are not in `asset_frames`.
+- The ENSO regime is confirmed only after `min_run` periods (no look-ahead), so it lags the raw index on purpose.
+- On the shipped seed only soybeans have a long series: `idio_vol` and `trend` return NaN there (logged); the notebook
+  says so.
+
 ## Decisions taken by default
 
 1. Offline only (data as files), no fetchers. 2. In-house HMM/ridge in NumPy. 3. FDM from expanding pooled
