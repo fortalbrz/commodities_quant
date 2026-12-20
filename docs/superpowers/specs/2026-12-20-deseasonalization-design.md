@@ -95,8 +95,13 @@ model for seasonal commodity curves; it is CPU-only (sequential Kalman filter).
   seasonal per column), r2 (share of the variance of the differences or levels explained by the seasonal), nobs)`.
 - `seasonal_at(fit, dates)`: evaluate the fitted seasonal on any dates (e.g. a calendar grid for a plot or a table by
   month).
-- Batched: the design depends only on the dates, so all columns share it; per-column NaN masks are handled by
-  per-column normal equations `X'WX` (p × p, p = 2K + 1), solved in one batched call on `xp`.
+- Batched: per-column normal equations `X'X` (p × p, p = 2K + 1) solved in one batched call on `xp`. With
+  `on="differences"` each column is differenced against its own previous observed date, so the differenced design
+  differs by column; it is built per column on the shared date grid (the harmonic values per date are shared).
+
+**Minimum history.** `min_years=2.0` (calendar span of the column's observed rows): annual harmonics against a drift
+are not identified in less. A shorter column gives NaN and a log line. (All seed series are shorter: their CLI runs
+show the degenerate path; the ZS curve carries the real-data illustration.)
 
 **`expanding_harmonic(frame, harmonics=2, min_years=3, on="differences", device=None) -> DataFrame`**: the seasonal
 component on each date estimated from rows strictly before that date (cumulative sums of `X'WX` and `X'Wy` shifted by
@@ -120,7 +125,9 @@ df, reject_5. A `verdict`: "seasonal" when (2) and one other reject at 5 %, "not
 ### Part 2 — curves (`curve_seasonality.py`)
 
 Input everywhere: a curve history in the stored long format (`base_date, contract, maturity, last_price`) and the
-root's `ContractSpec` (for delivery months). Rows with a non-positive price are dropped (logged): curves are
+root's `ContractSpec`. The **delivery month comes from the contract code** (`parse_code`), not from the stored
+`maturity` (CLF27 matures in December 2026; it delivers in January). τ = (maturity − base_date) in years / 365.25,
+the maturity from the spec's expiry rule when the stored one is missing (as `backfill.py`). Rows with a non-positive price are dropped (logged): curves are
 log-priced.
 
 **Model.** `ln F(t, T_i) = L_t + S_t · τ_i + s(m_i) + e_ti`, with `τ_i` the time to maturity in years, `m_i` the
@@ -136,8 +143,10 @@ PremiumFit`**
   squares for the seasonal coefficients. Basis `months`: one dummy per listed delivery month (sum-to-zero contrast);
   basis `fourier`: `harmonics` pairs in the delivery month (`cos(2π k m / 12)`, `sin(...)`), smoother when months are
   many (energy: 12 listed months).
-- Output `PremiumFit(premium (Series by delivery month 1..12, NaN for unlisted months), se (cluster-robust by date),
-  basis, dates_used, dates_skipped, r2, nobs)`.
+- Output `PremiumFit(premium (Series by delivery month 1..12, NaN for unlisted months), se (Driscoll-Kraay), basis,
+  dates_used, dates_skipped, r2, nobs)`. Standard errors: scores summed within each date, then Newey-West across dates
+  with `se_lags` (default `floor(4 (D/100)^(2/9))`, D = dates used); `se_lags=0` is clustering by date. A contract's
+  residual persists from day to day, so date clustering alone would understate the errors several times.
 - Invariant to a constant added to all log prices of a date (absorbed by `L_t`), to multiplying a date's prices by a
   constant, and to the row order.
 
@@ -150,15 +159,20 @@ PremiumFit`**
 **`sorensen(history, spec, harmonics=2, max_contracts=8, max_tau=2.0) -> SorensenFit`** — Sørensen (2002) / Schwartz-
 Smith (2000) with a deterministic seasonal in the delivery date: `ln F(t,T) = e^{-κτ} χ_t + ξ_t + A(τ) + s(T) + ε`,
 χ an OU short-term factor, ξ a Brownian long-term factor with drift, A(τ) the closed form, s(T) Fourier in the
-delivery date; all contracts with `τ ≤ max_tau` (the nearest `max_contracts` per date) observed with independent
-errors of one common variance per position; statsmodels `MLEModel` with a time-varying design (τ changes every day),
+delivery month; all contracts with `τ ≤ max_tau` (the nearest `max_contracts` per date, position j = the j-th listed
+live contract, NaN when not priced) observed with independent errors, one variance per position (diagonal
+observation covariance; the near contract is noisier); statsmodels `MLEModel` with a time-varying design (τ changes every day),
 missing contracts as NaN. Output: parameters with standard errors, the seasonal premium by delivery month, filtered
 χ and ξ, log-likelihood, convergence flag. Non-convergence → NaN parameters and a log line, never an exception.
 
-**`seasonal_pca(history, spec, premium, positions=6, n_components=3) -> PcaResult`** — constant-position log
-returns (position j = j-th nearest contract, returns within the same contract only, never across a roll) of the
-deseasonalized prices; PCA of their correlation matrix; loadings, explained variance. Shows that the first three
-components are level, slope and curvature once the seasonal is removed.
+**`seasonal_pca(history, spec, premium, tenors=6, max_tau=2.0, n_components=3) -> PcaResult`** — PCA of daily
+log changes on a **constant-maturity grid**: `tenors` points evenly spaced in `(0, max_tau]`; on each date each point is
+interpolated linearly in τ between that date's contracts (no extrapolation: NaN outside the date's range), from
+`ln F - s(m)` (deseasonalized) and from `ln F` (raw). A fixed-τ point moves through delivery months over time, so this
+is where the seasonal contaminates the raw PCA. Changes are taken between consecutive dates on the same grid point;
+interpolation never mixes dates. PCA of the correlation matrix of the complete rows; loadings, explained variance, for
+both the raw and the deseasonalized grid. (Builder check: constant-*position* returns within one contract are
+identical before and after removing a constant s(m), so that version would show nothing.)
 
 ### Interfaces
 
@@ -209,6 +223,11 @@ for the annual seasonal of a series — illustrative only); CLI and API calls; d
 | 10 | Seasonality verdict: harmonic Wald and one other test reject → "seasonal" | Confirmatory, like M6's unit-root verdict | Conservative |
 | 11 | Seed data illustrative only; synthetic data carries the validation | ZS has 2 years, CL 1 year | Real-data claims wait for longer history |
 | 12 | Stacked branch `feat/m7-deseasonalization` on `feat/m6-relationships` | M6 (PR #10) is not merged yet | Rebase work if M6 changes in review |
+| 13 | Seasonal PCA on a constant-maturity grid (interpolated in τ within each date), raw and deseasonalized (builder check) | Constant-position returns are unchanged by a constant s(m) | Interpolation smooths the near end |
+| 14 | Curve premium standard errors Driscoll-Kraay (`se_lags`, 0 = date clusters) (builder check) | Residuals persist across days | Bandwidth rule of thumb |
+| 15 | Sørensen: one measurement variance per position (builder check) | Literature practice; the near contract is noisier | 8 variance parameters; slower on short histories |
+| 16 | Series need `min_years = 2` of calendar span; seed series show the NaN path (builder check) | Annual harmonics are not identified in less | No real-data series demo until history grows |
+| 17 | Delivery month from the contract code; τ from the stored maturity (expiry rule if missing) (builder check) | Stored maturity month differs from the delivery month (CL, SJC) | None |
 
 ## Left to the builder
 
