@@ -92,6 +92,22 @@ Positions are `vol_target(ts_sign(score), panel)` or `vol_target(cs_rank(risk_ad
   barrels...); `forward` is today's price of the position's contract; options need `strike`, `expiry` and (on the
   command line) `vol`. Any bad row is a `ConfigError`: a portfolio is configuration.
 
+## Relationships between series
+- Lead-lag runs on returns (roots `log1p(ret)`, spreads `pnl`); unit roots and cointegration on levels (roots
+  `log(ratio_adjusted)`, spreads `difference_adjusted`, never logged). `services.relationship_series` builds both.
+- A positive lag k means x leads y by k rows. Lags count rows of the common dates: with gaps in the data a row is not
+  a session. Hayashi-Yoshida keeps each series' own dates.
+- Stored levels are anchored at their last row, so appended data shifts every earlier level by a constant. Keep an
+  intercept (`trend` c / ct, `det_order` 0 / 1): the services, CLI and API offer nothing else, and
+  `tests/test_services.py::test_levels_invariant_to_appended_data` pins it across a roll.
+- Related commodities share their volatility clustering. Lead-lag p-values therefore use a robust per-lag statistic
+  (`Σ a b / √Σ a² b²`) and Granger an HC1 covariance; `r √n` and the plain F test reject a no-lead-lag null several
+  times too often in that case (`tests/test_leadlag.py::test_pvalues_robust_to_shared_volatility`).
+- Report the Johansen rank from the bootstrap. The asymptotic critical values over-reject a true rank even in long
+  samples (no drift in the levels with `det_order` 0; much more with `det_order` 1), so `bootstrap=0` logs a warning.
+- Too few rows (also for the lags), a constant or a collinear input give NaN and one warning; only a request that
+  cannot be interpreted raises `ConfigError`. `LEADLAG_GPU_PAYS` and `JOHANSEN_GPU_PAYS` stay False until benchmarked on an idle GPU.
+
 ## GPU
 - `uv sync --all-extras` installs CuPy (`gpu` extra, CUDA 13). Check: `uv run python -c "import commodities_quant as cq; print(cq.gpu_available())"`.
 - Tests: GPU parity tests run when a device is usable and skip otherwise; the CPU fallback is always tested with fakes.

@@ -755,7 +755,7 @@ def test_risk_missing_history_exit_1(cfg, data, tmp_path):
 def test_help_panels():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    for panel in ("Data", "Curves and spreads", "Research", "Options and risk", "Server"):
+    for panel in ("Data", "Curves and spreads", "Research", "Statistics", "Options and risk", "Server"):
         assert panel in result.stdout
     for command in ("fetch", "backfill", "show", "instruments", "continuous", "carry", "spread", "spreads",
                     "seasonal", "backtest", "sweep", "iv", "risk", "serve"):  # fmt: skip
@@ -790,3 +790,82 @@ def test_risk_table_and_notes(cfg, data, tmp_path):
     header = next(line for line in result.stdout.splitlines() if "method" in line)
     assert all(word in header for word in ("VaR", "ES", "scenarios"))
     assert "historical: needs at least 100" in result.stdout  # the note under the table, never inside a cell
+
+
+# --- relationships (M6) -------------------------------------------------------------------------------------------
+
+
+def _stats_call(tmp_path: Path, *args: str):
+    return runner.invoke(app, [*args, "--config", str(tmp_path / "config.toml")])
+
+
+def test_leadlag_command(seeded, tmp_path):
+    result = _stats_call(tmp_path, "leadlag", "ZS", "ZM", "--max-lag", "5")
+    assert result.exit_code == 0, result.output
+    for word in ("best lag", "Hayashi-Yoshida", "Granger", "ZS leads"):
+        assert word in result.stdout, word
+
+
+def test_coint_command(seeded, tmp_path):
+    result = _stats_call(tmp_path, "coint", "ZS", "ZM", "--bootstrap", "19", "--lags", "1", "--device", "cpu")
+    assert result.exit_code == 0, result.output
+    for word in ("trace", "rank", "Hedge ratio", "half-life", "Engle-Granger", "Phillips-Ouliaris"):
+        assert word in result.stdout, word
+    three = _stats_call(tmp_path, "coint", "ZS", "ZM", "crush", "--bootstrap", "0", "--hedge", "ols")
+    assert three.exit_code == 0, three.output
+    assert "Engle-Granger" not in three.stdout
+
+
+def test_unitroot_command(seeded, tmp_path):
+    result = _stats_call(tmp_path, "unitroot", "ZS", "--on", "returns", "--trend", "ct")
+    assert result.exit_code == 0, result.output
+    for word in ("verdict", "adf", "kpss", "stationary"):
+        assert word in result.stdout, word
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("leadlag", "ZS", "ZM", "--max-lag", "0"),
+        ("leadlag", "ZS", "ZS"),
+        ("leadlag", "ZS", "QQ"),
+        ("coint", "ZS"),
+        ("coint", "ZS", "ZM", "--det-order", "-1"),
+        ("coint", "ZS", "ZM", "--hedge", "nope"),
+        ("coint", "ZS", "ZM", "--bootstrap", "10000"),
+        ("unitroot", "ZS", "--trend", "n"),
+        ("unitroot", "ZS", "--on", "prices"),
+        ("unitroot", "QQ"),
+        ("coint", "ZS", "ZM", "--device", "bogus"),
+        ("leadlag", "ZS", "ZM", "--device", "bogus"),
+    ],
+)
+def test_relationship_bad_options_exit_2(seeded, tmp_path, args):
+    result = _stats_call(tmp_path, *args)
+    assert result.exit_code == 2, result.output
+    assert "Traceback" not in result.output
+    assert "No such command" not in result.output
+
+
+@pytest.mark.parametrize("args", [("leadlag", "ZS", "GC"), ("coint", "ZS", "GC"), ("unitroot", "CL")])
+def test_relationship_missing_data_exit_1(seeded, tmp_path, args):
+    result = _stats_call(tmp_path, *args)
+    assert result.exit_code == 1, result.output
+    assert args[-1] in result.output
+
+
+def test_relationship_missing_extra_exit_2(seeded, tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "arch.unitroot", None)
+    result = _stats_call(tmp_path, "unitroot", "ZS")
+    assert result.exit_code == 2
+    assert "commodities-quant[stats]" in result.output
+
+
+def test_relationship_piped_output_plain(seeded, tmp_path):
+    for args in (("leadlag", "ZS", "ZM"), ("coint", "ZS", "ZM", "--bootstrap", "0"), ("unitroot", "ZM")):
+        result = _stats_call(tmp_path, *args)
+        assert result.exit_code == 0, (args, result.output)
+        assert "\x1b" not in result.output, args
+        assert "|" in result.stdout, args

@@ -35,7 +35,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 |---|---|---|
 | `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError` (→ `UnitError`), `ContractError`, `DataNotFoundError`, `DependencyError`. | M0, M1a, M2, M5 |
 | `backend.py` | `array_module(device)`, `gpu_available()`, `to_numpy()`; device precedence argument > `COMMODITIES_QUANT_DEVICE` > `auto`. | M0 |
-| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`, `iv`, `risk`, `serve`; argument parsing and printing over `services`. | M1a, M1b, M2, M3, M4, M5 |
+| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`, `iv`, `risk`, `leadlag`, `coint`, `unitroot`, `serve`; argument parsing and printing over `services`. | M1a, M1b, M2, M3, M4, M5, M6 |
 | `config.py` | `Settings` (TOML + env): `data_dir`, `device`, provider options, instruments; `load_settings`. | M1a |
 | `calendars.py` | Exchange holiday calendars `us`, `b3`, `weekdays`. | M1a |
 | `contracts.py` | `ContractSpec`, parametric `ExpiryRule`, `RollRule`, `Mirror`, month codes, symbol templates, listing. | M1a, M1b |
@@ -63,9 +63,19 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `surface.py` | `VolSurface` (linear in k, linear in total variance across expiries), `vol_surface`, `arbitrage()`. | M4 |
 | `risk.py` | `Book`, `book`, `risk_returns`, `revalue`, `var_es`; historical, parametric and Monte Carlo VaR/ES. | M4 |
 | `services.py` | Orchestration shared by the CLI and the API: stored data by `Settings`, panels, risk dates; `DataNotFoundError` for absent stored data. | M5 |
-| `api.py` | FastAPI app on 127.0.0.1 (`api` extra): `/v1` routes over `services`, records JSON, error mapping, request limits. | M5 |
+| `api.py` | FastAPI app on 127.0.0.1 (`api` extra): `/v1` routes over `services`, records JSON, error mapping, request limits. | M5, M6 |
+| `leadlag.py` | Prewhitened cross-correlation with a robust (shared-volatility) Šidák p-value, lead-lag matrix (one matrix product per lag on `xp`), Hayashi-Yoshida, Granger, `var_order`. | M6 |
+| `unitroot.py` | `unit_root` (ADF, DF-GLS, PP, KPSS, Zivot-Andrews from `arch`) and `verdict`. | M6 |
+| `cointegration.py` | `hedge_ratio` (DOLS, FM-OLS, CCR, OLS, Johansen), `phillips_ouliaris`, `kalman_hedge`, `johansen` with a wild bootstrap batched on `xp`. | M6 |
 
 ## Decisions log
+- 2026-12-20 — Relationships (M6): statsmodels and `arch` (one new dependency of the `stats` extra) for the tests
+  whose p-values need published response surfaces; in-house NumPy/CuPy where neither does it well (prewhitened CCF
+  with a Šidák p-value, the lead-lag matrix, Hayashi-Yoshida, Johansen and its wild bootstrap, the Kalman hedge).
+  Johansen's statistics equal statsmodels' for one or more lagged differences; the level regressor is always the
+  previous row (statsmodels uses the current row when there are none). Stored series reach the interfaces only with
+  an intercept, so appended data, which shifts earlier levels by a constant, does not move an estimate. DOLS searches
+  at most n^(1/3) leads and lags: `arch`'s default overfits short samples.
 - 2026-12-20 — Interfaces (M5): one orchestration layer, `services.py`, under both shells; the CLI and the FastAPI
   app only translate arguments and results, so a number is the same from the library, the CLI and the API.
   `DataNotFoundError` (404 / exit 1) means only that stored data the call names is absent; a computation that has

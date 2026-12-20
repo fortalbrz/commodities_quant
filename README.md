@@ -10,11 +10,13 @@ product from free sources (Yahoo, B3), a generic constant-position backfill, rol
 series, roll yield, spreads with unit conversion (crush, crack, FOB premium, calendar), seasonal profiles,
 mean-reversion statistics, carry / momentum / value / seasonal signals, a point-in-time backtest with roll costs,
 performance statistics, GPU-batched parameter sweeps, Black-76 options with implied vols and surfaces, VaR / ES of
-futures-and-options books, a CLI and a local HTTP API. Walkthroughs:
+futures-and-options books, lead-lag, unit-root and cointegration statistics (Johansen with bootstrap p-values, efficient
+hedge ratios), a CLI and a local HTTP API. Walkthroughs:
 [`01_data_layer`](notebooks/01_data_layer.ipynb), [`02_rolls_and_carry`](notebooks/02_rolls_and_carry.ipynb),
 [`03_spreads_and_seasonality`](notebooks/03_spreads_and_seasonality.ipynb),
 [`04_signals_and_backtest`](notebooks/04_signals_and_backtest.ipynb),
-[`05_options_and_risk`](notebooks/05_options_and_risk.ipynb), [`06_http_api`](notebooks/06_http_api.ipynb).
+[`05_options_and_risk`](notebooks/05_options_and_risk.ipynb), [`06_http_api`](notebooks/06_http_api.ipynb),
+[`07_relationships`](notebooks/07_relationships.ipynb).
 
 ## Contents
 
@@ -38,7 +40,8 @@ futures-and-options books, a CLI and a local HTTP API. Walkthroughs:
 # Not on PyPI yet (0.1.0 is built and checked; publishing is pending): install from GitHub.
 uv add "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # core + CLI + stats + HTTP API
 uv add "commodities-quant[gpu] @ git+https://github.com/fortalbrz/commodities_quant"   # + CuPy (CUDA 13, driver >= 580)
-# extras: cli (typer + rich), stats (statsmodels: ADF, Engle-Granger), api (FastAPI + uvicorn), all (cli + stats + api), gpu
+# extras: cli (typer + rich), stats (statsmodels + arch: unit roots, cointegration, Granger), api (FastAPI + uvicorn),
+#         all (cli + stats + api), gpu
 ```
 
 ## Quick start
@@ -60,6 +63,9 @@ commodities-quant backtest momentum ZS ZC crush --lookback 252 --skip 21   # vol
 commodities-quant sweep momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # every combination, GPU-batched
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo
+commodities-quant leadlag ZS ZM               # who leads: prewhitened cross-correlation, Hayashi-Yoshida, Granger
+commodities-quant coint ZS ZM ZL              # Johansen (bootstrap p-values), hedge ratio, spread half-life
+commodities-quant unitroot ZS --on returns    # ADF, DF-GLS, PP, KPSS, Zivot-Andrews and a verdict
 ```
 
 On a terminal the command line prints coloured messages and boxed tables, groups `--help` into panels and shows a
@@ -173,7 +179,7 @@ curl -X POST http://127.0.0.1:8765/v1/options/price \
 
 GET `/v1/health`, `instruments`, `spreads`, `history/{root}`, `curves/{root}`, `continuous/{root}`, `carry/{root}`,
 `spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `sweep`, `options/price`, `options/iv`,
-`options/surface`, `risk`. Frames come back as records with ISO dates and `null` for NaN; errors are
+`options/surface`, `risk`, `leadlag`, `cointegration`, `unitroot`. Frames come back as records with ISO dates and `null` for NaN; errors are
 `{"error", "detail"}` with 400 / 404 (stored data absent) / 422 / 501 / 500. In Python, `create_app(settings)` returns
 the ASGI app (see [`06_http_api`](notebooks/06_http_api.ipynb)).
 

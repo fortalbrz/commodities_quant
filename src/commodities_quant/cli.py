@@ -11,6 +11,7 @@ import contextlib
 import datetime as dt
 import importlib
 import logging
+import math
 from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
@@ -45,6 +46,7 @@ app = typer.Typer(
 
 #: Help panels.
 DATA, CURVES, RESEARCH, RISK, SERVER = "Data", "Curves and spreads", "Research", "Options and risk", "Server"
+STATS = "Statistics"
 
 Root = Annotated[str, typer.Argument(help="Product root, e.g. ZS, KC, CL (case-insensitive).")]
 Config = Annotated[Path | None, typer.Option("--config", help="config.toml (default: discovery, see the docs).")]
@@ -542,6 +544,145 @@ def iv_command(
             "k": f"{atm['k']:+.3f}" if atm is not None else "", "quotes": len(group),
         })  # fmt: skip
     _ui.show(_ui.table(pd.DataFrame(rows), title="At-the-money vols"))
+
+
+def _relationship(call: Callable[[], Any], label: str) -> Any:
+    """Run a relationship service: unknown asset, bad option or device -> 2, missing extra -> 2, missing data -> 1."""
+    try:
+        with _ui.status(label):
+            return call()
+    except ContractError as exc:
+        _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
+    except (ConfigError, BackendError) as exc:
+        _fail(str(exc))
+    except DependencyError as exc:
+        _ui.error(str(exc), prefix=False)  # the message already says what to install
+        raise typer.Exit(2) from None
+    except DataNotFoundError as exc:
+        _ui.problem(f"{exc} (fetch the roots first)")
+        raise typer.Exit(1) from None
+
+
+def _num(value: float, fmt: str = "{:.4g}") -> str:
+    return "nan" if value is None or math.isnan(value) else fmt.format(value)
+
+
+@app.command("leadlag", rich_help_panel=STATS)
+def leadlag_command(
+    x: Annotated[str, typer.Argument(help="Candidate leader: root or spread.")],
+    y: Annotated[str, typer.Argument(help="The other root or spread.")],
+    max_lag: Annotated[int, typer.Option(help="Lags -max_lag..max_lag in rows (1..60).")] = 10,
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth of both series.")] = 1,
+    config: Config = None,
+) -> None:
+    """Lead-lag of two assets: prewhitened cross-correlation, Hayashi-Yoshida and Granger (positive lag: X leads)."""
+    settings = _settings(config)
+    run = _relationship(lambda: services.leadlag_run(settings, x, y, max_lag=max_lag, depth=depth), "lead-lag")
+    a, b = run.assets
+    _ui.info(f"{a} vs {b}: {run.n} common returns; a positive lag means {a} leads {b} by that many rows")
+    ccf, hy = run.ccf, run.hy
+    table = pd.DataFrame({
+        "method": ["CCF (prewhitened)", "Hayashi-Yoshida"],
+        "best lag": [ccf.best_lag, hy.best_lag],
+        "corr": [_num(ccf.best_corr), _num(hy.best_corr)],
+        "p-value (Sidak)": [_num(ccf.pvalue), "nan"],
+        "lead-lag ratio": [_num(ccf.llr), "nan"],
+    })  # fmt: skip
+    _ui.show(_ui.table(table, title=f"Lead-lag {a} -> {b}"))
+    if run.granger is None:
+        _ui.warn("Granger: needs the stats extra (pip install 'commodities-quant[stats]')")
+    else:
+        g = run.granger
+        tests = pd.DataFrame({
+            "null": [f"{a} does not cause {b}", f"{b} does not cause {a}"],
+            "F": [_num(g.f_xy), _num(g.f_yx)],
+            "p-value": [_num(g.p_xy), _num(g.p_yx)],
+        })  # fmt: skip
+        _ui.show(_ui.table(tests, title=f"Granger (VAR order {g.lag} by BIC, {g.n} rows)"))
+    if math.isnan(ccf.best_corr) and math.isnan(hy.best_corr):
+        _ui.problem("not enough common data for a lead-lag estimate")
+        raise typer.Exit(1)
+
+
+@app.command("coint", rich_help_panel=STATS)
+def coint_command(
+    assets: Annotated[list[str], typer.Argument(help="2..12 roots and/or spreads; the first is hedged.")],
+    det_order: Annotated[int, typer.Option(help="0 a constant, 1 a linear trend.")] = 0,
+    lags: Annotated[int | None, typer.Option(help="Lagged differences in the VECM (default: BIC).")] = None,
+    bootstrap: Annotated[int, typer.Option(help="Johansen wild-bootstrap replications (0: asymptotic only).")] = 399,
+    seed: Annotated[int, typer.Option(help="Bootstrap seed.")] = 0,
+    hedge: Annotated[str, typer.Option(help="Hedge ratio: dols | fmols | ccr | ols | johansen.")] = "dols",
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth of every series.")] = 1,
+    device: Annotated[str | None, typer.Option(help="cpu | gpu | auto (bootstrap).")] = None,
+    config: Config = None,
+) -> None:
+    """Cointegration of stored levels: Johansen (bootstrap p-values), hedge ratio, spread half-life."""
+    settings = _settings(config)
+
+    def call() -> services.CointRun:
+        return services.coint_run(
+            settings, assets, det_order=det_order, k_ar_diff=lags, bootstrap=bootstrap, seed=seed, hedge=hedge,
+            depth=depth, device=device,
+        )  # fmt: skip
+
+    run = _relationship(call, f"testing cointegration of {', '.join(assets)}")
+    jo, ratio = run.johansen, run.hedge
+    _ui.info(
+        f"{', '.join(run.assets)}: {run.n} common rows, {jo.k_ar_diff} lagged difference(s), det_order {jo.det_order}, "
+        f"{jo.bootstrap} bootstrap replications"
+    )
+    table = pd.DataFrame({
+        "H0: rank <=": range(len(jo.trace)),
+        "trace": [_num(v, "{:.3f}") for v in jo.trace],
+        "trace 95%": [_num(v, "{:.3f}") for v in jo.crit_trace[:, 1]],
+        "p-value (bootstrap)": [_num(v, "{:.3f}") for v in jo.pvalue_trace],
+        "max-eig": [_num(v, "{:.3f}") for v in jo.max_eig],
+        "max-eig 95%": [_num(v, "{:.3f}") for v in jo.crit_max[:, 1]],
+    })  # fmt: skip
+    _ui.show(_ui.table(table, title="Johansen"))
+    if math.isnan(jo.trace[0]):
+        _ui.problem("not enough common data (or collinear series) for the Johansen test")
+        raise typer.Exit(1)
+    how = "bootstrap p-values" if jo.bootstrap else "asymptotic critical values"
+    _ui.ok(f"rank {jo.rank} at 5 % ({how}; asymptotic rank {jo.rank_asymptotic})")
+    betas = pd.DataFrame({"asset": ratio.beta.index, "beta": ratio.beta.to_numpy(), "se": ratio.se.to_numpy()})
+    _ui.show(_ui.table(betas, title=f"Hedge ratio ({ratio.method}) of {run.assets[0]}"))
+    terms = {"alpha": ratio.alpha, "trend (per row)": ratio.trend} if jo.det_order == 1 else {"alpha": ratio.alpha}
+    _ui.show(_ui.kv_table({**terms, "half-life (rows)": ratio.half_life, "spread std": ratio.sigma_eq}, title="Spread"))
+    if run.eg is not None and run.po is not None:
+        residual = pd.DataFrame({
+            "test": ["Engle-Granger", f"Phillips-Ouliaris ({run.po.test})"],
+            "stat": [_num(run.eg.stat), _num(run.po.stat)],
+            "p-value": [_num(run.eg.pvalue), _num(run.po.pvalue)],
+        })  # fmt: skip
+        _ui.show(_ui.table(residual, title="Residual tests (H0: no cointegration)"))
+
+
+@app.command("unitroot", rich_help_panel=STATS)
+def unitroot_command(
+    asset: Annotated[str, typer.Argument(help="Root or spread.")],
+    on: Annotated[str, typer.Option(help="levels | returns.")] = "levels",
+    trend: Annotated[str, typer.Option(help="c (constant) | ct (constant and trend).")] = "c",
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth.")] = 1,
+    config: Config = None,
+) -> None:
+    """Unit-root tests (ADF and DF-GLS by MAIC, PP, KPSS, Zivot-Andrews) and a confirmatory verdict."""
+    settings = _settings(config)
+    run = _relationship(lambda: services.unitroot_run(settings, asset, on=on, trend=trend, depth=depth), "unit roots")
+    frame = run.table.reset_index(names="test")
+    table = pd.DataFrame({
+        "test": frame["test"],
+        "H0": frame["null"],
+        "stat": [_num(v) for v in frame["stat"]],
+        "p-value": [_num(v) for v in frame["pvalue"]],
+        "lags": [_num(v, "{:.0f}") for v in frame["lags"]],
+        "reject at 5%": ["yes" if r else "no" for r in frame["reject_5"]],
+    })  # fmt: skip
+    _ui.show(_ui.table(table, title=f"Unit-root tests: {run.asset} {run.on} ({run.n} rows, trend {trend})"))
+    if run.table["stat"].isna().all():
+        _ui.problem("not enough data for the unit-root tests")
+        raise typer.Exit(1)
+    _ui.ok(f"verdict: {run.verdict}")
 
 
 RISK_METHODS = services.RISK_METHODS

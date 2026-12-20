@@ -42,6 +42,7 @@ all = ["commodities-quant[cli,stats,api]"]
 # NVIDIA GPU (CUDA 13, driver >= 580). Not in `all`; skipped on macOS (no CuPy wheels). `[ctk]` bundles the CUDA runtime libraries.
 gpu = ["cupy-cuda13x[ctk]>=14.2; sys_platform != 'darwin'"]
 stats = [
+    "arch>=9",
     "statsmodels>=0.15",
 ]
 api = [
