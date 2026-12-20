@@ -16,6 +16,9 @@
 #   backfill         whether the proxy backfill applies (needs a regular listing; default true)
 #   position_prefix  label of constant positions, e.g. "SB" -> SB01, SB02 ... (default: the root)
 #   mirror           { root, factor, tick? }: a cross-listing converted into this product (price = mirror * factor)
+#   roll             when positions leave each contract: an expiry-rule table, or { before_expiry = n } (n sessions
+#                    before the last trading day); default { before_expiry = 5 }
+#   roll_months      months held by continuous series and carry, e.g. "NX" (default: every listed month)
 #
 # Expiry rules (counted in sessions of `calendar`; `month` = contract month + month_offset)
 #   { rule = "business_days_before", day, n, month_offset = 0, n_if_holiday? }
@@ -38,6 +41,8 @@ currency = "USD"
 expiry = { rule = "business_days_before", day = 15, n = 1 }
 symbols = { yahoo = "{root}{month}{yy}.CBT" }
 providers = ["yahoo", "b3_mirror"]
+# Roll before first notice day (last business day of the month before delivery): fifth-last session of that month.
+roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }
 position_prefix = "SB"
 # B3 mini soybean SJC is ZS in US$ per 60 kg bag with 27.216 kg per bushel: ZS (USc/bu) = SJC * 100 * 27.216 / 60.
 # Rounding to the 0.25 c tick recovers the exact CME settlement (fitted on 2958 SJC/ZS pairs).
@@ -87,6 +92,8 @@ unit = "USc/bu"
 expiry = { rule = "business_days_before", day = 15, n = 1 }
 symbols = { yahoo = "{root}{month}{yy}.CBT" }
 providers = ["yahoo"]
+# Roll before first notice day (last business day of the month before delivery): fifth-last session of that month.
+roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }
 
 [ZW]
 name = "Chicago SRW wheat"
@@ -98,6 +105,8 @@ unit = "USc/bu"
 expiry = { rule = "business_days_before", day = 15, n = 1 }
 symbols = { yahoo = "{root}{month}{yy}.CBT" }
 providers = ["yahoo"]
+# Roll before first notice day (last business day of the month before delivery): fifth-last session of that month.
+roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }
 
 [KC]
 name = "Coffee C"
@@ -110,6 +119,8 @@ unit = "USc/lb"
 expiry = { rule = "business_days_before_month_end", n = 8 }
 symbols = { yahoo = "{root}{month}{yy}.NYB" }
 providers = ["yahoo"]
+# Roll before first notice (about seven sessions before the first business day of the delivery month).
+roll = { rule = "business_days_before_month_end", n = 9, month_offset = -1 }
 
 [SB]
 name = "Sugar No. 11"
