@@ -184,3 +184,76 @@ def test_serve_command_runs(monkeypatch, tmp_path) -> None:
 def test_services_tables_match_cli(seeded) -> None:
     assert list(services.instruments_table(seeded)["root"]) == sorted(seeded.instruments)
     assert list(services.spreads_table(seeded)["name"]) == sorted(seeded.spreads)
+
+
+# --- data routes --------------------------------------------------------------------------------------------------
+
+
+def test_routes_equal_services(client, seeded) -> None:
+    body = client.get("/v1/continuous/ZS", params={"depth": 2, "start": "2026-10-01"}).json()
+    assert (body["root"], body["unit"]) == ("ZS", "USc/bu")
+    assert body["rows"] == api.to_records(services.continuous(seeded, "ZS", depth=2, start="2026-10-01"))
+    carry = client.get("/v1/carry/ZS", params={"near": 1, "far": 3}).json()
+    assert carry["rows"] == api.to_records(services.carry(seeded, "ZS", near=1, far=3))
+    history = client.get("/v1/history/ZS", params={"start": "2026-12-01", "end": "2026-12-04"}).json()
+    assert history["rows"] == api.to_records(services.history(seeded, "ZS", start="2026-12-01", end="2026-12-04"))
+    assert {r["base_date"] for r in history["rows"]} == {"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"}
+    curve = client.get("/v1/curves/ZS", params={"date": "2026-12-04"}).json()
+    assert curve["base_date"] == "2026-12-04"
+    assert curve["rows"] == api.to_records(services.curve(seeded, "ZS", date="2026-12-04").rows)
+    spread = client.get("/v1/spreads/crush/series").json()
+    assert (spread["name"], spread["unit"]) == ("crush", seeded.spread("crush").unit)
+    assert spread["rows"] == api.to_records(services.spread(seeded, "crush"))
+    seasonal = client.get("/v1/seasonal/ZS", params={"by": "week"}).json()
+    view = services.seasonal(seeded, "ZS", by="week")
+    assert (seasonal["target"], seasonal["series"], seasonal["unit"]) == ("ZS", view.label, "log")
+    assert seasonal["rows"] == api.to_records(view.profile.reset_index())
+
+
+def test_missing_history_404(client, seeded) -> None:
+    seeded.history_path("ZC").unlink()
+    for path in ("/v1/continuous/ZC", "/v1/history/ZC", "/v1/curves/ZC", "/v1/spreads/zc_cal/series"):
+        response = client.get(path)
+        if path.startswith("/v1/spreads") and response.status_code == 400:
+            continue  # no such built-in spread: unknown name is a 400, covered below
+        assert response.status_code == 404, path
+        assert response.json()["error"] == "DataNotFoundError"
+        assert str(seeded.data_dir) not in response.text
+        assert "data" + "/" not in response.json()["detail"]
+    assert client.get("/v1/curves/ZS", params={"date": "2026-12-05"}).status_code == 404  # a Saturday
+
+
+def test_unknown_names_400(client) -> None:
+    for path in ("/v1/continuous/QQ", "/v1/spreads/nope/series", "/v1/seasonal/nope"):
+        response = client.get(path)
+        assert response.status_code == 400, path
+        assert response.json()["error"] in {"ContractError", "ConfigError"}
+
+
+def test_empty_window_200(client) -> None:
+    response = client.get("/v1/continuous/ZS", params={"start": "2027-06-01"})
+    assert response.status_code == 200
+    assert response.json()["rows"] == []
+
+
+@pytest.mark.parametrize(
+    ("path", "params"),
+    [
+        ("/v1/curves/ZS", {"date": "2026-13-01"}),
+        ("/v1/continuous/ZS", {"depth": 0}),
+        ("/v1/continuous/ZS", {"depth": "abc"}),
+        ("/v1/carry/ZS", {"near": 0}),
+        ("/v1/seasonal/ZS", {"by": "decade"}),
+        ("/v1/history/ZS", {"start": "yesterday"}),
+    ],
+)
+def test_bad_query_422(client, path, params) -> None:
+    response = client.get(path, params=params)
+    assert response.status_code == 422
+    assert response.json()["error"] == "ValidationError"
+
+
+def test_root_case_insensitive(client) -> None:
+    upper = client.get("/v1/continuous/ZS").json()
+    assert client.get("/v1/continuous/zs").json() == upper
+    assert client.get("/v1/continuous/%20zs").json() == upper

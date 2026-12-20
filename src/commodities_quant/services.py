@@ -166,6 +166,21 @@ def stored_history(settings: Settings, root: str, frame: pd.DataFrame | None = N
     return history
 
 
+def history(settings: Settings, root: str, start: Any = None, end: Any = None) -> pd.DataFrame:
+    """The stored history of ``root`` sliced to ``[start, end]``.
+
+    Args:
+        settings: Configuration.
+        root: Product root.
+        start: First date kept.
+        end: Last date kept.
+
+    Returns:
+        The history rows (raises ``DataNotFoundError`` when nothing is stored).
+    """
+    return _window(stored_history(settings, root), start, end)
+
+
 def curve(
     settings: Settings, root: str, date: Any = None, backfilled: bool = False, frame: pd.DataFrame | None = None
 ) -> CurveView:

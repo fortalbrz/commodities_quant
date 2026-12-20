@@ -15,7 +15,7 @@ import datetime as dt
 import logging
 import math
 from collections.abc import Mapping
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -34,7 +34,7 @@ from commodities_quant.errors import (
 
 try:
     import uvicorn
-    from fastapi import FastAPI, Request
+    from fastapi import FastAPI, Query, Request
     from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse
     from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -42,6 +42,10 @@ except ImportError as exc:  # pragma: no cover - exercised by a test that hides 
     raise DependencyError("the HTTP API needs the api extra: pip install 'commodities-quant[api]'") from exc
 
 logger = logging.getLogger(__name__)
+
+Day = Annotated[dt.date | None, Query(description="ISO date, e.g. 2026-12-08.")]
+Depth = Annotated[int, Query(ge=1, description="Roll-cycle depth: 1 = front.")]
+Bucket = Literal["month", "week", "dayofyear"]
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -157,6 +161,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/v1/spreads")
     def spreads() -> dict[str, Any]:
         return {"spreads": to_records(services.spreads_table(cfg))}
+
+    @app.get("/v1/history/{root}")
+    def history(root: str, start: Day = None, end: Day = None) -> dict[str, Any]:
+        spec = cfg.spec(root)
+        rows = services.history(cfg, spec.root, start=start, end=end)
+        return {"root": spec.root, "unit": spec.unit, "currency": spec.currency, "rows": to_records(rows)}
+
+    @app.get("/v1/curves/{root}")
+    def curves(root: str, date: Day = None, backfilled: bool = False) -> dict[str, Any]:
+        view = services.curve(cfg, root, date=date, backfilled=backfilled)
+        return {
+            "root": view.root,
+            "base_date": jsonable(view.base_date),
+            "unit": view.unit,
+            "currency": view.currency,
+            "rows": to_records(view.rows),
+        }
+
+    @app.get("/v1/continuous/{root}")
+    def continuous(root: str, depth: Depth = 1, start: Day = None, end: Day = None) -> dict[str, Any]:
+        spec = cfg.spec(root)
+        rows = services.continuous(cfg, spec.root, depth=depth, start=start, end=end)
+        return {"root": spec.root, "unit": spec.unit, "depth": depth, "rows": to_records(rows)}
+
+    @app.get("/v1/carry/{root}")
+    def carry(root: str, near: Depth = 1, far: Depth = 2, start: Day = None, end: Day = None) -> dict[str, Any]:
+        spec = cfg.spec(root)
+        rows = services.carry(cfg, spec.root, near=near, far=far, start=start, end=end)
+        return {"root": spec.root, "unit": "annualised fraction", "rows": to_records(rows)}
+
+    @app.get("/v1/spreads/{name}/series")
+    def spread_series(name: str, depth: Depth = 1, start: Day = None, end: Day = None) -> dict[str, Any]:
+        spec = cfg.spread(name)
+        rows = services.spread(cfg, spec.name, depth=depth, start=start, end=end)
+        return {"name": spec.name, "unit": spec.unit, "depth": depth, "rows": to_records(rows)}
+
+    @app.get("/v1/seasonal/{target}")
+    def seasonal(target: str, by: Bucket = "month", depth: Depth = 1) -> dict[str, Any]:
+        view = services.seasonal(cfg, target, by=by, depth=depth)
+        name = cfg.spread(target).name if target.strip().lower() in cfg.spreads else cfg.spec(target).root
+        return {"target": name, "series": view.label, "unit": view.unit, "by": by,
+                "rows": to_records(view.profile.reset_index())}  # fmt: skip
 
     return app
 
