@@ -11,17 +11,26 @@ mixes currencies or unconvertible quantities is rejected at load, never computed
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
+import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.resources import files
 from types import MappingProxyType
 from typing import Any
 
+import numpy as np
+import pandas as pd
+
+from commodities_quant.continuous import actual_prices
 from commodities_quant.contracts import ROLL_CHECK_YEARS, ContractSpec, parse_code, parse_months
 from commodities_quant.errors import ConfigError, ContractError
 from commodities_quant.instruments import load_instruments, tomllib
+from commodities_quant.rolls import held_contract, held_contracts
 from commodities_quant.units import parse_price_unit, price_factor
+
+logger = logging.getLogger(__name__)
 
 _KEYS = frozenset({"name", "unit", "legs", "roll_months"})
 _LEG_KEYS = frozenset({"root", "qty", "unit", "months", "offset"})
@@ -281,3 +290,156 @@ def get_spread(spreads: Mapping[str, SpreadSpec], name: str) -> SpreadSpec:
         return spreads[name.strip().lower()]
     except KeyError:
         raise ConfigError(f"unknown spread {name!r} (known: {', '.join(sorted(spreads))})") from None
+
+
+# --- series -------------------------------------------------------------------------------------------------------
+
+#: Leading columns of :func:`spread_series`; ``contract_i`` / ``price_i`` pairs follow, one per leg.
+SPREAD_BASE_COLUMNS = ("base_date", "value", "pnl", "rolled", "difference_adjusted")
+
+
+def _columns(n: int) -> list[str]:
+    return [*SPREAD_BASE_COLUMNS, *(c for i in range(1, n + 1) for c in (f"contract_{i}", f"price_{i}"))]
+
+
+def _empty(n: int) -> pd.DataFrame:
+    return pd.DataFrame({c: pd.Series(dtype="object") for c in _columns(n)})
+
+
+def spread_contracts(spread: SpreadSpec, day: dt.date, depth: int = 1) -> tuple[str, ...]:
+    """Package of contracts the spread holds after the close of ``day``.
+
+    Args:
+        spread: The spread.
+        day: Calendar date.
+        depth: Driver roll-cycle depth (1 = front; ``ContractError`` if < 1).
+
+    Returns:
+        One contract per leg.
+    """
+    return spread.package(held_contract(spread.driver, day, depth))
+
+
+def _fixed(spread: SpreadSpec, contracts: Sequence[str]) -> tuple[str, ...]:
+    codes = tuple(str(c).strip().upper() for c in contracts)
+    if len(codes) != len(spread.legs):
+        raise ContractError(f"spread {spread.name}: {len(spread.legs)} contracts needed, got {len(codes)}")
+    for code, leg in zip(codes, spread.legs, strict=True):
+        if parse_code(code).root != leg.root:
+            raise ContractError(f"spread {spread.name}: {code} is not a {leg.root} contract")
+    return codes
+
+
+def spread_series(
+    histories: Mapping[str, pd.DataFrame | None],
+    spread: SpreadSpec,
+    depth: int = 1,
+    contracts: Sequence[str] | None = None,
+) -> pd.DataFrame:
+    """Spread series of the package held at ``depth``, or of a fixed package.
+
+    Row ``t`` books ``package(t_prev)`` (``t_prev`` = previous row): ``value = sum(c_i * P_i,t)`` and the tradable
+    ``pnl = sum(c_i * (P_i,t - P_i,t_prev))`` refer to the same contracts; ``rolled[t]`` marks the package switching
+    at ``t``'s close (the driver's roll date). Rows are the dates common to every leg's input (pnl spans a date on
+    which only one exchange traded). A missing booked price gives NaN value and pnl (logged), never a fill.
+    ``difference_adjusted`` is a chart-only level anchored at the last value; a NaN pnl breaks it (earlier rows NaN).
+
+    Args:
+        histories: Root -> history of that root (``HISTORY_COLUMNS`` or a backfill result; backfilled rows ignored).
+        spread: The spread.
+        depth: Driver roll-cycle depth (1 = front; ``ContractError`` if < 1).
+        contracts: A fixed package (one code per leg, in leg order) booked on every row instead of rolling
+            (``ContractError`` for a wrong length or a code of the wrong root).
+
+    Returns:
+        Frame ``SPREAD_BASE_COLUMNS`` + ``contract_i, price_i`` per leg; empty (with the columns) when a leg has no
+        data or no common date exists.
+    """
+    n = len(spread.legs)
+    fixed = _fixed(spread, contracts) if contracts is not None else None
+    held_contracts(spread.driver, [], depth)  # validates depth
+    panels: dict[str, pd.DataFrame] = {}
+    for root in dict.fromkeys(leg.root for leg in spread.legs):
+        prices = actual_prices(histories.get(root), spread.specs[root])
+        if prices.empty:
+            logger.warning("spread %s: no usable %s prices; nothing to compute", spread.name, root)
+            return _empty(n)
+        panels[root] = prices.pivot(index="base_date", columns="contract", values="price").sort_index()
+    dates = panels[spread.legs[0].root].index
+    for panel in panels.values():
+        dates = dates.intersection(panel.index)
+    dates = dates.sort_values()
+    if dates.empty:
+        logger.warning("spread %s: the legs share no date", spread.name)
+        return _empty(n)
+    if fixed is not None:
+        held = [fixed] * len(dates)
+    else:
+        codes = held_contracts(spread.driver, [ts.date() for ts in dates], depth)
+        cache = {c: spread.package(c) for c in dict.fromkeys(codes)}
+        held = [cache[c] for c in codes]
+    booked = [held[0], *held[:-1]]
+    value = np.zeros(len(dates))
+    pnl = np.zeros(len(dates))
+    legs_out: dict[str, object] = {}
+    rows = np.arange(len(dates))
+    for i, (leg, coef) in enumerate(zip(spread.legs, spread.coefficients, strict=True)):
+        panel = panels[leg.root].reindex(dates)
+        col = {c: k for k, c in enumerate(panel.columns)}
+        values = panel.to_numpy(dtype=float)
+        idx = np.array([col.get(pkg[i], -1) for pkg in booked])
+        price = np.where(idx >= 0, values[rows, np.maximum(idx, 0)], np.nan)
+        prev = np.full(len(dates), np.nan)
+        ok = (idx >= 0) & (rows > 0)
+        prev[ok] = values[rows[ok] - 1, idx[ok]]
+        value += coef * price
+        pnl += coef * (price - prev)
+        legs_out[f"contract_{i + 1}"] = [pkg[i] for pkg in booked]
+        legs_out[f"price_{i + 1}"] = price
+    out = pd.DataFrame(
+        {
+            "base_date": dates,
+            "value": value,
+            "pnl": pnl,
+            "rolled": [h != b for h, b in zip(held, booked, strict=True)],
+            **legs_out,
+        }
+    )
+    first = np.flatnonzero(np.isfinite(value))
+    if first.size == 0:
+        logger.warning("spread %s: no date with every booked leg priced", spread.name)
+        return _empty(n)
+    out = out.iloc[int(first[0]) :].reset_index(drop=True)
+    out.loc[0, "pnl"] = np.nan
+    gaps = int(out["pnl"].iloc[1:].isna().sum())
+    if gaps:
+        logger.warning("spread %s: %d NaN pnl row(s) (missing prices of booked legs)", spread.name, gaps)
+    steps = out["pnl"].to_numpy(dtype=float)
+    after = np.append(np.cumsum(steps[::-1])[::-1][1:], 0.0)  # pnl strictly after each row; NaN propagates back
+    out["difference_adjusted"] = float(out["value"].iloc[-1]) - after
+    return out[_columns(n)]
+
+
+def calendar_spread(history: pd.DataFrame | None, spec: ContractSpec, near: int = 1, far: int = 2) -> pd.DataFrame:
+    """Calendar spread ``near`` minus ``far`` of one root, in the root's own price unit.
+
+    Args:
+        history: History of ``spec``'s root.
+        spec: The product.
+        near: Roll-cycle depth of the long leg (>= 1).
+        far: Roll-cycle depth of the short leg (> ``near``).
+
+    Returns:
+        :func:`spread_series` of a two-leg spread built on the fly (quantity 1 each).
+
+    Raises:
+        ContractError: Unless ``1 <= near < far``.
+    """
+    if near < 1 or far <= near:
+        raise ContractError(f"need 1 <= near < far, got near={near}, far={far}")
+    qty = parse_price_unit(spec.unit).quantity
+    legs = (SpreadLeg(spec.root, 1.0, qty), SpreadLeg(spec.root, -1.0, qty, offset=far - near))
+    spread = build_spread(
+        f"{spec.root.lower()}_{near}_{far}", f"{spec.root} {near}-{far}", spec.unit, legs, (), {spec.root: spec}
+    )
+    return spread_series({spec.root: history}, spread, depth=near)
