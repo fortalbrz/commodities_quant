@@ -167,3 +167,25 @@ already fixed by CLI tests.
 | 13 | CI | PRs and `main` only, ubuntu + windows, 3.10 + 3.13 | No runs on the author's account until a PR | Feature branches unchecked by CI |
 | 14 | sdist | No `data/`; seed-dependent tests skip without it | Small, clean sdist | Fewer tests run from the sdist |
 | 15 | API versioning | `/v1` prefix | Room for change after 0.1 | Longer URLs |
+
+## Calls made after the builder check (all **(default)**)
+
+1. **404 vs empty.** `DataNotFoundError` (HTTP 404, CLI exit 1) means only "the stored data this call names is
+   absent": no stored history for a root (or a spread leg, or a portfolio root), no backfill file, no curve on the
+   requested date. When the data exists but the computation yields nothing (all-NaN series, nothing to profile, every
+   asset skipped, no implied vol, no common return date, a `start`/`end` window without rows), services return the
+   empty frame or a NaN result with its `note`; the API answers 200 with empty rows / null values; the CLI keeps its
+   current messages and exit 1 for those cases (they stay in `cli.py`).
+2. **Curve date.** Exact match, as `show --date` does today (no "on or before"): `services.curve(settings, root,
+   date=None, backfilled=False)`; `date=None` is the latest curve. `GET /v1/curves/{root}?date&backfilled=false`.
+   A date without rows is a `DataNotFoundError` naming the date.
+3. **Landing.** M5 stacks on M4 like M1b–M4 stack on each other; the PR base and merge order are the author's
+   (queued). `CHANGELOG.md` has `## [0.1.0] — Unreleased` until the author tags; CI and the release workflow take
+   effect once the stack is on `main`.
+4. **Frames in services.** Services accept an optional frame instead of a path (the CLI's `--input` flags read the
+   file and pass the frame); `start`/`end` slice the output after computing on the full history.
+5. **Messages.** `DataNotFoundError` messages name the root / spread / date, never an absolute path (the CLI adds the
+   path when it prints).
+6. **Packaging details.** `httpx` joins the dev group (for `TestClient`); CI installs `--extra cli --extra stats
+   --extra api` (never `gpu`); `tests/test_docs.py` and the seed-data tests skip when their files are absent (sdist);
+   `make publish` stays as a token-based fallback.
