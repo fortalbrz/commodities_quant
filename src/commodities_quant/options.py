@@ -51,7 +51,17 @@ def _as(xp: ModuleType, value: Any, dtype: Any) -> Any:
     return xp.asarray(np.asarray(value, dtype=dtype))
 
 
-def _black76(f: Any, k: Any, t: Any, sigma: Any, r: Any, is_call: Any, xp: ModuleType, greeks: bool) -> dict[str, Any]:
+def _black76(
+    f: Any,
+    k: Any,
+    t: Any,
+    sigma: Any,
+    r: Any,
+    is_call: Any,
+    xp: ModuleType,
+    greeks: bool,
+    only: tuple[str, ...] = GREEKS,
+) -> dict[str, Any]:
     f, k, t, s, r = (_as(xp, v, np.float64) for v in (f, k, t, sigma, r))
     call = _as(xp, is_call, bool)
     f, k, t, s, r, call = xp.broadcast_arrays(f, k, t, s, r, call)
@@ -81,15 +91,16 @@ def _black76(f: Any, k: Any, t: Any, sigma: Any, r: Any, is_call: Any, xp: Modul
         return out
     phi = norm_pdf(d1, xp)
     itm = xp.where(call, (fs > ks).astype(xp.float64), -(fs < ks).astype(xp.float64))
-    values = {
-        "delta": xp.where(alive, xp.where(call, df * norm_cdf(d1, xp), -df * norm_cdf(-d1, xp)), df * itm),
-        "gamma": xp.where(alive, df * phi / (fs * ss * sq), 0.0),
-        "vega": xp.where(alive, fs * df * phi * sq, 0.0),
-        "theta": xp.where(alive, -fs * df * phi * ss / (2.0 * sq) + rs * price, xp.where(expired, 0.0, rs * price)),
-        "rho": xp.where(expired, 0.0, -xp.where(valid, t, 0.0) * price),
-    }
-    for key in GREEKS:
-        out[key] = xp.where(valid, values[key], xp.nan)
+    values = {  # computed only when asked for (``only``)
+        "delta": lambda: xp.where(alive, xp.where(call, df * norm_cdf(d1, xp), -df * norm_cdf(-d1, xp)), df * itm),
+        "gamma": lambda: xp.where(alive, df * phi / (fs * ss * sq), 0.0),
+        "vega": lambda: xp.where(alive, fs * df * phi * sq, 0.0),
+        "theta": lambda: xp.where(alive, -fs * df * phi * ss / (2.0 * sq) + rs * price,
+                                  xp.where(expired, 0.0, rs * price)),
+        "rho": lambda: xp.where(expired, 0.0, -xp.where(valid, t, 0.0) * price),
+    }  # fmt: skip
+    for key in only:
+        out[key] = xp.where(valid, values[key](), xp.nan)
     return out
 
 
@@ -189,31 +200,39 @@ def implied_vol(
         return _black76(fs, ks, ts, sig, 0.0, otm_call, xp, greeks=False)["price"]
 
     ok = valid & (target > otm_price(xp.full_like(fs, IV_LOW))) & (target < otm_price(xp.full_like(fs, IV_HIGH)))
-    lo = xp.full_like(fs, IV_LOW)
-    hi = xp.full_like(fs, IV_HIGH)
-    sig = xp.clip(xp.sqrt(2.0 * np.pi / ts) * target / fs, IV_LOW, IV_HIGH)
-    log_target = xp.log(xp.where(ok, target, 1.0))
-    frozen = ~ok
+    shape = fs.shape
+    fs, ks, ts, otm_call = (xp.ravel(v) for v in (fs, ks, ts, otm_call))
+    lo = xp.full(fs.shape, IV_LOW)
+    hi = xp.full(fs.shape, IV_HIGH)
+    sig = xp.clip(xp.sqrt(2.0 * np.pi / ts) * xp.ravel(target) / fs, IV_LOW, IV_HIGH)
+    log_target = xp.log(xp.where(xp.ravel(ok), xp.ravel(target), 1.0))
+    frozen = ~xp.ravel(ok)
     for _ in range(IV_ITERATIONS):
-        if bool(xp.all(frozen)):
+        # only the elements still iterating are evaluated; a frozen element is never touched again
+        idx = xp.flatnonzero(~frozen)
+        if idx.size == 0:
             break
-        g = _black76(fs, ks, ts, sig, 0.0, otm_call, xp, greeks=True)
+        s_a, lo_a, hi_a = sig[idx], lo[idx], hi[idx]
+        g = _black76(fs[idx], ks[idx], ts[idx], s_a, 0.0, otm_call[idx], xp, greeks=True, only=("vega",))
         model = g["price"]
         positive = model > 0
         # Newton on ln(price): nearly linear in the far wings, where the price itself is ~exp(-c / sigma^2)
-        diff = xp.where(positive, xp.log(xp.where(positive, model, 1.0)) - log_target, -xp.inf)
-        hi = xp.where(~frozen & (diff > 0), sig, hi)
-        lo = xp.where(~frozen & (diff < 0), sig, lo)
+        diff = xp.where(positive, xp.log(xp.where(positive, model, 1.0)) - log_target[idx], -xp.inf)
+        hi_a = xp.where(diff > 0, s_a, hi_a)
+        lo_a = xp.where(diff < 0, s_a, lo_a)
         slope = g["vega"] / xp.where(positive, model, 1.0)  # d ln(price) / d sigma
         steep = positive & (slope > 1e-3 * xp.abs(xp.where(positive, diff, 0.0)))  # step < 1000
-        newton = sig - xp.where(steep, diff, 0.0) / xp.where(steep, slope, 1.0)
-        nxt = xp.where(steep & (newton > lo) & (newton < hi), newton, 0.5 * (lo + hi))
-        done = (xp.abs(nxt - sig) <= _IV_TOL * sig) | (diff == 0)
-        sig = xp.where(frozen, sig, nxt)
-        frozen |= done
+        newton = s_a - xp.where(steep, diff, 0.0) / xp.where(steep, slope, 1.0)
+        nxt = xp.where(steep & (newton > lo_a) & (newton < hi_a), newton, 0.5 * (lo_a + hi_a))
+        sig[idx] = nxt
+        lo[idx] = lo_a
+        hi[idx] = hi_a
+        frozen[idx] = (xp.abs(nxt - s_a) <= _IV_TOL * s_a) | (diff == 0)
+    sig = sig.reshape(shape)
+    fs, ks, ts, otm_call = (v.reshape(shape) for v in (fs, ks, ts, otm_call))
     # the premium's own rounding (about 8 eps x premium, parity included) must not move sigma by more than 1e-6
     noise = 8.0 * np.finfo(np.float64).eps * und
-    vega = _black76(fs, ks, ts, sig, 0.0, otm_call, xp, greeks=True)["vega"]
+    vega = _black76(fs, ks, ts, sig, 0.0, otm_call, xp, greeks=True, only=("vega",))["vega"]
     resolved = noise <= IV_RESOLUTION * vega
     out = xp.where(ok & resolved, sig, xp.nan)
     return to_numpy(out) if host else out

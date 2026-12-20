@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from commodities_quant import ConfigError, array_module, gpu_available
+from commodities_quant import ConfigError, array_module, gpu_available, options
 from commodities_quant.backend import is_device_array
 from commodities_quant.options import (
     attach_forwards,
@@ -271,3 +271,29 @@ def test_implied_vols() -> None:
     assert out["otm"].tolist() == expected_otm.tolist()
     q["rate"] = 0.01
     np.testing.assert_allclose(implied_vols(q, rate=0.5)["iv"], 0.25, rtol=0, atol=1e-10)  # column wins
+
+
+def test_converged_quotes_not_reevaluated(monkeypatch) -> None:
+    rng = np.random.default_rng(5)
+    n = 10_000
+    f = rng.uniform(50, 1500, n)
+    k = f * np.exp(rng.uniform(-0.5, 0.5, n))
+    t = rng.uniform(7 / 365, 2.0, n)
+    sigma = rng.uniform(0.05, 1.0, n)
+    call = rng.random(n) < 0.5
+    price = black76_price(f, k, t, sigma, is_call=call, device="cpu")
+    expected = implied_vol(price, f, k, t, 0.0, call, device="cpu")
+    sizes: list[int] = []
+    inner = options._black76
+
+    def counting(*args, **kwargs):
+        sizes.append(int(np.size(args[3])))
+        return inner(*args, **kwargs)
+
+    monkeypatch.setattr(options, "_black76", counting)
+    got = implied_vol(price, f, k, t, 0.0, call, device="cpu")
+    np.testing.assert_array_equal(got, expected)
+    loop = sizes[2:-1]  # after the two bracket prices, before the final vega
+    assert 0.9 * n < loop[0] <= n  # unbracketed quotes start frozen
+    assert sum(loop) < 15 * n  # every pass over all n quotes would be len(loop) * n
+    assert min(loop) < n // 100

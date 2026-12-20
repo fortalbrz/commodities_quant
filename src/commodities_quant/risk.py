@@ -291,16 +291,21 @@ def revalue(book_: Book, x: Any, horizon: int, xp: ModuleType) -> Any:
     """
     x = xp.asarray(x, dtype=xp.float64)
     f0 = xp.asarray(book_.forward)
-    k = xp.asarray(book_.strike)
-    t0 = xp.asarray(book_.t)
-    t1 = xp.maximum(t0 - horizon / DAYS_PER_YEAR, 0.0)
-    s = xp.asarray(book_.sigma)
-    r = xp.asarray(book_.rate)
-    call = xp.asarray(book_.is_call)
-    fut = xp.asarray(book_.is_future)
     f1 = f0 * xp.exp(x[:, xp.asarray(book_.root_idx)])
-    v0 = xp.where(fut, f0, _black76(f0, k, t0, s, r, call, xp, greeks=False)["price"])
-    v1 = xp.where(fut, f1, _black76(f1, k, t1, s, r, call, xp, greeks=False)["price"])
+    v0 = f0
+    v1 = f1
+    opt = np.flatnonzero(~book_.is_future)
+    if opt.size:  # only option columns go through Black-76; a futures position is worth its forward
+        k, t0, s, r, call = (
+            xp.asarray(a[opt]) for a in (book_.strike, book_.t, book_.sigma, book_.rate, book_.is_call)
+        )
+        t1 = xp.maximum(t0 - horizon / DAYS_PER_YEAR, 0.0)
+        fut = xp.asarray(book_.is_future)
+        idx = xp.asarray(opt)
+        v0 = xp.where(fut, f0, 0.0)
+        v0[idx] = _black76(f0[idx], k, t0, s, r, call, xp, greeks=False)["price"]
+        v1 = xp.where(fut, f1, 0.0)
+        v1[:, idx] = _black76(f1[:, idx], k, t1, s, r, call, xp, greeks=False)["price"]
     return ((v1 - v0) * xp.asarray(book_.quantity)).sum(axis=1)
 
 
