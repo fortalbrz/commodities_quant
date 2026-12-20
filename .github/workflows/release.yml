@@ -1,0 +1,40 @@
+name: Release
+
+# Publishes to PyPI with trusted publishing (no token): register this repository and workflow as a trusted
+# publisher of `commodities-quant` on PyPI, then push a tag such as v0.1.0.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Check the tag matches the version
+        run: test "v$(python3 -c 'import re,pathlib;print(re.search(r"__version__ = \"(.+)\"", pathlib.Path("src/commodities_quant/__init__.py").read_text()).group(1))')" = "${GITHUB_REF_NAME}"
+      - name: Build
+        run: uv build
+      - name: Check metadata
+        run: uvx twine check dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

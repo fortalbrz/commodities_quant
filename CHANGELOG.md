@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] — Unreleased
+
+First public release.
+
+### Added
+
+- **Data layer**: instrument metadata (`instruments.toml` plus `config.toml`), free providers (Yahoo; B3 for the
+  Brazilian contracts), stored curve histories in Parquet, constant-position backfill.
+- **Curves and rolls**: continuous series with roll-adjusted returns at any roll-cycle depth, annualised roll yield.
+- **Spreads and seasonality**: configurable multi-leg spreads (crush, calendar, location) with unit conversion, and
+  across-year seasonal profiles.
+- **Signals and backtests**: momentum, carry, value and seasonal signals, volatility targeting, a cost-aware backtest,
+  performance statistics and a momentum parameter sweep (batched on the GPU when it pays).
+- **Options and risk**: Black-76 prices and Greeks, vectorised implied volatility, a volatility surface with
+  calendar and butterfly checks, and historical, parametric and Monte Carlo VaR / ES of futures-and-options books.
+- **Interfaces**: the `commodities-quant` command line (extra `cli`), a local HTTP API on `127.0.0.1` (extra `api`,
+  `commodities-quant serve`), and `commodities_quant.services`, the orchestration both share.
+- GPU execution through CuPy (extra `gpu`) wherever a benchmark shows it pays; results do not depend on the device.
+
+[0.1.0]: https://github.com/fortalbrz/commodities_quant/releases/tag/v0.1.0

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "commodities-quant"
-version = "0.0.1"
+dynamic = ["version"]
 description = "Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 authors = [{ name = "Jorge Albuquerque" }]
 keywords = [
     "commodities", "futures", "quantitative-finance", "term-structure", "roll-yield", "spreads", "seasonality",
-    "backtesting", "black-76", "risk",
+    "backtesting", "black-76", "options", "implied-volatility", "value-at-risk", "risk", "fastapi",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -67,13 +67,22 @@ notebooks = [
 
 [project.urls]
 Homepage = "https://github.com/fortalbrz/commodities_quant"
+Documentation = "https://github.com/fortalbrz/commodities_quant#readme"
 Issues = "https://github.com/fortalbrz/commodities_quant/issues"
+Changelog = "https://github.com/fortalbrz/commodities_quant/blob/main/CHANGELOG.md"
 
 [project.scripts]
 commodities-quant = "commodities_quant.cli:main"
 
+[tool.hatch.version]
+path = "src/commodities_quant/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/commodities_quant"]
+
+# The sdist carries the code, tests and docs needed to build and test; never the seed data or notebooks.
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tests", "README.md", "LICENSE", "CHANGELOG.md", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

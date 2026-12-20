@@ -414,7 +414,6 @@ wheels = [
 
 [[package]]
 name = "commodities-quant"
-version = "0.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -475,19 +474,22 @@ notebooks = [
 
 [package.metadata]
 requires-dist = [
-    { name = "commodities-quant", extras = ["cli", "stats", "api"], marker = "extra == 'all'" },
     { name = "cupy-cuda13x", extras = ["ctk"], marker = "sys_platform != 'darwin' and extra == 'gpu'", specifier = ">=14.2" },
+    { name = "fastapi", marker = "extra == 'all'", specifier = ">=0.115" },
     { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.115" },
     { name = "numpy", specifier = ">=2.2.6" },
     { name = "pandas", specifier = ">=2.3.3" },
     { name = "pyarrow", specifier = ">=25.0.1" },
     { name = "requests", specifier = ">=2.34.2" },
+    { name = "statsmodels", marker = "extra == 'all'", specifier = ">=0.15" },
     { name = "statsmodels", marker = "extra == 'stats'", specifier = ">=0.15" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.5.0" },
+    { name = "typer", marker = "extra == 'all'", specifier = ">=0.12" },
     { name = "typer", marker = "extra == 'cli'", specifier = ">=0.12" },
+    { name = "uvicorn", marker = "extra == 'all'", specifier = ">=0.32" },
     { name = "uvicorn", marker = "extra == 'api'", specifier = ">=0.32" },
 ]
-provides-extras = ["cli", "all", "gpu", "stats", "api"]
+provides-extras = ["all", "api", "cli", "gpu", "stats"]
 
 [package.metadata.requires-dev]
 dev = [
