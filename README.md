@@ -43,6 +43,7 @@ Walkthroughs:
  - [07 - relationships](notebooks/07_relationships.ipynb)
  - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb)
  - [09 - gallery](notebooks/09_gallery.ipynb): sample charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
+ - [10 - validation](notebooks/10_validation.ipynb): is the best backtest more than luck? deflated Sharpe, multiple-testing, Reality Check / SPA, PBO, bootstrap intervals, purged splits (`make nb-10`)
 
  
 ## Gallery

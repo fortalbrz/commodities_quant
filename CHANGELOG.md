@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
   `robust` / `overfit` / `inconclusive` verdict. Also `sweep.sweep_returns` (the net returns of every sweep
   combination), `services.validate_run`, the `validate` command and `POST /v1/validate`. The bootstrap is identical on
   every device, chunk size and worker.
+- **Validation notebook**: `notebooks/10_validation.ipynb` (`make nb-10`), eleven plotly figures: the same momentum
+  grid on a random walk and on a trending market, deflated Sharpe against the number of trials, adjusted p-values and
+  the haircut, SPA, PBO, bootstrap intervals, purged K-fold and walk-forward timelines, and the shipped seed data.
 - **Notebook gallery**: `notebooks/09_gallery.ipynb`, fourteen finished plotly figures (term structures, soybean roll
   yield, seasonal paths, momentum equity / drawdown / sweep, lead-lag matrix, a Kalman hedge, volatility surface, VaR
   and a bootstrap fan, deseasonalization, curve PCA), each a small analysis on seed or seeded synthetic data.

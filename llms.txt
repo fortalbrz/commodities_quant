@@ -63,6 +63,7 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/curve_seasonality.py](src/commodities_quant/curve_seasonality.py): seasonal premium by delivery month across a futures curve, Sørensen two-factor model, constant-maturity PCA
 - [notebooks/08_deseasonalization.ipynb](notebooks/08_deseasonalization.ipynb): deseasonalizing series and futures curves
 - [notebooks/09_gallery.ipynb](notebooks/09_gallery.ipynb): a gallery of 14 plotly figures, one small analysis per SDK area (seed and seeded synthetic data)
+- [notebooks/10_validation.ipynb](notebooks/10_validation.ipynb): 11 plotly figures: the same momentum grid on noise and on a trend, deflated Sharpe, adjusted p-values, SPA, PBO, bootstrap intervals, purged splits, and the seed data
 
 ## Optional
 

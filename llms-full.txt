@@ -15,7 +15,7 @@ curves (a premium per delivery month, Sørensen two-factor model, constant-matur
 notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
 notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb,
-notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures).
+notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures).
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
 </summary>
 
