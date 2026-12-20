@@ -47,7 +47,7 @@ CELLS = [
 
     | # | Section | Figures |
     |---|---|---|
-    | 1 | Curves and carry | term structures, roll-yield heatmap |
+    | 1 | Curves and carry | term structures, soybean roll yield |
     | 2 | Spreads and seasonality | crush margin with a seasonal band, month x year heatmap |
     | 3 | Signals and backtest | equity, drawdown and Sharpe, parameter sweep, contribution |
     | 4 | Relationships | lead-lag matrix, a cointegrated pair |
@@ -65,7 +65,7 @@ CELLS = [
     does that change as the curve rolls forward?
 
     **Reading the figures.** In the term structures each line is one date: it slopes down in backwardation and up
-    in contango, and the legend gives the front-to-second-month slope. The second figure shows the annualised roll
+    in contango, and the labels on four of the curves give their month and the front-to-second-month slope. The second figure shows the annualised roll
     yield (`roll_yield`: positive when the near contract trades above the far one) of soybeans, with the B3 contract
     on top. Most roots in the seed have gaps in their prices: only soybeans have a usable roll yield for most days.
     """),
@@ -146,26 +146,30 @@ CELLS = [
 
     **Reading the figures.** The first shows a soybean-crush-like margin year by year: each thin line is one year
     rebased to its first day (`seasonal_paths`), the band is the middle half of the years, and the latest year is
-    in orange. The second lays the monthly sums as a year x month grid (`seasonal_profile`: the bars on the right
-    are the mean across years).
+    in orange. The second lays the monthly sums as a year x month grid (`seasonal_profile`: the bars in the row
+    underneath are the mean of each month across years).
     """),
     code("""
     from commodities_quant.seasonality import seasonal_paths, seasonal_profile
 
-    rng = np.random.default_rng(7)
-    days = pd.bdate_range("2010-01-01", "2024-12-31")
-    doy = days.day_of_year.to_numpy()
-    noise = np.zeros(len(days))
-    for t in range(1, len(days)):  # a slow AR(1) wander so that years differ
-        noise[t] = 0.985 * noise[t - 1] + rng.normal(0, 0.12)
+    rng_m = np.random.default_rng(7)
+    days_m = pd.bdate_range("2010-01-01", "2024-12-31")
+    doy = days_m.day_of_year.to_numpy()
+    noise = np.zeros(len(days_m))
+    for t in range(1, len(days_m)):  # a slow AR(1) wander so that years differ
+        noise[t] = 0.985 * noise[t - 1] + rng_m.normal(0, 0.12)
     # A margin that is lowest in late January and highest in late July (USD per bushel), plus the wander.
-    margin = pd.Series(1.6 + 0.9 * np.sin(2 * np.pi * (doy - 120) / 365.25) + noise, index=days, name="margin")
-    paths = seasonal_paths(margin, by="dayofyear")
-    print(f"{paths.shape[1]} years x {paths.shape[0]} day-of-year buckets")
+    margin = pd.Series(1.6 + 0.9 * np.sin(2 * np.pi * (doy - 120) / 365.25) + noise, index=days_m, name="margin")
+    margin_paths = seasonal_paths(margin, by="dayofyear")
+    print(f"{margin_paths.shape[1]} years x {margin_paths.shape[0]} day-of-year buckets")
+    # Monthly increments for (d), drawn here so that no figure cell advances a shared random generator.
+    month_gain = np.where(days_m.month == 1, 0.02, np.where(days_m.month == 7, -0.01, 0.0))  # planted seasonal
+    n_in_month = pd.Series(1, index=days_m).groupby([days_m.year, days_m.month]).transform("size").to_numpy()
+    increments = pd.Series(month_gain / n_in_month + rng_m.normal(0, 0.003, len(days_m)), index=days_m)
     """),
     code("""
     # (c) The seasonal path of a crush-like margin, year by year.
-    paths_w = paths.ffill()  # carry a path over the days a year has no row (holidays)
+    paths_w = margin_paths.ffill()  # carry a path over the days a year has no row (holidays)
     last_year = paths_w.columns[-1]
     past = paths_w.drop(columns=last_year)
     q25, q50, q75 = (past.quantile(q, axis=1) for q in (0.25, 0.5, 0.75))
@@ -185,9 +189,6 @@ CELLS = [
     """),
     code("""
     # (d) Monthly sums as a year x month grid with the seasonal profile on the margin.
-    month_gain = np.where(days.month == 1, 0.02, np.where(days.month == 7, -0.01, 0.0))  # planted seasonal
-    n_in_month = pd.Series(1, index=days).groupby([days.year, days.month]).transform("size").to_numpy()
-    increments = pd.Series(month_gain / n_in_month + rng.normal(0, 0.003, len(days)), index=days)
     grid = increments.groupby([increments.index.year, increments.index.month]).sum().unstack() * 100
     profile = seasonal_profile(increments, by="month")
     names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -457,7 +458,7 @@ CELLS = [
     """),
     code("""
     from commodities_quant.options import black76_price, implied_vols
-    from commodities_quant.risk import book, historical_var, monte_carlo_var, parametric_var, revalue
+    from commodities_quant.risk import book as risk_book, historical_var, monte_carlo_var, parametric_var, revalue
     from commodities_quant.surface import vol_surface
 
     DATE = pd.Timestamp("2026-12-08")
@@ -509,24 +510,24 @@ CELLS = [
     code("""
     # (l) One-day P&L of a futures-and-options book, three VaRs, and a 20-day bootstrap fan.
     rng = np.random.default_rng(42)
-    days = pd.bdate_range(end="2026-12-08", periods=2000)
+    hist_days = pd.bdate_range(end="2026-12-08", periods=2000)
     z = rng.standard_t(4, size=(2000, 2)) / np.sqrt(2.0)
     z[:, 1] = 0.4 * z[:, 0] + np.sqrt(1 - 0.4**2) * z[:, 1]
-    hist = pd.DataFrame(z * [0.012, 0.02], index=days, columns=["A", "B"])  # daily log returns, Student-t(4)
-    exp1, exp2 = days[-1] + pd.Timedelta(days=45), days[-1] + pd.Timedelta(days=120)
-    two = book(pd.DataFrame({
+    hist = pd.DataFrame(z * [0.012, 0.02], index=hist_days, columns=["A", "B"])  # daily log returns, Student-t(4)
+    exp1, exp2 = hist_days[-1] + pd.Timedelta(days=45), hist_days[-1] + pd.Timedelta(days=120)
+    two = risk_book(pd.DataFrame({
         "underlying": ["A", "A", "A", "B", "B"], "kind": ["F", "C", "P", "F", "C"],
         "strike": [np.nan, 10.5, 9.5, np.nan, 75.0], "expiry": [pd.NaT, exp1, exp2, pd.NaT, exp1],
         "quantity": [50_000.0, -100_000.0, 40_000.0, -2_000.0, 3_000.0], "forward": [10.0, 10.0, 10.0, 70.0, 70.0],
         "vol": [np.nan, 0.25, 0.28, np.nan, 0.35],
-    }), days[-1], {"A": "US$/bu", "B": "US$/bbl"})
+    }), hist_days[-1], {"A": "US$/bu", "B": "US$/bbl"})
     pnl = np.asarray(revalue(two, hist.to_numpy(), 1, np))  # the book revalued on every historical day
     var = {"historical": historical_var(two, hist, 0.99, 1, 2000), "parametric": parametric_var(two, hist, 0.99, 1, 2000),
            "Monte Carlo": monte_carlo_var(two, hist, 0.99, 1, 2000, n_paths=200_000, device="cpu")}
     # Bootstrap fan: 1,000 paths of 20 days, each day drawn with replacement from the 2,000 historical daily P&Ls.
     draws = np.random.default_rng(7).integers(0, len(pnl), size=(1000, 20))
-    paths = np.cumsum(pnl[draws], axis=1)
-    band = {q: np.quantile(paths, q, axis=0) for q in (0.05, 0.25, 0.5, 0.75, 0.95)}
+    fan_paths = np.cumsum(pnl[draws], axis=1)
+    band = {q: np.quantile(fan_paths, q, axis=0) for q in (0.05, 0.25, 0.5, 0.75, 0.95)}
     fig = psub.make_subplots(rows=1, cols=2, column_widths=[0.55, 0.45], horizontal_spacing=0.09,
                              subplot_titles=("One-day P&L (2,000 historical days)", "20-day bootstrap of cumulative P&L"))
     fig.add_trace(go.Histogram(x=pnl, nbinsx=80, marker_color="rgba(37,125,224,0.55)", showlegend=False,

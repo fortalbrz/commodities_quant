@@ -66,3 +66,32 @@ def test_data_tags(figures) -> None:
 
 def test_figure_json_is_small(figures) -> None:
     assert all(len(json.dumps(f)) < 1_000_000 for f in figures)
+
+
+def _exec(src: str, ns: dict, name: str) -> list[str]:
+    """Run one code cell in ``ns`` and return the figures it showed, as JSON."""
+    import plotly.graph_objects as go
+
+    shown: list[str] = []
+    original = go.Figure.show
+    go.Figure.show = lambda self, *a, **k: shown.append(self.to_json())
+    try:
+        exec(compile(src, name, "exec"), ns)  # ruff: ignore[exec] - our own notebook, run as a notebook would
+    finally:
+        go.Figure.show = original
+    return shown
+
+
+def test_each_cell_can_be_rerun_after_run_all() -> None:
+    """After Run All, one cell run again alone gives the same figures.
+
+    No section may overwrite a name another section relies on, or draw from a generator another cell advanced.
+    """
+    nb = nbformat.read(PATH, as_version=4)
+    cells = [c.source for c in nb.cells if c.cell_type == "code"]
+    ns: dict = {"__name__": "__main__"}
+    first = [_exec(src, ns, f"<cell {i}>") for i, src in enumerate(cells)]
+    assert sum(map(len, first)) >= N_FIGURES
+    for i, src in enumerate(cells):
+        again = _exec(src, dict(ns), f"<cell {i} again>")  # a copy of the end state of Run All, one cell at a time
+        assert again == first[i], f"cell {i} gives a different result when run again after Run All"
