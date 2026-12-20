@@ -302,17 +302,15 @@ def attach_forwards(quotes: pd.DataFrame, histories: Mapping[str, pd.DataFrame])
     out = quotes.copy()
     if "forward" not in out.columns:
         out["forward"] = np.nan
-    prices = {}
-    for frame in histories.values():
-        if frame is None or frame.empty:
-            continue
-        for row in frame[["base_date", "contract", "last_price"]].itertuples(index=False):
-            prices[pd.Timestamp(row.base_date), str(row.contract)] = float(row.last_price)
-    need = out["forward"].isna()
-    looked = [
-        prices.get((pd.Timestamp(d), str(c)), np.nan) for d, c in zip(out["base_date"], out["contract"], strict=True)
-    ]
-    out["forward"] = out["forward"].where(~need, pd.Series(looked, index=out.index))
+    frames = [f[["base_date", "contract", "last_price"]] for f in histories.values() if f is not None and not f.empty]
+    if frames:
+        table = pd.concat(frames, ignore_index=True)
+        table["base_date"] = pd.to_datetime(table["base_date"])
+        table["contract"] = table["contract"].astype(str)
+        table = table.drop_duplicates(["base_date", "contract"], keep="last")
+        keys = out[["base_date", "contract"]].astype({"contract": str})
+        found = keys.merge(table, how="left", on=["base_date", "contract"])["last_price"].to_numpy(dtype=float)
+        out["forward"] = out["forward"].fillna(pd.Series(found, index=out.index))
     still = int(out["forward"].isna().sum())
     if still:
         logger.warning("attach_forwards: %d quote(s) without a forward (no stored price for the contract that day)",

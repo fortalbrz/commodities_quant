@@ -235,7 +235,7 @@ def test_load_quotes(tmp_path, caplog) -> None:
     frame.drop(columns="price").to_csv(tmp_path / "noprice.csv", index=False)
     with pytest.raises(ConfigError, match="price"):
         load_option_quotes(tmp_path / "noprice.csv")
-    with pytest.raises(ConfigError, match="missing.csv"):
+    with pytest.raises(ConfigError, match=r"missing\.csv"):
         load_option_quotes(tmp_path / "missing.csv")
 
 
@@ -253,7 +253,7 @@ def test_attach_forwards(caplog) -> None:
         }
     )
     out = attach_forwards(q, {"ZS": hist})
-    assert np.isnan(out.loc[0, "forward"])
+    assert pd.isna(out.loc[0, "forward"])
     assert out.loc[1, "forward"] == 999.0
     assert (out.loc[2:, "forward"] == 1000.0).all()
     assert "1 quote" in caplog.text
