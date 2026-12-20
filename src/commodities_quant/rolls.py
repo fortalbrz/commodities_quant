@@ -47,13 +47,10 @@ def held_contracts(spec: ContractSpec, days: Sequence[dt.date], depth: int = 1) 
     Args:
         spec: The product.
         days: Dates, any order.
-        depth: 1 = front of the roll cycle, 2 = the next cycle contract, ...
+        depth: 1 = front of the roll cycle, 2 = the next cycle contract, ... (``ContractError`` if < 1).
 
     Returns:
         The held contract per day, in the order of ``days``.
-
-    Raises:
-        ContractError: If ``depth < 1``.
     """
     _check_depth(depth)
     if not days:
@@ -69,13 +66,11 @@ def held_contract(spec: ContractSpec, day: dt.date, depth: int = 1) -> str:
     Args:
         spec: The product.
         day: Calendar date.
-        depth: 1 = front of the roll cycle (first cycle contract whose roll date is after ``day``), 2 = the next one.
+        depth: 1 = front of the roll cycle (first cycle contract whose roll date is after ``day``), 2 = the next one
+            (``ContractError`` if < 1).
 
     Returns:
         The contract code.
-
-    Raises:
-        ContractError: If ``depth < 1``.
     """
     _check_depth(depth)
     return held_contracts(spec, [day], depth)[0]
@@ -88,15 +83,12 @@ def roll_schedule(spec: ContractSpec, start: dt.date, end: dt.date, depth: int =
         spec: The product.
         start: First date of interest.
         end: Last date of interest.
-        depth: Cycle depth, as in :func:`held_contract`.
+        depth: Cycle depth, as in :func:`held_contract` (``ContractError`` if < 1).
 
     Returns:
         Frame ``contract``, ``start`` (first day held: the calendar day after the previous front roll), ``roll_date``
         (the front contract's roll date, at whose close this contract is left), one row per holding interval that
         intersects ``[start, end]``.
-
-    Raises:
-        ContractError: If ``depth < 1``.
     """
     _check_depth(depth)
     years_ahead = 2 + depth // max(len(spec.roll_cycle), 1)

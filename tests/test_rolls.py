@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import itertools
+from typing import cast
 
 import pandas as pd
 import pytest
@@ -59,10 +61,17 @@ def test_depth_must_be_positive(instruments) -> None:
 
 def test_held_contracts_matches_scalar(instruments) -> None:
     zs = instruments["ZS"]
-    days = list(pd.bdate_range("2026-11-01", "2027-12-31").date)
+    days = [ts.date() for ts in pd.bdate_range("2026-11-01", "2027-12-31")]
     for depth in (1, 3):
         assert held_contracts(zs, days, depth) == [held_contract(zs, d, depth) for d in days]
     assert held_contracts(zs, [], 1) == []
+
+
+def _rows(sched: pd.DataFrame) -> list[tuple[str, dt.date, dt.date]]:
+    return [
+        (str(c), cast("dt.date", s), cast("dt.date", r))
+        for c, s, r in zip(sched["contract"], sched["start"], sched["roll_date"], strict=True)
+    ]
 
 
 def test_schedule_contiguous(instruments) -> None:
@@ -71,13 +80,14 @@ def test_schedule_contiguous(instruments) -> None:
     assert list(sched.columns) == ["contract", "start", "roll_date"]
     # ZSF27 rolls before Christmas 2026, so 2027 opens on ZSH27; ZSF28 rolls in December 2027, so it closes on ZSH28
     assert list(sched["contract"]) == ["ZSH27", "ZSK27", "ZSN27", "ZSQ27", "ZSU27", "ZSX27", "ZSF28", "ZSH28"]
-    for prev, cur in zip(sched.itertuples(), list(sched.itertuples())[1:], strict=False):
-        assert cur.start == prev.roll_date + dt.timedelta(days=1)
-    assert sched.iloc[0]["start"] <= D(2027, 1, 1) <= sched.iloc[0]["roll_date"]
-    assert sched.iloc[-1]["start"] <= D(2027, 12, 31) <= sched.iloc[-1]["roll_date"]
-    for row in sched.itertuples():
-        assert held_contract(zs, row.start) == row.contract
-        assert held_contract(zs, row.roll_date - dt.timedelta(days=1)) == row.contract
+    rows = _rows(sched)
+    for (_, _, prev_roll), (_, start, _) in itertools.pairwise(rows):
+        assert start == prev_roll + dt.timedelta(days=1)
+    assert rows[0][1] <= D(2027, 1, 1) <= rows[0][2]
+    assert rows[-1][1] <= D(2027, 12, 31) <= rows[-1][2]
+    for contract, start, roll in rows:
+        assert held_contract(zs, start) == contract
+        assert held_contract(zs, roll - dt.timedelta(days=1)) == contract
 
 
 def test_schedule_depth_two(instruments) -> None:
