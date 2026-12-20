@@ -193,8 +193,8 @@ cross_correlation(x, y, max_lag=10, prewhiten=True, device=None) -> CcfResult(la
   b = y[t]; N(0, 1) under independence even with shared volatility clustering); best lag = largest |t|, pvalue =
   Sidak 1-(2Phi(|t|)-1)^(2L+1); llr = sum_{k>0} ccf^2 / sum_{k<0} ccf^2 (> 1: x leads); max_lag capped at n//4 (logged)
 lead_lag_matrix(returns, max_lag=10, prewhiten=True, device=None) -> LeadLagMatrix(best_lag, best_corr, pvalue, llr, n)
-  [i, j] = "i leads j"; antisymmetric lags; one matrix product per lag on xp (LEADLAG_GPU_PAYS = False until
-  benchmarked); columns prewhitened separately then aligned on their common dates (2 columns == cross_correlation);
+  [i, j] = "i leads j"; antisymmetric lags; one matrix product per lag on xp (LEADLAG_GPU_PAYS = False: benchmarked,
+  a tie); columns prewhitened separately then aligned on their common dates (2 columns == cross_correlation);
   a constant column or one with < 10 rows is left out (logged) with NaN rows and columns
 hayashi_yoshida(x_levels, y_levels, max_lag=10, device=None) -> HyResult(lags, corr, best_lag, best_corr, n_x, n_y)
   each series on its own dates (no filling); lag = positions on the union calendar; not demeaned; no p-value
@@ -226,7 +226,7 @@ johansen(levels, det_order=0 (-1 none, 1 trend), k_ar_diff=None (BIC), bootstrap
   statsmodels' coint_johansen for k_ar_diff >= 1 (the level regressor is the previous row; statsmodels' k_ar_diff = 0
   uses the current row). Wild (Rademacher) bootstrap of Cavaliere-Rahbek-Taylor per rank in sequence, draws from
   default_rng(seed + r) on the CPU (packed bits), replicates batched on xp in chunks under JOHANSEN_MAX_BYTES = 2**28
-  (results independent of the chunk and device; JOHANSEN_GPU_PAYS = False); rank = first r with p > level; later
+  (results independent of the chunk and device; JOHANSEN_GPU_PAYS = False: benchmarked, GPU slower); rank = first r with p > level; later
   p-values NaN; a replicate that cannot be estimated is dropped (logged, p from the rest). The asymptotic critical
   values (Osterwald-Lenum, as statsmodels) over-reject a true rank even in long samples when the levels have no drift
   (det_order 0) and far more with det_order 1: bootstrap=0 logs a warning. k_ar_diff < 0 -> ConfigError; too few
@@ -246,7 +246,7 @@ unobserved_seasonal(series, harmonics=2, period=252, params=None) -> frame filte
 seasonality_tests(series, harmonics=2) -> rows kruskal_month, harmonic_wald (HAC), month_f (HC1); columns stat,
   pvalue, df, reject_5 (on daily changes; NaN when the span is < 2 years)
 season_verdict(table) -> "seasonal" (Wald and one other reject at 5 %) | "not seasonal" | "inconclusive"
-DESEASON_GPU_PAYS = False, DESEASON_MAX_BYTES = 2**28 (chunking; results do not depend on it)
+DESEASON_GPU_PAYS = True (benchmarked x1.5-x5.1), DESEASON_MAX_BYTES = 2**28 (chunking; results do not depend on it)
 
 # --- curve seasonality (curve_seasonality.py; sorensen needs the `stats` extra) ---
 Model: ln F(t, T_i) = L_t + S_t tau_i + s(m_i) + e: level and slope per date, premium s by DELIVERY month m (from the
@@ -270,7 +270,7 @@ constant_maturity(history, spec, premium | None, tenors=6, max_tau=2.0) -> frame
   within a date, never across dates; NaN outside a date's contracts)
 seasonal_pca(history, spec, premium, tenors=6, max_tau=1.5, n_components=3) -> PcaResult(tenors, loadings_raw,
   explained_raw, loadings_adjusted, explained_adjusted, n)   correlation PCA of daily changes, raw and ln F - s(m)
-CURVE_SEASON_GPU_PAYS = False, CURVE_SEASON_MAX_BYTES = 2**28, SORENSEN_MIN_DATES = 100
+CURVE_SEASON_GPU_PAYS = False (benchmarked: tie), CURVE_SEASON_MAX_BYTES = 2**28, SORENSEN_MIN_DATES = 100
 
 # --- asset panel (panel.py) ---
 AssetPanel(pnl, rolled, traded, kinds): frozen; date x asset frames on the union of the assets' dates (index base_date).

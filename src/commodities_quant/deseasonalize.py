@@ -32,8 +32,9 @@ from commodities_quant.errors import ConfigError, DependencyError
 
 logger = logging.getLogger(__name__)
 
-#: The GPU pays for the batched solves (False until benchmarked on an idle GPU).
-DESEASON_GPU_PAYS = False
+#: The GPU pays for the batched solves. 2026-12-20, idle RTX 5060 Ti, best of 3 (scripts/bench_stats.py, 30 x 5000):
+#: expanding_harmonic CPU 0.105 s, GPU 0.021 s (x5.1); harmonic_seasonal 0.041 s, 0.027 s (x1.5); equal within 1e-9.
+DESEASON_GPU_PAYS = True
 #: Memory budget of one chunk of columns (results do not depend on it).
 DESEASON_MAX_BYTES = 2**28
 #: Largest number of harmonics.
