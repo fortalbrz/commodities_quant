@@ -1,0 +1,142 @@
+"""Harmonic seasonal, expanding seasonal, MSTL, unobserved components and seasonality tests."""
+
+from __future__ import annotations
+
+import logging
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from commodities_quant import deseasonalize
+from commodities_quant.backend import gpu_available
+from commodities_quant.errors import ConfigError
+
+TWO_PI = 2 * np.pi
+
+
+def _planted(seed: int = 0, years: int = 6, sigma: float = 0.002, start: str = "2015-01-01") -> pd.Series:
+    """A random walk in calendar time plus 0.05 cos(2πu) + 0.03 sin(4πu), on weekdays."""
+    rng = np.random.default_rng(seed)
+    idx = pd.bdate_range(start, periods=261 * years)
+    u = deseasonalize.calendar_years(idx)
+    walk = np.cumsum(sigma * rng.standard_normal(len(idx)))
+    return pd.Series(walk + 0.05 * np.cos(TWO_PI * u) + 0.03 * np.sin(2 * TWO_PI * u), index=idx, name="x")
+
+
+def _walk(seed: int, years: int = 6, sigma: float = 0.005) -> pd.Series:
+    rng = np.random.default_rng(seed)
+    idx = pd.bdate_range("2015-01-01", periods=261 * years)
+    return pd.Series(np.cumsum(sigma * rng.standard_normal(len(idx))), index=idx, name="w")
+
+
+def test_calendar_years_origin() -> None:
+    u = deseasonalize.calendar_years(pd.DatetimeIndex(["2000-01-01", "2001-01-01"]))
+    np.testing.assert_allclose(u, [0.0, 366 / 365.25])
+
+
+def test_planted_seasonal_recovered() -> None:
+    fit = deseasonalize.harmonic_seasonal(_planted())
+    coef = fit.coef["x"]
+    assert fit.harmonics["x"] == 2
+    assert coef["a1"] == pytest.approx(0.05, abs=0.01)
+    assert coef["b1"] == pytest.approx(0.0, abs=0.01)
+    assert coef["a2"] == pytest.approx(0.0, abs=0.01)
+    assert coef["b2"] == pytest.approx(0.03, abs=0.01)
+    grid = pd.date_range("2001-01-01", "2001-12-31")
+    u = deseasonalize.calendar_years(grid)
+    truth = 0.05 * np.cos(TWO_PI * u) + 0.03 * np.sin(2 * TWO_PI * u)
+    assert fit.amplitude["x"] == pytest.approx(np.ptp(truth), rel=0.1)
+    np.testing.assert_allclose(fit.adjusted["x"] + fit.seasonal["x"], _planted(), atol=1e-12)
+
+
+def test_levels_on_random_walk_is_spurious_differences_is_not() -> None:
+    walk = _walk(3)
+    diff = deseasonalize.harmonic_seasonal(walk)
+    assert diff.r2["w"] < 0.01
+    one = deseasonalize.harmonic_seasonal(walk, harmonics=1)
+    assert abs(one.coef["w"]["a1"]) < 0.02
+    assert abs(one.coef["w"]["b1"]) < 0.02
+    levels = deseasonalize.harmonic_seasonal(walk, on="levels")
+    assert levels.amplitude["w"] > diff.amplitude["w"]
+
+
+def test_gaps_do_not_move_seasonal() -> None:
+    full = _planted(seed=1)
+    keep = np.random.default_rng(9).random(len(full)) > 0.2
+    a = deseasonalize.harmonic_seasonal(full, harmonics=2).coef["x"]
+    b = deseasonalize.harmonic_seasonal(full[keep], harmonics=2).coef["x"]
+    np.testing.assert_allclose(a.to_numpy(), b.to_numpy(), atol=0.01)
+
+
+def test_constant_shift_invariant() -> None:
+    frame = _planted(seed=2).to_frame()
+    a = deseasonalize.harmonic_seasonal(frame)
+    b = deseasonalize.harmonic_seasonal(frame + 7.0)
+    pd.testing.assert_frame_equal(a.coef, b.coef, atol=1e-10, rtol=0)
+    pd.testing.assert_frame_equal(a.seasonal, b.seasonal, atol=1e-10, rtol=0)
+    pd.testing.assert_frame_equal(a.adjusted, b.adjusted - 7.0, atol=1e-10, rtol=0)
+
+
+def test_batched_equals_loop() -> None:
+    frame = pd.concat([_planted(seed=s).rename(f"c{s}") for s in range(3)], axis=1)
+    rng = np.random.default_rng(5)
+    frame = frame.mask(rng.random(frame.shape) < np.array([0.0, 0.1, 0.3]))
+    batch = deseasonalize.harmonic_seasonal(frame)
+    for col in frame.columns:
+        alone = deseasonalize.harmonic_seasonal(frame[col])
+        np.testing.assert_allclose(batch.coef[col], alone.coef[col], rtol=1e-10, atol=1e-14)
+        assert batch.harmonics[col] == alone.harmonics[col]
+        assert batch.nobs[col] == alone.nobs[col]
+
+
+def test_short_or_constant_column_nan(caplog) -> None:
+    frame = _planted(seed=4).to_frame()
+    frame["short"] = frame["x"].where(frame.index < frame.index[0] + pd.Timedelta(days=548))
+    frame["flat"] = 1.0
+    with caplog.at_level(logging.WARNING):
+        fit = deseasonalize.harmonic_seasonal(frame)
+    assert fit.coef["short"].isna().all()
+    assert fit.coef["flat"].isna().all()
+    assert np.isnan(fit.amplitude["flat"])
+    assert fit.coef["x"].notna().all()
+    assert "short" in caplog.text
+    assert "flat" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"on": "returns"}, {"harmonics": 0}, {"harmonics": 13}, {"max_harmonics": 0}, {"max_harmonics": 13}]
+)
+def test_bad_options_config_error(kwargs) -> None:
+    with pytest.raises(ConfigError):
+        deseasonalize.harmonic_seasonal(_planted(), **kwargs)
+
+
+def test_non_datetime_index_config_error() -> None:
+    with pytest.raises(ConfigError, match="datetime"):
+        deseasonalize.harmonic_seasonal(pd.Series([1.0, 2.0, 3.0]))
+
+
+def test_by_month_shape() -> None:
+    fit = deseasonalize.harmonic_seasonal(_planted())
+    table = deseasonalize.by_month(fit)
+    assert list(table.index) == list(range(1, 13))
+    assert abs(float(table["x"].mean())) < 0.002
+    grid = pd.date_range("2001-01-01", "2001-12-31")
+    u = deseasonalize.calendar_years(grid)
+    truth = pd.Series(0.05 * np.cos(TWO_PI * u) + 0.03 * np.sin(2 * TWO_PI * u), index=grid)
+    np.testing.assert_allclose(table["x"], truth.groupby(grid.month).mean(), atol=0.01)
+
+
+def test_seasonal_at_matches_fit() -> None:
+    fit = deseasonalize.harmonic_seasonal(_planted())
+    again = deseasonalize.seasonal_at(fit, pd.DatetimeIndex(fit.seasonal.index[:10]))
+    pd.testing.assert_frame_equal(again, fit.seasonal.iloc[:10], atol=1e-14, rtol=0)
+
+
+@pytest.mark.skipif(not gpu_available(), reason="no usable GPU")
+def test_gpu_equals_cpu() -> None:
+    frame = pd.concat([_planted(seed=s).rename(f"c{s}") for s in range(4)], axis=1)
+    cpu = deseasonalize.harmonic_seasonal(frame, device="cpu")
+    gpu = deseasonalize.harmonic_seasonal(frame, device="gpu")
+    np.testing.assert_allclose(gpu.coef, cpu.coef, rtol=1e-9, atol=1e-13)
