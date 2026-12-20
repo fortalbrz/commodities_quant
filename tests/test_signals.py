@@ -10,7 +10,16 @@ import pytest
 
 from commodities_quant import ConfigError
 from commodities_quant.panel import AssetPanel, asset_panel
-from commodities_quant.signals import carry_signal, momentum, seasonal_signal, value
+from commodities_quant.signals import (
+    carry_signal,
+    cs_rank,
+    momentum,
+    risk_adjust,
+    seasonal_signal,
+    ts_sign,
+    value,
+    vol_target,
+)
 from commodities_quant.signals._windows import rolling_mean, rolling_std, rolling_sum, shift
 from tests.helpers import synthetic_frames
 from tests.test_seasonality import jan_up_jul_down
@@ -67,6 +76,9 @@ SIGNALS = {
     "value": lambda p: value(p, lookback=60, half_window=5),
     "seasonal": lambda p: seasonal_signal(p, by="week", min_years=1),
     "carry": lambda p: carry_signal({c: _ry(p, c) for c in p.pnl.columns}, p, window=3),
+    "vol_target": lambda p: vol_target(ts_sign(momentum(p, 30, 5)), p, window=20),
+    "cs_rank": lambda p: cs_rank(momentum(p, 30, 5)),
+    "risk_adjust": lambda p: risk_adjust(momentum(p, 30, 5), p, window=20),
 }
 
 
