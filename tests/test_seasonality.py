@@ -88,3 +88,9 @@ def test_nan_increments_skipped() -> None:
     assert prof["years"].eq(5).all()
     assert np.isfinite(prof["mean"]).all()
     assert seasonal_profile(pd.Series(dtype=float, index=pd.DatetimeIndex([]))).empty
+
+
+def test_paths_do_not_depend_on_row_order() -> None:
+    level = pd.Series(np.arange(len(DAYS), dtype=float), index=DAYS)
+    shuffled = level.sample(frac=1.0, random_state=np.random.default_rng(1))
+    pd.testing.assert_frame_equal(seasonal_paths(shuffled), seasonal_paths(level))

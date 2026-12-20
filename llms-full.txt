@@ -144,7 +144,8 @@ price_factor(leg_unit, qty_unit, out_unit) = quantity_factor(qty_unit, leg.quant
 
 # --- spreads (spreads.py, spreads.toml) ---
 load_spreads(overrides=None, instruments=None) -> {name: SpreadSpec}   built-ins merged with config.toml [spreads]
-  (ConfigError / UnitError at load time).  get_spread(spreads, name).  Built-ins: crush (-1 bu ZS + 44 lb ZM + 11 lb ZL,
+  (ConfigError / UnitError at load time for config tables; a built-in made invalid by an instrument override is logged
+  and dropped). Two legs resolving to the same contract, or `months` on a driver-root leg, are ConfigErrors.  get_spread(spreads, name).  Built-ins: crush (-1 bu ZS + 44 lb ZM + 11 lb ZL,
   US$/bu), crack321 (-1 bbl CL + 28 gal RB + 14 gal HO, US$/bbl), fob_premium (+1 t SOY - 36.7437 bu ZS, US$/t, HKX).
 SpreadLeg(root, qty, unit, months=(), offset=0);  SpreadSpec(name, title, unit, legs, roll_months, specs, driver,
   coefficients)  .package(driver_code) -> one code per leg.  Leg 1 = driver (roll cycle/dates); other legs: first
@@ -170,7 +171,8 @@ expanding_seasonal(increments, by="month", min_years=3) -> Series: mean bucket s
 half_life(x, device=None) -> float | Series (per column) | ndarray: OLS dx_t = a + b x_{t-1} over consecutive finite
   pairs, -ln2 / ln(1+b); inf when b >= 0; NaN with < 10 pairs, a constant series or b <= -1. Runs on xp (GPU if usable).
 adf(x, regression="c", autolag="AIC") -> AdfResult(stat, pvalue, lags, nobs, critical)
-engle_granger(y, x, trend="c") -> CointResult(stat, pvalue, critical, beta, alpha, residual, half_life)
+engle_granger(y, x) -> CointResult(stat, pvalue, critical, beta, alpha, residual, half_life)   hedge y = alpha + beta x
+  Degenerate input (< 10 finite/common values, a constant series) -> NaN result (empty residual), logged, never raised.
   adf / engle_granger need the `stats` extra; without it DependencyError (also ImportError) naming commodities-quant[stats].
 </python_api>
 

@@ -115,6 +115,11 @@ class SpreadSpec:
 def _coefficient(i: int, leg: SpreadLeg, spec: ContractSpec, driver: ContractSpec, out: str) -> float:
     if leg.qty == 0 or not math.isfinite(leg.qty):
         raise ConfigError(f"leg {i} ({leg.root}): qty must be a non-zero number")
+    if leg.months and leg.root == driver.root:
+        raise ConfigError(
+            f"leg {i} ({leg.root}): months is not used on the driver root; restrict the driver with roll_months "
+            "and pair same-root legs with offset"
+        )
     if leg.months and not set(leg.months) <= set(spec.months):
         raise ConfigError(f"leg {i} ({leg.root}): months must be listed months of {leg.root}")
     if leg.offset < 0 or (leg.offset and leg.root != driver.root):
@@ -131,7 +136,10 @@ def _check_rolls(spread: SpreadSpec) -> None:
         for month in driver.roll_cycle:
             code = driver.code(year, month)
             roll = driver.roll_date(code)
-            for leg, paired in zip(spread.legs[1:], spread.package(code)[1:], strict=True):
+            package = spread.package(code)
+            if len(set(package)) < len(package):
+                raise ConfigError(f"two legs resolve to the same contract in {package}; use offset or months")
+            for leg, paired in zip(spread.legs[1:], package[1:], strict=True):
                 if spread.specs[leg.root].roll_date(paired) < roll:
                     raise ConfigError(
                         f"leg {leg.root}: {paired} rolls before the driver's {code} ({roll}); the package rolls on "
@@ -261,16 +269,28 @@ def load_spreads(
         Read-only mapping name (lower case) -> :class:`SpreadSpec`.
 
     Raises:
-        ConfigError: On an invalid table (unknown key or root, bad unit, legs or roll alignment).
+        ConfigError: On an invalid ``overrides`` table (unknown key or root, bad unit, legs or roll alignment). A
+            built-in spread that the overridden instruments make invalid is logged and dropped instead.
     """
     specs = instruments if instruments is not None else load_instruments()
     tables: dict[str, dict[str, Any]] = {name.lower(): dict(t) for name, t in _builtin_tables().items()}
+    touched: set[str] = set()
     for name, table in (overrides or {}).items():
         if not isinstance(table, Mapping):
             raise ConfigError(f"spreads.{name} must be a table, got {table!r}")
         key = name.strip().lower()
         tables[key] = {**tables.get(key, {}), **table}
-    return MappingProxyType({name: _spread(name, table, specs) for name, table in tables.items()})
+        touched.add(key)
+    out: dict[str, SpreadSpec] = {}
+    for name, table in tables.items():
+        try:
+            out[name] = _spread(name, table, specs)
+        except ConfigError as exc:
+            if name in touched:
+                raise
+            # A built-in the user never asked for must not stop every command (e.g. after an instrument override).
+            logger.warning("built-in %s; dropped (override it in config.toml [spreads.%s] to use it)", exc, name)
+    return MappingProxyType(out)
 
 
 def get_spread(spreads: Mapping[str, SpreadSpec], name: str) -> SpreadSpec:

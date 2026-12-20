@@ -9,6 +9,7 @@ statsmodels, imported lazily; without it they raise :class:`DependencyError`.
 from __future__ import annotations
 
 import importlib
+import logging
 import math
 from dataclasses import dataclass
 from types import ModuleType
@@ -20,8 +21,11 @@ import pandas as pd
 from commodities_quant.backend import array_module, to_numpy
 from commodities_quant.errors import DependencyError
 
-#: Fewer usable pairs than this give a NaN half-life.
+logger = logging.getLogger(__name__)
+
+#: Fewer usable pairs than this give a NaN half-life (and fewer values a NaN ADF / Engle-Granger result).
 MIN_PAIRS = 10
+_LEVELS = ("1%", "5%", "10%")
 
 
 def _stattools() -> ModuleType:
@@ -127,20 +131,30 @@ def adf(x: pd.Series, regression: str = "c", autolag: str | None = "AIC") -> Adf
     Returns:
         The test result.
     """
-    res = _stattools().adfuller(
-        pd.Series(x).dropna().to_numpy(dtype=float), regression=regression, autolag=autolag, result_object=True
-    )
+    stattools = _stattools()
+    values = pd.Series(x).to_numpy(dtype=float)
+    values = values[np.isfinite(values)]
+    if values.size < MIN_PAIRS or np.ptp(values) == 0:
+        logger.warning("adf: %d finite value(s)%s; NaN result", values.size, ", constant" if values.size else "")
+        return AdfResult(math.nan, math.nan, 0, int(values.size), dict.fromkeys(_LEVELS, math.nan))
+    try:
+        res = stattools.adfuller(values, regression=regression, autolag=autolag, result_object=True)
+    except (ValueError, np.linalg.LinAlgError) as exc:  # too short for the lags, singular regression
+        logger.warning("adf: %s; NaN result", exc)
+        return AdfResult(math.nan, math.nan, 0, int(values.size), dict.fromkeys(_LEVELS, math.nan))
     critical = {k: float(v) for k, v in res.critical_values.items()}
     return AdfResult(float(res.statistic), float(res.pvalue), int(res.lags), int(res.nobs), critical)
 
 
-def engle_granger(y: pd.Series, x: pd.Series, trend: str = "c") -> CointResult:
+def engle_granger(y: pd.Series, x: pd.Series) -> CointResult:
     """Engle-Granger two-step cointegration test, hedge ratio and residual (rows with a NaN dropped).
+
+    The hedge regression is ``y = alpha + beta * x`` (with a constant), the same one statsmodels' ``coint`` tests.
+    Fewer than :data:`MIN_PAIRS` common rows, or a constant series, give a NaN result with an empty residual (logged).
 
     Args:
         y: Dependent series.
         x: Regressor series (aligned on the index).
-        trend: ``"c"``, ``"ct"``, ``"ctt"`` or ``"n"`` (statsmodels ``coint``).
 
     Returns:
         The test result.
@@ -148,8 +162,13 @@ def engle_granger(y: pd.Series, x: pd.Series, trend: str = "c") -> CointResult:
     stattools = _stattools()
     both = pd.concat([pd.Series(y), pd.Series(x)], axis=1, keys=["y", "x"]).dropna()
     yv, xv = both["y"].to_numpy(dtype=float), both["x"].to_numpy(dtype=float)
+    if len(both) < MIN_PAIRS or np.ptp(xv) == 0 or np.ptp(yv) == 0:
+        logger.warning("engle_granger: %d common row(s) or a constant series; NaN result", len(both))
+        empty = pd.Series(dtype=float, name="residual")
+        nan = math.nan
+        return CointResult(nan, nan, dict.fromkeys(_LEVELS, nan), nan, nan, empty, nan)
     beta, alpha = np.polyfit(xv, yv, 1)
-    stat, pvalue, crit = stattools.coint(yv, xv, trend=trend)[:3]
+    stat, pvalue, crit = stattools.coint(yv, xv, trend="c")[:3]
     critical = dict(zip(("1%", "5%", "10%"), (float(c) for c in crit), strict=True))
     residual = pd.Series(yv - alpha - beta * xv, index=both.index, name="residual")
     return CointResult(

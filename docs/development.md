@@ -64,7 +64,7 @@ legs = [
 ]
 ```
 
-Leg keys: `root`, `qty` (signed), `unit` (quantity), optional `months` (restrict the leg's listing) and `offset` (same
+Leg keys: `root`, `qty` (signed), `unit` (quantity), optional `months` (restrict the leg's listing; not on the driver root: use `roll_months`) and `offset` (same
 root as the driver only). Units: currencies `US$`, `USc`, `R$`; mass `lb kg t st cwt ozt bag` (`sc` = `bag`), volume
 `gal bbl`, `MMBtu`, `bu`. Every rule is checked at load time (`ConfigError` / `UnitError`), including that no leg rolls
 before the driver over 2020-2035. `commodities-quant spreads` lists what loaded.

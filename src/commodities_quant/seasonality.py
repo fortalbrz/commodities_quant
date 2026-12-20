@@ -76,6 +76,7 @@ def seasonal_paths(level: pd.Series, by: str = "dayofyear") -> pd.DataFrame:
     Returns:
         Frame bucket x year of ``level - first level of that year`` (last observation per bucket).
     """
+    level = level.sort_index()
     years, buckets = _keys(level.index, by)
     frame = pd.DataFrame({"year": years, "bucket": buckets, "x": level.to_numpy(dtype=float)}).dropna()
     frame["x"] -= frame.groupby("year")["x"].transform("first")

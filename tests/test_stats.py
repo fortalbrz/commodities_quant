@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 import sys
 
@@ -95,3 +96,27 @@ def test_missing_statsmodels_raises_dependency_error(monkeypatch) -> None:
         adf(pd.Series(ar1(0.5, 200, 1)))
     with pytest.raises(ImportError):
         engle_granger(pd.Series(np.arange(50.0)), pd.Series(np.arange(50.0)))
+
+
+def test_degenerate_inputs_give_nan_not_errors(caplog) -> None:
+    const = pd.Series(np.full(100, 3.0))
+    for bad in (const, pd.Series(np.full(100, np.nan)), pd.Series([1.0, 2.0])):
+        res = adf(bad)
+        assert math.isnan(res.stat)
+        assert math.isnan(res.pvalue)
+    idx_a = pd.bdate_range("2020-01-01", periods=50)
+    idx_b = pd.bdate_range("2021-01-01", periods=50)
+    disjoint = engle_granger(pd.Series(np.arange(50.0), index=idx_a), pd.Series(np.arange(50.0), index=idx_b))
+    assert math.isnan(disjoint.pvalue)
+    assert disjoint.residual.empty
+    noise = pd.Series(np.random.default_rng(3).normal(0, 1, 300))
+    flat_x = engle_granger(noise, pd.Series(np.full(300, 2.0)))
+    assert math.isnan(flat_x.pvalue)  # no confident "cointegrated" verdict on a constant regressor
+    assert math.isnan(flat_x.beta)
+    assert "engle_granger" in caplog.text
+    assert "adf" in caplog.text
+
+
+def test_engle_granger_only_constant_trend() -> None:
+    # The hedge regression always has a constant; a `trend` argument would test another regression than the residual.
+    assert "trend" not in inspect.signature(engle_granger).parameters

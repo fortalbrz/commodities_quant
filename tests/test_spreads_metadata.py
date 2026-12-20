@@ -160,3 +160,56 @@ def test_crack321() -> None:
     assert crack.unit == "US$/bbl"
     assert crack.coefficients == pytest.approx((-1.0, 28.0, 14.0))  # per barrel of crude: 2/3 bbl RB, 1/3 bbl HO
     assert crack.package("CLG27") == ("CLG27", "RBG27", "HOG27")
+
+
+# --- final review fixes ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("table", "match"),
+    [
+        (  # old-crop/new-crop written with `months` on a driver-root leg: would book ZSN27 - ZSN27 = 0
+            {
+                "unit": "USc/bu",
+                "roll_months": "N",
+                "legs": [
+                    {"root": "ZS", "qty": 1, "unit": "bu"},
+                    {"root": "ZS", "qty": -1, "unit": "bu", "months": "X"},
+                ],
+            },
+            "roll_months.*offset",
+        ),
+        (  # `months` on the driver leg itself
+            {
+                "unit": "US$/t",
+                "legs": [
+                    {"root": "SOY", "qty": 1, "unit": "t", "months": "HKX"},
+                    {"root": "ZS", "qty": -36.7437, "unit": "bu"},
+                ],
+            },
+            "roll_months",
+        ),
+        (  # two identical legs
+            {
+                "unit": "USc/bu",
+                "legs": [{"root": "ZS", "qty": 1, "unit": "bu"}, {"root": "ZS", "qty": -1, "unit": "bu"}],
+            },
+            "same contract",
+        ),
+    ],
+)
+def test_driver_root_months_and_duplicate_legs_rejected(table, match) -> None:
+    with pytest.raises(ConfigError, match=match):
+        load_spreads({"bad": table})
+
+
+def test_invalid_builtin_spread_is_dropped_not_fatal(tmp_path, caplog) -> None:
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("[instruments.ZS]\nroll = { before_expiry = 5 }\n", encoding="utf-8")
+    settings = load_settings(cfg)  # the crush no longer aligns: logged and dropped, other commands keep working
+    assert "crush" not in settings.spreads
+    assert "fob_premium" in settings.spreads or "crack321" in settings.spreads
+    assert "crush" in caplog.text
+    cfg.write_text(cfg.read_text(encoding="utf-8") + '[spreads.crush]\nname = "mine"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="crush"):  # a spread the user touched stays strict
+        load_settings(cfg)
