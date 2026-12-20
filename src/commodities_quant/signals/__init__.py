@@ -9,9 +9,11 @@ from commodities_quant.signals.factors import idio_vol, skewness
 from commodities_quant.signals.momentum import momentum
 from commodities_quant.signals.positions import cs_rank, risk_adjust, rolling_sigma, ts_sign, vol_target
 from commodities_quant.signals.seasonal import seasonal_signal
+from commodities_quant.signals.trend import TrendForecast, trend_ensemble
 from commodities_quant.signals.value import value
 
 __all__ = [
+    "TrendForecast",
     "basis_momentum",
     "carry_signal",
     "cs_rank",
@@ -23,6 +25,7 @@ __all__ = [
     "rolling_sigma",
     "seasonal_signal",
     "skewness",
+    "trend_ensemble",
     "ts_sign",
     "value",
     "vol_target",
