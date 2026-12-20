@@ -555,3 +555,65 @@ def test_relationship_errors(client, monkeypatch) -> None:
     missing = client.post("/v1/unitroot", json={"asset": "ZS"})
     assert missing.status_code == 501
     assert "commodities-quant[stats]" in missing.json()["detail"]
+
+
+# --- deseasonalization (M7) ---------------------------------------------------------------------------------------
+
+
+def test_deseasonalize_route(client) -> None:
+    response = client.post("/v1/deseasonalize", json={"asset": "ZS", "method": "harmonic", "harmonics": 2})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == {"asset", "method", "n", "by_month", "amplitude", "harmonics", "r2", "tests", "verdict"}
+    assert [r["month"] for r in body["by_month"]] == list(range(1, 13))
+    assert body["by_month"][0]["seasonal"] is None  # four months stored: NaN -> null
+    assert body["amplitude"] is None
+    assert [r["test"] for r in body["tests"]] == ["kruskal_month", "harmonic_wald", "month_f"]
+    assert body["verdict"] == "inconclusive"
+
+
+def test_curve_seasonality_route(client, seeded) -> None:
+    from commodities_quant.storage import save_history
+    from tests.conftest import seasonal_history
+
+    frame = seasonal_history(seeded.spec("ZC"), years=2, premium={3: 0.02, 9: -0.03}, seed=6)
+    assert save_history(frame, seeded.history_path("ZC"), force=True)
+    response = client.post("/v1/curve-seasonality", json={"root": "ZC", "basis": "months"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == {"root", "model", "basis", "premium", "dates_used", "dates_skipped", "params", "loglike"}
+    rows = {r["month"]: r for r in body["premium"]}
+    assert rows[1]["premium"] is None  # ZC does not list January
+    assert rows[9]["premium"] - rows[3]["premium"] == pytest.approx(-0.05, abs=0.01)
+    assert body["params"] is None
+    text = response.text
+    assert "last_price" not in text
+    assert "deseasonalized" not in text
+
+
+@pytest.mark.parametrize(
+    ("route", "payload"),
+    [
+        ("/v1/deseasonalize", {"asset": "ZS", "method": "x13"}),
+        ("/v1/deseasonalize", {"asset": "ZS", "harmonics": 13}),
+        ("/v1/deseasonalize", {"asset": "ZS", "harmonics": 0}),
+        ("/v1/curve-seasonality", {"root": "ZC", "basis": "weeks"}),
+        ("/v1/curve-seasonality", {"root": "ZC", "harmonics": 7}),
+        ("/v1/curve-seasonality", {"root": "ZC", "max_tau": 0.1}),
+        ("/v1/curve-seasonality", {"root": "ZC", "max_tau": 6}),
+        ("/v1/curve-seasonality", {"root": "ZC", "model": "nope"}),
+        ("/v1/curve-seasonality", {"root": "ZC", "model": "sorensen", "harmonics": 3}),
+    ],
+)
+def test_deseason_bounds_422(client, route, payload) -> None:
+    assert client.post(route, json=payload).status_code == 422
+
+
+def test_deseason_errors(client, monkeypatch) -> None:
+    assert client.post("/v1/deseasonalize", json={"asset": "CL"}).status_code == 404
+    assert client.post("/v1/curve-seasonality", json={"root": "CL"}).status_code == 404
+    assert client.post("/v1/curve-seasonality", json={"root": "QQ"}).status_code == 400
+    monkeypatch.setitem(sys.modules, "statsmodels.tsa.seasonal", None)
+    missing = client.post("/v1/deseasonalize", json={"asset": "ZS", "method": "mstl"})
+    assert missing.status_code == 501
+    assert "commodities-quant[stats]" in missing.json()["detail"]

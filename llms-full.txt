@@ -2,18 +2,20 @@
 
 <summary>
 Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-Status: alpha, 0.1.0 (milestone M6: relationships between series). Implemented today: the CPU/GPU compute backend, the error
+Status: alpha, 0.1.0 (milestone M7: deseasonalization). Implemented today: the CPU/GPU compute backend, the error
 hierarchy, metadata-driven products (any root from instruments.toml / config.toml), free providers (Yahoo, B3, B3
 mirror, CSV), Parquet storage, the curve service, the generic proxy backfill, roll schedules, tradable continuous
 series, roll yield, units, spreads (metadata-driven, tradable pnl), seasonality, half-life / ADF / Engle-Granger, signals,
 the point-in-time backtest, performance statistics, the GPU-batched momentum sweep, Black-76 prices / Greeks /
 implied vols, vol surfaces, historical / parametric / Monte Carlo VaR and ES, the services layer, the CLI and a local
 HTTP API (FastAPI), lead-lag (prewhitened cross-correlation, Hayashi-Yoshida, Granger), unit-root tests and
-cointegration (Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge ratios, Kalman hedge). Walkthroughs:
+cointegration (Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge ratios, Kalman hedge),
+deseasonalization of series (harmonic regression in calendar time, MSTL, unobserved components, tests) and of futures
+curves (a premium per delivery month, Sørensen two-factor model, constant-maturity PCA). Walkthroughs:
 notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
 notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb,
-notebooks/07_relationships.ipynb.
+notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb.
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
 </summary>
 
@@ -230,6 +232,46 @@ johansen(levels, det_order=0 (-1 none, 1 trend), k_ar_diff=None (BIC), bootstrap
   (det_order 0) and far more with det_order 1: bootstrap=0 logs a warning. k_ar_diff < 0 -> ConfigError; too few
   rows for the lags, or collinear series -> NaN (logged).
 
+# --- deseasonalization of series (deseasonalize.py; mstl / uc / tests need the `stats` extra) ---
+Calendar time u = (date - 2000-01-01) / 365.25 years; seasonal = sum_k a_k cos(2 pi k u) + b_k sin(2 pi k u).
+harmonic_seasonal(frame, harmonics=None (BIC over 1..max_harmonics), max_harmonics=6, on="differences"|"levels",
+  min_years=2.0, device=None) -> HarmonicFit(coef (rows a1, b1, ...; one column per series), harmonics, seasonal,
+  adjusted, amplitude, r2, nobs)   batched over columns on xp; differences use the previous observed row (gaps ok);
+  a column spanning < min_years, constant or too short -> NaN (one warning naming the columns)
+seasonal_at(fit, dates) -> frame     by_month(fit | seasonal frame) -> rows month 1..12
+expanding_harmonic(frame, harmonics=2, min_years=3.0, on="differences", device=None) -> seasonal per date from rows
+  strictly before it (cumulative cross-products shifted one row; no look-ahead)
+mstl(series, periods=(5, 252), robust=True) -> frame trend, seasonal_5, seasonal_252, resid   (periods in rows)
+unobserved_seasonal(series, harmonics=2, period=252, params=None) -> frame filtered, smoothed; attrs["params"]
+seasonality_tests(series, harmonics=2) -> rows kruskal_month, harmonic_wald (HAC), month_f (HC1); columns stat,
+  pvalue, df, reject_5 (on daily changes; NaN when the span is < 2 years)
+season_verdict(table) -> "seasonal" (Wald and one other reject at 5 %) | "not seasonal" | "inconclusive"
+DESEASON_GPU_PAYS = False, DESEASON_MAX_BYTES = 2**28 (chunking; results do not depend on it)
+
+# --- curve seasonality (curve_seasonality.py; sorensen needs the `stats` extra) ---
+Model: ln F(t, T_i) = L_t + S_t tau_i + s(m_i) + e: level and slope per date, premium s by DELIVERY month m (from the
+  contract code), tau from the stored maturity (expiry rule if missing).
+curve_points(history, spec, max_tau=2.0) -> frame base_date, contract, month, tau, log_price (0 < tau <= max_tau;
+  non-positive prices dropped, logged)
+seasonal_premium(history, spec, basis="months"|"fourier", harmonics=2, min_contracts=3, max_tau=2.0, se_lags=None,
+  device=None) -> PremiumFit(premium, se (index 1..12; NaN for months not listed or never observed), basis,
+  dates_used, dates_skipped, r2, nobs)   [1, tau] projected out per date (Frisch-Waugh), one pooled fit; months:
+  sum-to-zero contrasts (premium sums to 0 over observed months); fourier: cos/sin(2 pi k m / 12); Driscoll-Kraay se,
+  Bartlett lags se_lags (None: a tenth of the dates used; 0: clustered by date); dates with < min_contracts, one
+  delivery month or one tau are skipped (logged)
+deseasonalize_curve(history, spec, premium (Series by month, or frame date x month)) -> history + seasonal,
+  deseasonalized_price = last_price * exp(-seasonal)
+expanding_premium(history, spec, basis, harmonics, min_contracts, max_tau, min_dates=250, device=None) -> frame
+  date x month 1..12 from usable dates strictly before each date (NaN before min_dates; a month NaN until seen)
+sorensen(history, spec, harmonics=2, max_contracts=8, max_tau=2.0, maxiter=500) -> SorensenFit(params (kappa,
+  sigma_chi, sigma_xi, rho, mu, lam, mu_star, a1, b1, ..., s1..sJ), se, premium, factors (chi, xi), loglike,
+  converged, nobs)   Kalman filter, positions = listed contracts, calendar steps; < 100 dates or flat -> NaN (logged)
+constant_maturity(history, spec, premium | None, tenors=6, max_tau=2.0) -> frame date x tau grid (linear in tau
+  within a date, never across dates; NaN outside a date's contracts)
+seasonal_pca(history, spec, premium, tenors=6, max_tau=1.5, n_components=3) -> PcaResult(tenors, loadings_raw,
+  explained_raw, loadings_adjusted, explained_adjusted, n)   correlation PCA of daily changes, raw and ln F - s(m)
+CURVE_SEASON_GPU_PAYS = False, CURVE_SEASON_MAX_BYTES = 2**28, SORENSEN_MIN_DATES = 100
+
 # --- asset panel (panel.py) ---
 AssetPanel(pnl, rolled, traded, kinds): frozen; date x asset frames on the union of the assets' dates (index base_date).
   pnl = unit pnl: a root's continuous `ret` (kind "return", per unit of notional) or a spread's `pnl` (kind "price",
@@ -374,6 +416,12 @@ services.coint_run(settings, assets, det_order=0|1, k_ar_diff=None, bootstrap=39
 services.unitroot_run(settings, asset, on="levels"|"returns", trend="c"|"ct", depth=1) -> UnitRootRun(table, verdict,
   asset, on, n)   Stored series get only intercept options; limits MAX_LAG 60, MAX_BOOTSTRAP 9999, MAX_K_AR_DIFF 24;
   an asset without stored data -> DataNotFoundError; the same asset twice -> ConfigError
+services.deseason_run(settings, asset, method="harmonic"|"mstl"|"uc", harmonics=None (1..12), depth=1) ->
+  DeseasonRun(asset, method, n, by_month (month, seasonal), amplitude, harmonics | None, r2, tests, verdict)
+  on stored levels; too short -> NaN seasonal and an inconclusive verdict
+services.curve_season_run(settings, root, basis="months"|"fourier", harmonics=2 (1..6), model="premium"|"sorensen",
+  max_tau=2.0) -> CurveSeasonRun(root, model, basis, premium (month, premium, se), dates_used, dates_skipped,
+  params | None, loglike | None)   (sorensen: basis fourier, se NaN)
 
 # --- HTTP API (api.py, extra `api`; importing it without the extra raises DependencyError) ---
 api.create_app(settings=None) -> FastAPI      api.serve(port=8765, settings=None)  # uvicorn on 127.0.0.1 only
@@ -409,6 +457,11 @@ POST /v1/cointegration  {assets (2..12), det_order=0|1, k_ar_diff? (0..24), boot
                      records with "asset"; rank null on a NaN result), hedge (beta / se by asset, alpha, trend (det_order
                      1: per row); no spread series), eg | null, po | null}
 POST /v1/unitroot   {asset, on=levels|returns, trend=c|ct, depth} -> {asset, on, n, verdict, tests: records}
+POST /v1/deseasonalize  {asset, method=harmonic|mstl|uc, harmonics? (1..12), depth} -> {asset, method, n, by_month:
+                     records (month, seasonal), amplitude, harmonics, r2, tests: records, verdict}   no adjusted series
+POST /v1/curve-seasonality  {root, basis=months|fourier, harmonics=2 (1..6), model=premium|sorensen, max_tau=2.0
+                     (0.25..5); sorensen takes at most 2 harmonics} -> {root, model, basis, premium: records (month,
+                     premium, se), dates_used, dates_skipped, params | null, loglike | null}   no prices
 Responses: frames as records, dates ISO, NaN / inf -> null (NaN accepted in request bodies).
 Errors {error: <type>, detail}: 400 ConfigError / UnitError / ContractError / BackendError; 404 DataNotFoundError;
   422 ValidationError (bad query or body, limits); 501 DependencyError; 500 InternalError "internal error" (logged).
@@ -455,6 +508,10 @@ commodities-quant coint ASSET... [--det-order 0|1] [--lags N] [--bootstrap 399] 
   [--depth 1] [--device cpu|gpu|auto] [--config F]   Johansen table and rank, hedge ratio of the first asset, spread
   half-life; Engle-Granger and Phillips-Ouliaris for two assets
 commodities-quant unitroot ASSET [--on levels|returns] [--trend c|ct] [--depth 1] [--config F]   tests and verdict
+commodities-quant deseason ASSET [--method harmonic|mstl|uc] [--harmonics N] [--depth 1] [--config F]   seasonal by
+  calendar month, seasonality tests and verdict
+commodities-quant curve-season ROOT [--basis months|fourier] [--harmonics 2] [--model premium|sorensen]
+  [--max-tau 2.0] [--config F]   seasonal premium by delivery month (Sorensen parameters with --model sorensen)
   (relationship commands: unknown asset or bad option 2, missing stats extra 2, missing data or an all-NaN result 1)
 Exit codes: 0 ok, 1 nothing fetched / file missing / save failed, 2 bad arguments or configuration.
 </cli>

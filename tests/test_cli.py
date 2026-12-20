@@ -869,3 +869,81 @@ def test_relationship_piped_output_plain(seeded, tmp_path):
         assert result.exit_code == 0, (args, result.output)
         assert "\x1b" not in result.output, args
         assert "|" in result.stdout, args
+
+
+# --- deseasonalization (M7) ---------------------------------------------------------------------------------------
+
+
+def _store_zc_seasonal(tmp_path: Path) -> None:
+    from commodities_quant.config import load_settings
+    from commodities_quant.storage import save_history
+    from tests.conftest import seasonal_history
+
+    settings = load_settings(tmp_path / "config.toml")
+    frame = seasonal_history(settings.spec("ZC"), years=2, premium={3: 0.02, 9: -0.03}, seed=5)
+    assert save_history(frame, settings.history_path("ZC"), force=True)
+
+
+def test_deseason_command(seeded, tmp_path):
+    result = _stats_call(tmp_path, "deseason", "ZS", "--method", "harmonic", "--harmonics", "2")
+    assert result.exit_code == 1, result.output  # four months stored: the table, then not enough data
+    for word in ("month", "seasonal", "kruskal_month", "not enough data"):
+        assert word in result.output, word
+
+
+def test_curve_season_command(seeded, tmp_path):
+    _store_zc_seasonal(tmp_path)
+    result = _stats_call(tmp_path, "curve-season", "ZC", "--basis", "months")
+    assert result.exit_code == 0, result.output
+    for word in ("premium", "delivery month", "Mar", "dates used"):
+        assert word in result.stdout, word
+    fourier = _stats_call(tmp_path, "curve-season", "ZC", "--basis", "fourier", "--harmonics", "1", "--max-tau", "1.5")
+    assert fourier.exit_code == 0, fourier.output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("deseason", "ZS", "--method", "x13"),
+        ("deseason", "ZS", "--harmonics", "13"),
+        ("deseason", "QQ"),
+        ("curve-season", "ZC", "--model", "nope"),
+        ("curve-season", "ZC", "--basis", "weeks"),
+        ("curve-season", "ZC", "--max-tau", "0"),
+    ],
+)
+def test_deseason_bad_options_exit_2(seeded, tmp_path, args):
+    result = _stats_call(tmp_path, *args)
+    assert result.exit_code == 2, result.output
+    assert "Traceback" not in result.output
+    assert "No such command" not in result.output
+
+
+@pytest.mark.parametrize("args", [("deseason", "CL"), ("curve-season", "CL")])
+def test_deseason_missing_data_exit_1(seeded, tmp_path, args):
+    result = _stats_call(tmp_path, *args)
+    assert result.exit_code == 1, result.output
+    assert "CL" in result.output
+
+
+def test_deseason_missing_extra_exit_2(seeded, tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "statsmodels.tsa.seasonal", None)
+    result = _stats_call(tmp_path, "deseason", "ZS", "--method", "mstl")
+    assert result.exit_code == 2
+    assert "commodities-quant[stats]" in result.output
+
+
+def test_curve_season_all_nan_exit_1(seeded, tmp_path):
+    result = _stats_call(tmp_path, "curve-season", "ZS", "--max-tau", "0.1")  # at most one ZS contract that close
+    assert result.exit_code == 1, result.output
+    assert "premium" in result.stdout
+
+
+def test_deseason_piped_output_plain(seeded, tmp_path):
+    _store_zc_seasonal(tmp_path)
+    for args in (("deseason", "ZC"), ("curve-season", "ZC")):
+        result = _stats_call(tmp_path, *args)
+        assert "\x1b" not in result.output, args
+        assert "|" in result.stdout, args

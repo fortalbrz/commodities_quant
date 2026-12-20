@@ -58,6 +58,9 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/unitroot.py](src/commodities_quant/unitroot.py): ADF, DF-GLS, PP, KPSS, Zivot-Andrews and a verdict (`stats` extra)
 - [src/commodities_quant/cointegration.py](src/commodities_quant/cointegration.py): Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge ratios, Phillips-Ouliaris, Kalman hedge
 - [notebooks/07_relationships.ipynb](notebooks/07_relationships.ipynb): lead-lag, unit roots, cointegration
+- [src/commodities_quant/deseasonalize.py](src/commodities_quant/deseasonalize.py): harmonic seasonal in calendar time (batched, expanding), MSTL, unobserved components, seasonality tests
+- [src/commodities_quant/curve_seasonality.py](src/commodities_quant/curve_seasonality.py): seasonal premium by delivery month across a futures curve, Sørensen two-factor model, constant-maturity PCA
+- [notebooks/08_deseasonalization.ipynb](notebooks/08_deseasonalization.ipynb): deseasonalizing series and futures curves
 
 ## Optional
 

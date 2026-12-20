@@ -22,6 +22,11 @@ First public release.
   shared volatility clustering, a lead-lag matrix, Hayashi-Yoshida across calendars, heteroskedasticity-robust Granger), unit-root tests with a confirmatory verdict, and cointegration
   (Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge ratios, Phillips-Ouliaris, a Kalman hedge);
   `commodities-quant leadlag / coint / unitroot` and the matching API routes. The `stats` extra adds `arch`.
+- **Deseasonalization**: seasonal adjustment of single series (harmonic regression in calendar time with BIC and an
+  expanding version without look-ahead, MSTL, unobserved components, seasonality tests with a verdict) and of whole
+  futures curves (a seasonal premium per delivery month from every contract with Driscoll-Kraay standard errors, an
+  expanding version, the Sørensen two-factor model, constant-maturity PCA); `commodities-quant deseason /
+  curve-season`, `POST /v1/deseasonalize` and `POST /v1/curve-seasonality`.
 - **Interfaces**: the `commodities-quant` command line (extra `cli`), a local HTTP API on `127.0.0.1` (extra `api`,
   `commodities-quant serve`), and `commodities_quant.services`, the orchestration both share.
 - GPU execution through CuPy (extra `gpu`) wherever a benchmark shows it pays; results do not depend on the device.

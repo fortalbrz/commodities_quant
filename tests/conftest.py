@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,7 @@ import pandas as pd
 import pytest
 
 from commodities_quant.config import Settings, load_settings
+from commodities_quant.contracts import ContractSpec, listed_contracts, parse_code
 from commodities_quant.instruments import load_instruments
 from commodities_quant.storage import save_history
 
@@ -74,6 +76,51 @@ def write_histories(data: Path, roots=tuple(SEEDED_CONTRACTS), seed: int = 4) ->
             }
         ).astype({"base_date": "datetime64[ns]", "maturity": "datetime64[ns]", "last_price": "float64"})
         assert save_history(frame, data / "curves" / f"{root.lower()}_curve_history.parquet")
+
+
+_LISTINGS: dict[tuple[str, dt.date], tuple[tuple[str, pd.Timestamp], ...]] = {}
+
+
+def _listing(spec: ContractSpec, day: dt.date) -> tuple[tuple[str, pd.Timestamp], ...]:
+    key = (spec.root, day)
+    if key not in _LISTINGS:
+        codes = listed_contracts(day, 3 * len(spec.months), spec)
+        _LISTINGS[key] = tuple((code, pd.Timestamp(spec.maturity(code))) for code in codes)
+    return _LISTINGS[key]
+
+
+def seasonal_history(
+    spec: ContractSpec,
+    years: int = 4,
+    premium: dict[int, float] | None = None,
+    seed: int = 0,
+    noise: float = 0.002,
+    noise_ar: float = 0.0,
+    start: str = "2019-01-02",
+) -> pd.DataFrame:
+    """Synthetic curve history in the stored format with a planted seasonal premium by delivery month.
+
+    Weekdays; every listed contract with 0 < tau <= 2 years; log price = level (random walk) + slope (random walk
+    around 0.05) * tau + premium[delivery month] + contract noise (AR(``noise_ar``) with innovation ``noise``).
+    """
+    premium = premium or {}
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range(start, periods=261 * years)
+    level = 4.6 + np.cumsum(0.01 * rng.standard_normal(len(days)))
+    slope = 0.05 + np.cumsum(0.002 * rng.standard_normal(len(days)))
+    state: dict[str, float] = {}
+    rows = []
+    for i, day in enumerate(days):
+        for code, maturity in _listing(spec, day.date()):
+            tau = (maturity - day).days / 365.25
+            if not 0 < tau <= 2.0:
+                continue
+            state[code] = noise_ar * state.get(code, 0.0) + noise * rng.standard_normal()
+            log_price = level[i] + slope[i] * tau + premium.get(parse_code(code).month, 0.0) + state[code]
+            rows.append((day, code, maturity, float(np.exp(log_price))))
+    return pd.DataFrame(rows, columns=["base_date", "contract", "maturity", "last_price"]).astype(
+        {"base_date": "datetime64[ns]", "maturity": "datetime64[ns]", "last_price": "float64"}
+    )
 
 
 @pytest.fixture
