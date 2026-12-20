@@ -333,6 +333,106 @@ CELLS = [
     robustness, not a recommendation; blank cells are combinations where the skip is as long as the lookback.
     All 20 assets made money, from 1.5 % to 16.6 % of capital over the 20 years, because every one has a drift.
     """),
+    # ---------------------------------------------------------------------------------------------------------------
+    md("""
+    ---
+    ## 4. Relationships  *(synthetic, seeded)*
+
+    **Question.** Which markets move first, and when two prices are tied together, how do you trade the gap?
+
+    **Why synthetic.** The planted structure is the answer key: crude leads its products, the oilseed complex has
+    its own order, and two series are tied by a hedge ratio that changes halfway through.
+
+    **Reading the figures.** The matrix reads "row leads column by k sessions" and shows only pairs whose Šidák
+    p-value is below 1 % (blank = no evidence). The pair figure has the z-score of the spread on top (a trade
+    candidate when it leaves the ±2 band) and, below, the hedge ratio: truth, the Kalman filter that adapts, and one
+    ratio fitted on the whole sample.
+    """),
+    code("""
+    from commodities_quant.cointegration import hedge_ratio, kalman_hedge
+    from commodities_quant.leadlag import lead_lag_matrix
+
+
+    def ar1(rng, n, phi):
+        e, out = rng.standard_normal(n), np.zeros(n)
+        for t in range(1, n):
+            out[t] = phi * out[t - 1] + e[t]
+        return out
+
+
+    rng = np.random.default_rng(3)
+    n = 1500
+    oil, soy = ar1(rng, n + 6, 0.3), ar1(rng, n + 6, 0.3)  # two common drivers; row t of a series uses driver[t + 6 - lag]
+    noise = lambda: rng.standard_normal(n)  # noqa: E731
+    returns = pd.DataFrame({
+        "CL": oil[6:] + noise() * 0.6,
+        "HO": 0.8 * oil[5:-1] + noise(),  # follows CL by 1 session
+        "RB": 0.8 * oil[5:-1] + noise(),
+        "ZL": 0.5 * oil[3:-3] + 0.7 * soy[4:-2] + noise(),  # follows CL by 3 and ZS by 2
+        "ZS": soy[6:] + noise() * 0.6,
+        "ZM": 0.8 * soy[4:-2] + noise(),  # follows ZS by 2
+        "SB": noise(),
+        "NG": noise(),
+    }, index=pd.bdate_range("2015-01-01", periods=n))
+    ll = lead_lag_matrix(returns, max_lag=6)
+    print(f"{returns.shape[1]} series x {len(returns)} sessions; common rows used: {ll.n}")
+    """),
+    code("""
+    # (i) Who leads whom: best lag per pair, kept where it is significant.
+    shown = ll.best_lag.where(ll.pvalue < 0.01)
+    labels = shown.map(lambda v: "" if pd.isna(v) else f"{v:+.0f}")
+    hover = ll.best_corr.round(3).astype(str) + " (p " + ll.pvalue.map("{:.1e}".format) + ")"
+    fig = go.Figure(go.Heatmap(
+        z=shown.to_numpy(), x=list(shown.columns), y=list(shown.index), colorscale=SIGNED, zmid=0, zmin=-4, zmax=4,
+        text=labels.to_numpy(), texttemplate="%{text}", customdata=hover.to_numpy(), hoverongaps=False,
+        colorbar=dict(title="Sessions<br>row leads column"),
+        hovertemplate="%{y} leads %{x} by %{z} sessions<br>corr %{customdata}<extra></extra>"))
+    fig.update_layout(title="Lead-lag matrix: crude leads its products, soybeans lead meal and oil (synthetic, seeded)",
+                      xaxis_title="Follower (column)", yaxis_title="Leader (row)", yaxis_autorange="reversed")
+    show(fig, 480)
+    """),
+    code("""
+    # (j) A pair tied by a hedge ratio that changes halfway: z-score of the spread, and three views of the ratio.
+    rng = np.random.default_rng(4)
+    m = 1000
+    x_lv = np.cumsum(rng.standard_normal(m))
+    beta_true = np.where(np.arange(m) < m // 2, 1.0, 1.5)
+    idx = pd.bdate_range("2019-01-01", periods=m)
+    y_ser = pd.Series(beta_true * x_lv + 0.5 * rng.standard_normal(m), index=idx)
+    x_ser = pd.Series(x_lv, index=idx)
+    kal = kalman_hedge(y_ser, x_ser, delta=1e-4)
+    ols = hedge_ratio(y_ser, x_ser, method="ols")
+    z = kal["zscore"]
+    out = z[z.abs() > 2]
+    fig = psub.make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.5, 0.5], vertical_spacing=0.08)
+    fig.add_trace(go.Scatter(x=z.index, y=z, mode="lines", line=dict(width=1.2, color=COLORS[0]), showlegend=False,
+                             hovertemplate="%{x|%Y-%m-%d}: z %{y:.2f}<extra></extra>"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=out.index, y=out, mode="markers", marker=dict(color=COLORS[1], size=5),
+                             name="|z| > 2", showlegend=False, hovertemplate="%{x|%Y-%m-%d}: z %{y:.2f}<extra></extra>"),
+                  row=1, col=1)
+    for level in (-2, 2):
+        fig.add_hline(y=level, line=dict(color=GREY, width=1, dash="dot"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=idx, y=beta_true, name="true ratio", line=dict(color=GREY, dash="dot", width=2)),
+                  row=2, col=1)
+    fig.add_trace(go.Scatter(x=idx, y=kal["beta"], name="Kalman (adapts)", line=dict(color=COLORS[0], width=2.4)),
+                  row=2, col=1)
+    fig.add_trace(go.Scatter(x=idx, y=np.full(m, ols.beta.iloc[0]), name=f"one OLS fit ({ols.beta.iloc[0]:.2f})",
+                             line=dict(color=COLORS[1], width=2.4, dash="dash")), row=2, col=1)
+    fig.update_yaxes(title_text="Spread z-score", row=1, col=1)
+    fig.update_yaxes(title_text="Hedge ratio (beta)", row=2, col=1)
+    fig.update_xaxes(title_text="Date", row=2, col=1)
+    fig.update_layout(title="A pair whose hedge ratio breaks: the Kalman filter follows it, one OLS fit does not "
+                            "(synthetic, seeded)", hovermode="x unified")
+    show(fig, 560)
+    """),
+    md("""
+    **What to see.** Every planted link appears with the right sign and lag (CL leads HO and RB by 1 session and ZL
+    by 3, ZS leads ZM and ZL by 2) and the independent series (SB, NG) stay blank. Two extra cells are indirect
+    echoes of a shared driver, not causal links: HO and RB lead ZL by 2 (they follow crude), and ZL and ZM move
+    together (lag 0, same soybean driver). In the pair, one regression over the whole sample gives 1.07, close to the
+    first half's 1.0 and far from the second's 1.5, so a fixed hedge leaves the spread drifting after the break; the
+    filter is at 1.39 a hundred sessions after it and 1.51 by the end.
+    """),
 ]
 
 
