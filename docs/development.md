@@ -82,6 +82,16 @@ A signal is a pure function `f(panel, ...) -> DataFrame` (dates x assets, the pa
 Positions are `vol_target(ts_sign(score), panel)` or `vol_target(cs_rank(risk_adjust(score, panel), panel), panel)`;
 `backtest` and `performance` take them as they are. The CLI's `backtest` command lists its signals in `SIGNALS`.
 
+## Option quotes and portfolios
+- Quotes (`commodities-quant iv FILE`, `load_option_quotes`): CSV or Parquet with `base_date, underlying, contract,
+  expiry, strike, kind, price` and optional `forward`, `rate`. `kind` is `C` or `P`; `price` is the market premium in
+  the strike's unit; a missing forward is taken from the stored history (`last_price` of the contract on that date).
+  Bad rows are dropped and counted; a missing column is a `ConfigError`.
+- Portfolios (`commodities-quant risk FILE`, `load_portfolio`): `underlying, kind, strike, expiry, quantity, forward`
+  and optional `vol`, `rate`. `kind` is `F`, `C` or `P`; `quantity` is signed, in the price unit's quantity (bushels,
+  barrels...); `forward` is today's price of the position's contract; options need `strike`, `expiry` and (on the
+  command line) `vol`. Any bad row is a `ConfigError`: a portfolio is configuration.
+
 ## GPU
 - `uv sync --all-extras` installs CuPy (`gpu` extra, CUDA 13). Check: `uv run python -c "import commodities_quant as cq; print(cq.gpu_available())"`.
 - Tests: GPU parity tests run when a device is usable and skip otherwise; the CPU fallback is always tested with fakes.

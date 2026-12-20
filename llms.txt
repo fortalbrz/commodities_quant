@@ -4,7 +4,8 @@
 > Runs heavy array work on an NVIDIA GPU (CuPy) whenever one is usable, NumPy otherwise. Alpha: milestones M1a (free data layer: any product
 > from metadata, Yahoo/B3 providers, curves, constant-position backfill, CLI) M1b part 1 (roll schedules, tradable
 > continuous series, roll yield) M2 (spreads with unit conversion, seasonality, ADF / Engle-Granger / half-life) and M3 (signals, point-in-time
-> backtest with roll costs, performance statistics, GPU-batched momentum sweeps).
+> backtest with roll costs, performance statistics, GPU-batched momentum sweeps) and M4 (Black-76 prices, Greeks and
+> implied vols on the GPU, vol surfaces, historical / parametric / Monte Carlo VaR and ES).
 
 Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"`
 (Python >= 3.10); extras `cli`, `stats`, `all`, `gpu`.
@@ -43,6 +44,11 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/performance.py](src/commodities_quant/performance.py): performance statistics
 - [src/commodities_quant/sweep.py](src/commodities_quant/sweep.py): GPU-batched momentum parameter sweep
 - [notebooks/04_signals_and_backtest.ipynb](notebooks/04_signals_and_backtest.ipynb): signals, backtests, sweeps
+- [src/commodities_quant/special.py](src/commodities_quant/special.py): erfc, normal cdf / pdf / ppf on NumPy or CuPy
+- [src/commodities_quant/options.py](src/commodities_quant/options.py): Black-76 prices, Greeks, implied vols; option quote files
+- [src/commodities_quant/surface.py](src/commodities_quant/surface.py): implied vol surface, arbitrage diagnostics
+- [src/commodities_quant/risk.py](src/commodities_quant/risk.py): book, historical / parametric / Monte Carlo VaR and ES
+- [notebooks/05_options_and_risk.ipynb](notebooks/05_options_and_risk.ipynb): options, surfaces, VaR and ES
 
 ## Optional
 

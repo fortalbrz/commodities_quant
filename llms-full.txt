@@ -2,13 +2,14 @@
 
 <summary>
 Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-Status: alpha, milestone M3 (signals and backtesting). Implemented today: the CPU/GPU compute backend, the error
+Status: alpha, milestone M4 (options and risk). Implemented today: the CPU/GPU compute backend, the error
 hierarchy, metadata-driven products (any root from instruments.toml / config.toml), free providers (Yahoo, B3, B3
 mirror, CSV), Parquet storage, the curve service, the generic proxy backfill, roll schedules, tradable continuous
 series, roll yield, units, spreads (metadata-driven, tradable pnl), seasonality, half-life / ADF / Engle-Granger, signals,
-the point-in-time backtest, performance statistics, the GPU-batched momentum sweep and the CLI. Planned: docs/architecture.md, docs/roadmap.md. Walkthroughs: notebooks/01_data_layer.ipynb,
+the point-in-time backtest, performance statistics, the GPU-batched momentum sweep, Black-76 prices / Greeks /
+implied vols, vol surfaces, historical / parametric / Monte Carlo VaR and ES, and the CLI. Planned: docs/architecture.md, docs/roadmap.md. Walkthroughs: notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
-notebooks/04_signals_and_backtest.ipynb.
+notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb.
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
 </summary>
 
@@ -226,6 +227,69 @@ momentum_sweep(panel, lookbacks, skips=(21,), vol_windows=(60,), target=0.10, co
   combination in grid order: vol_target(ts_sign(momentum)) backtested, all combinations at once on xp, equal to the
   pandas path within 1e-9. skip >= lookback combinations are skipped (logged). SWEEP_GPU_PAYS = True (benchmark
   N=20, T=5000, P=256: CPU 1.41 s, GPU 0.12 s), so device=None runs on "auto".
+# --- special functions (special.py) ---
+erfc(x, xp), norm_cdf(x, xp), norm_pdf(x, xp), norm_ppf(p, xp): elementwise on NumPy or CuPy, no SciPy. erfc is the
+  power series (|x| < 1.5) + continued fraction (< 30) CPython's math module used: abs <= 1e-15, rel <= 1e-13 vs
+  math.erfc. norm_ppf: Acklam + one Halley step (round trip 1e-13). NaN in -> NaN out.
+backend.is_device_array(a): True for a CuPy array.
+
+# --- options (options.py) ---
+black76_price(f, k, t, sigma, r=0.0, is_call=True, device=None) -> array (float for all-scalar input)
+  Discounted Black (1976) price of a European option on a futures contract; arguments broadcast (scalars, arrays,
+  Series). t <= 0 -> intrinsic; sigma <= 0 -> discounted intrinsic; f, k <= 0 or non-finite -> NaN. No warnings.
+black76_greeks(...same...) -> dict price, delta, gamma, vega (per 1.00 of vol), theta (-dV/dT, per year), rho (per
+  1.00 of rate). Expired: delta of the intrinsic, the others 0. GREEKS = (delta, gamma, vega, theta, rho).
+implied_vol(price, f, k, t, r=0.0, is_call=True, device=None) -> vols
+  Premium undiscounted and moved to the out-of-the-money side by put-call parity; Newton on ln(price) inside a
+  shrinking bracket [IV_LOW, IV_HIGH] = [1e-6, 10] (bisection when a step leaves it); only unconverged elements are
+  evaluated, and a converged element is never touched again (batch-invariant). NaN: premium not bracketed (at or
+  below intrinsic, at or above the upper bound), the premium's rounding moving sigma by more than IV_RESOLUTION =
+  1e-6 (no time value), t <= 0, invalid inputs. Round trip <= 1e-10 where vega >= 1e-5 F.
+Device rule (price, greeks, implied_vol): host inputs -> host outputs, CuPy inputs -> CuPy outputs; device="cpu" |
+  "gpu" | "auto"; None = GPU only if OPTIONS_GPU_PAYS (benchmark, scripts/bench_options.py) and size >=
+  OPTIONS_GPU_MIN_SIZE = 65,536.
+QUOTE_COLUMNS = (base_date, underlying, contract, expiry, strike, kind, price); optional forward, rate.
+load_option_quotes(path) -> DataFrame: CSV or Parquet; kind C/P; price = market premium in the strike's unit. Rows
+  with a bad kind, strike, price, forward or expiry are dropped (counted, logged). ConfigError: file missing or
+  unreadable, a required column missing.
+attach_forwards(quotes, histories: {root: history}) -> quotes with missing forwards filled from last_price of the
+  contract on base_date ("%d quote(s) without a forward" logged).
+implied_vols(quotes, rate=0.0, device=None) -> quotes + T (ACT/365, DAYS_PER_YEAR = 365), k = ln(K/F), iv, otm.
+year_fraction(start, end) -> ACT/365 years.   Settings.options_path(stem) -> <data_dir>/options/<stem>_iv.parquet.
+
+# --- surface (surface.py) ---
+vol_surface(ivs, otm_only=True) -> VolSurface(underlying, base_date, expiries, t, forwards, ks, vols)
+  One (base_date, underlying) of implied_vols output (else ConfigError); out-of-the-money vols; repeated k of an
+  expiry averaged; expiries without a finite vol dropped (logged); ConfigError when none is left.
+VolSurface.vol(k, t): linear in k within an expiry (flat outside the quotes), linear in total variance vol^2 t across
+  expiries, nearest expiry's vol before the first / after the last.   vol_at_strike(strike, t, forward).
+VolSurface.arbitrage() -> DataFrame ARBITRAGE_COLUMNS = (kind, expiry, k, amount): calendar (total variance falling
+  between consecutive expiries at a quoted k) and butterfly (undiscounted calls increasing or not convex in the
+  strike) violations; logged, never repaired.
+
+# --- risk (risk.py) ---
+PORTFOLIO_COLUMNS = (underlying, kind, strike, expiry, quantity, forward); optional vol, rate. KINDS = (F, C, P).
+load_portfolio(path) -> DataFrame (CSV or Parquet). ConfigError: missing file or column, bad kind, non-numeric
+  quantity, forward <= 0, an option without strike > 0 or expiry.
+book(portfolio, as_of, units: {root: "USc/bu"}, surfaces=None) -> Book: positions on their valuation date; quantity
+  x the unit's currency scale (USc -> 0.01 US$); option vol from `vol`, else surfaces[root] at its strike (sticky
+  strike). ConfigError: a root without a unit, an option without vol and surface, several currencies (no FX).
+risk_returns(frames: {root: continuous series}, as_of, window=500) -> date x root log1p(ret) on the dates where every
+  root has a finite return, up to as_of, last `window` (dropped dates and a short window logged).
+revalue(book, x (S, R) log returns, horizon, xp) -> P&L per scenario: forwards x exp(x); options in full Black-76
+  at max(t - horizon/365, 0), vol unchanged; futures worth their forward.
+var_es(pnl | Series | BacktestResult, level=0.99) -> (VaR, ES), losses positive: n_tail = ceil(n (1 - level));
+  VaR = n_tail-th largest loss, ES = mean of the n_tail largest; NaNs ignored; ConfigError unless 0 < level < 1.
+historical_var(book, returns, level=0.99, horizon=1, window=500): overlapping horizon-day sums of the last window
+  dates, full revaluation; NaN below ceil(1 / (1 - level)) scenarios.
+parametric_var(...same...): delta-normal, dollar deltas d against the sample covariance S (ddof 1):
+  sigma = sqrt(horizon d'Sd), VaR = z sigma, ES = sigma phi(z) / (1 - level); NaN below MIN_DATES = 30 dates.
+monte_carlo_var(..., n_paths=100_000, seed=0, device=None, max_bytes=2**28): Gaussian returns with covariance x
+  horizon (Cholesky; eigen square root with negative eigenvalues clipped, logged, when not positive definite), full
+  revaluation. Paths come in blocks of MC_BLOCK = 65,536, block b from SeedSequence(seed, spawn_key=(b,)) on the
+  host: the result does not depend on max_bytes, and CPU and GPU agree to 1e-9. device None -> "auto" if MC_GPU_PAYS.
+  NaN below MIN_DATES; ConfigError n_paths < 1.
+RiskResult(method, level, horizon, var, es, n_scenarios, currency, as_of, note): note says why a result is NaN.
 </python_api>
 
 <cli>
@@ -250,6 +314,13 @@ commodities-quant backtest SIGNAL ASSET... [--lookback N] [--skip 21] [--target 
 commodities-quant sweep momentum ASSET... [--lookbacks 63,126,252] [--skips 21] [--vol-windows 60] [--target 0.10]
   [--cost-bps 2] [--device cpu|gpu|auto] [--depth 1] [--config F] [--output F]   -> backtest_path("momentum_sweep");
   prints the table sorted by Sharpe (2 when no combination is valid)
+commodities-quant iv QUOTES [--rate 0] [--config F] [--output F]   -> options_path(QUOTES stem); forwards missing
+  from the file come from the stored histories; prints the ATM vol of each (date, root, expiry); 1 when no quote is
+  usable or no vol could be computed, 2 for a bad file
+commodities-quant risk PORTFOLIO [--method all|historical|parametric|mc] [--level 0.99] [--horizon 1] [--window 500]
+  [--paths 100000] [--seed 0] [--as-of D] [--device cpu|gpu|auto] [--config F]   risk factors: front continuous
+  returns of each root's stored history; as of the last common return date unless --as-of; options need `vol`;
+  prints VaR and ES per method (1 when a root has no history or every method lacks data, 2 for bad arguments)
 Exit codes: 0 ok, 1 nothing fetched / file missing / save failed, 2 bad arguments or configuration.
 </cli>
 
@@ -272,6 +343,8 @@ CommoditiesQuantError: base of everything raised by the package.
     UnitError: unknown unit, conversion across dimensions or currencies.
   ContractError (also ValueError): malformed contract code, unknown root, code of another root, backfill disabled,
     depth < 1, near/far out of order, a fixed spread package of the wrong length or root.
+  ConfigError (M4): bad option quotes or portfolio file, VaR level outside (0, 1), n_paths < 1, an option without
+    a vol, a book in several currencies, a surface over several dates.
   DependencyError (also ImportError): an optional extra (e.g. stats) is not installed.
 Data problems (HTTP errors, missing files, bad rows) are never raised: they are logged and returned as empty frames,
 failed_dates or errors entries.
@@ -280,5 +353,6 @@ failed_dates or errors entries.
 <concurrency>
 Functions are pure; no module-level mutable state. Kernels written against `xp` run unchanged on NumPy or CuPy.
 Keep data on one device per batch: xp.asarray once, compute, to_numpy once. GPU results match CPU within each
-function's stated tolerance (summation order differs); seeded random streams differ between devices.
+function's stated tolerance (summation order differs); seeded random streams differ between devices, except in
+monte_carlo_var, which draws every block on the host so its paths are the same on every device.
 </concurrency>

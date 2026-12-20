@@ -35,7 +35,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 |---|---|---|
 | `errors.py` | `CommoditiesQuantError` → `BackendError`, `ConfigError` (→ `UnitError`), `ContractError`, `DependencyError`. | M0, M1a, M2 |
 | `backend.py` | `array_module(device)`, `gpu_available()`, `to_numpy()`; device precedence argument > `COMMODITIES_QUANT_DEVICE` > `auto`. | M0 |
-| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`. | M1a, M1b, M2, M3 |
+| `cli.py` | Typer app `commodities-quant`: `fetch`, `backfill`, `show`, `instruments`, `continuous`, `carry`, `spread`, `spreads`, `seasonal`, `backtest`, `sweep`, `iv`, `risk`. | M1a, M1b, M2, M3, M4 |
 | `config.py` | `Settings` (TOML + env): `data_dir`, `device`, provider options, instruments; `load_settings`. | M1a |
 | `calendars.py` | Exchange holiday calendars `us`, `b3`, `weekdays`. | M1a |
 | `contracts.py` | `ContractSpec`, parametric `ExpiryRule`, `RollRule`, `Mirror`, month codes, symbol templates, listing. | M1a, M1b |
@@ -58,11 +58,22 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `backtest.py` | Point-in-time backtest: t+1 earnings, roll trades, per-asset costs, gap counting; `_run` kernel on `xp`. | M3 |
 | `performance.py` | `PerformanceStats`, `performance`; `_stats` on `(P, T)` arrays shared with the sweep. | M3 |
 | `sweep.py` | `momentum_sweep`: every (lookback, skip, vol window) at once on `xp`, chunked by memory. | M3 |
-| `options.py` | Black-76 price, Greeks, implied vol on `xp`; vol surfaces. | M4 |
-| `risk.py` | Historical, parametric and Monte Carlo VaR/ES (Monte Carlo on GPU). | M4 |
+| `special.py` | `erfc`, `norm_cdf`, `norm_pdf`, `norm_ppf` on `xp` (no SciPy). | M4 |
+| `options.py` | Black-76 price and Greeks, implied vol (bracketed Newton on ln price, active-set loop) on `xp`; option quote files, forwards, `implied_vols`. | M4 |
+| `surface.py` | `VolSurface` (linear in k, linear in total variance across expiries), `vol_surface`, `arbitrage()`. | M4 |
+| `risk.py` | `Book`, `book`, `risk_returns`, `revalue`, `var_es`; historical, parametric and Monte Carlo VaR/ES. | M4 |
 | `api.py` | FastAPI app (`api` extra). | M5 |
 
 ## Decisions log
+- 2026-12-20 — Options and risk (M4): European Black-76 on futures only (American exercise, other models and
+  stochastic volatility out of scope). The normal functions are in-house (`special.py`: CPython's former erfc
+  series + continued fraction, Acklam + Halley for the quantile) so one code path runs on NumPy and CuPy without
+  SciPy. Implied vol returns NaN rather than a wrong number when the price cannot determine it (`IV_RESOLUTION`).
+  Risk: one factor per root (front continuous log returns), every forward of a root moves together, options are
+  revalued in full with sticky-strike vols, one currency per book (no FX). Monte Carlo draws each block of 65,536
+  paths from its own `SeedSequence` stream on the host, so results do not depend on the memory budget or the
+  device; the GPU only revalues. GPU defaults (`OPTIONS_GPU_PAYS`, `MC_GPU_PAYS`) follow the M3 keep rule: a
+  recorded benchmark (`scripts/bench_options.py`) must win end to end.
 - 2026-12-19 — Backtests run in unit-pnl space (M3): roots earn their continuous return per unit of notional, spreads
   their pnl per package, so one engine covers both and positions are units held. A `traded` mask separates a market
   holiday (position carried, nothing earned) from a data gap (earns 0, counted in `n_missing`, logged). A position
