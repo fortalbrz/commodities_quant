@@ -9,8 +9,9 @@ it. ``start`` / ``end`` slice a result after it is computed on the full history.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -20,12 +21,24 @@ from commodities_quant.carry import roll_yield
 from commodities_quant.config import Settings
 from commodities_quant.continuous import continuous_series
 from commodities_quant.errors import ConfigError, DataNotFoundError
+from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
 from commodities_quant.performance import PerformanceStats, performance
+from commodities_quant.risk import (
+    Book,
+    RiskResult,
+    book,
+    historical_var,
+    monte_carlo_var,
+    parametric_var,
+    risk_returns,
+    validate_portfolio,
+)
 from commodities_quant.seasonality import seasonal_profile
 from commodities_quant.signals import carry_signal, momentum, seasonal_signal, ts_sign, value, vol_target
 from commodities_quant.spreads import SpreadSpec, spread_series
 from commodities_quant.storage import load_frame, load_history
+from commodities_quant.surface import VolSurface, vol_surface
 from commodities_quant.sweep import momentum_sweep
 
 
@@ -449,3 +462,140 @@ def sweep_run(
     costs = _costs(panel, data.spread_names, cost_bps)
     table = momentum_sweep(panel, lookbacks, skips, vol_windows, target=target, costs=costs, device=device)
     return SweepRun(table, list(map(str, panel.pnl.columns)), data.skipped)
+
+
+# --- options and risk ------------------------------------------------------------------------------------------------
+
+
+def quotes_with_vols(
+    settings: Settings, quotes: pd.DataFrame, rate: float = 0.0, device: str | None = None
+) -> pd.DataFrame:
+    """Implied vols of option quotes; forwards missing from the quotes come from the stored histories.
+
+    Args:
+        settings: Configuration.
+        quotes: Quote rows (:data:`~commodities_quant.options.QUOTE_COLUMNS`, optional ``forward``, ``rate``).
+        rate: Rate where the quotes have none.
+        device: As in :func:`~commodities_quant.options.implied_vol`.
+
+    Returns:
+        :func:`~commodities_quant.options.implied_vols` output; empty when no row is usable. A root without a stored
+        history keeps NaN forwards (NaN vols), never an error.
+    """
+    frame = validate_quotes(quotes, "request")
+    if frame.empty:
+        return frame
+    if frame["forward"].isna().any():
+        roots = sorted(set(frame.loc[frame["forward"].isna(), "underlying"]))
+        frame = attach_forwards(frame, {r: load_history(settings.history_path(r)) for r in roots})
+    return implied_vols(frame, rate=rate, device=device)
+
+
+def surface_from_quotes(settings: Settings, quotes: pd.DataFrame, rate: float = 0.0) -> VolSurface:
+    """The implied vol surface of one date and root from option quotes.
+
+    Args:
+        settings: Configuration.
+        quotes: Quote rows of one ``(base_date, underlying)``.
+        rate: Rate where the quotes have none.
+
+    Returns:
+        :func:`~commodities_quant.surface.vol_surface` of :func:`quotes_with_vols`.
+    """
+    return vol_surface(quotes_with_vols(settings, quotes, rate=rate))
+
+
+RISK_METHODS: dict[str, tuple[str, ...]] = {
+    "all": ("historical", "parametric", "mc"),
+    "historical": ("historical",),
+    "parametric": ("parametric",),
+    "mc": ("mc",),
+}
+_METHOD_NAMES = {"historical": "historical", "parametric": "parametric", "mc": "monte_carlo"}
+
+
+@dataclass(frozen=True)
+class RiskRun:
+    """VaR and ES of a portfolio over stored data.
+
+    Attributes:
+        book: The book (None when no date has a return for every root).
+        results: One result per method.
+        as_of: Valuation date (None likewise).
+    """
+
+    book: Book | None
+    results: list[RiskResult]
+    as_of: pd.Timestamp | None
+
+
+def risk_run(
+    settings: Settings,
+    portfolio: pd.DataFrame,
+    methods: str = "all",
+    level: float = 0.99,
+    horizon: int = 1,
+    window: int = 500,
+    paths: int = 100_000,
+    seed: int = 0,
+    as_of: Any = None,
+    device: str | None = None,
+) -> RiskRun:
+    """VaR and ES of a portfolio on the front continuous returns of its roots' stored histories.
+
+    A root of the portfolio without a stored history raises ``DataNotFoundError``.
+
+    Args:
+        settings: Configuration.
+        portfolio: Portfolio rows (:data:`~commodities_quant.risk.PORTFOLIO_COLUMNS`; options need ``vol``).
+        methods: ``all``, ``historical``, ``parametric`` or ``mc``.
+        level: Confidence level in (0, 1).
+        horizon: Days (>= 1).
+        window: Return dates used (>= 2).
+        paths: Monte Carlo paths.
+        seed: Monte Carlo seed.
+        as_of: Valuation date; None = the last date on which every root has a return.
+        device: Monte Carlo device.
+
+    Returns:
+        The run; when no date has a return for every root, NaN results with a note and no book.
+
+    Raises:
+        ConfigError: On an unknown method or a bad level, horizon, window or portfolio.
+    """
+    choice = methods.strip().lower()
+    if choice not in RISK_METHODS:
+        raise ConfigError(f"unknown method {methods!r}; expected one of {', '.join(RISK_METHODS)}")
+    if not 0.0 < level < 1.0:
+        raise ConfigError(f"level must be in (0, 1), got {level}")
+    if horizon < 1 or window < 2:
+        raise ConfigError(f"horizon must be >= 1 and window >= 2, got {horizon}, {window}")
+    frame = validate_portfolio(portfolio, "request")
+    frames, units = {}, {}
+    for root in dict.fromkeys(frame["underlying"]):
+        spec = settings.spec(root)
+        frames[root] = continuous_series(stored_history(settings, spec.root), spec)
+        units[root] = spec.unit
+    if as_of is None:
+        common = risk_returns(frames, pd.Timestamp.max.normalize(), window=10**9)
+        if common.empty:
+            note = "no date on which every root has a return"
+            nan = [
+                RiskResult(
+                    _METHOD_NAMES[m], level, horizon, math.nan, math.nan, 0, "", cast("pd.Timestamp", pd.NaT), note
+                )
+                for m in RISK_METHODS[choice]
+            ]
+            return RiskRun(None, nan, None)
+        when = pd.Timestamp(common.index.max())
+    else:
+        when = pd.Timestamp(as_of)
+    returns = risk_returns(frames, when, window=window)
+    the_book = book(frame, when, units)
+    run = {
+        "historical": lambda: historical_var(the_book, returns, level, horizon, window),
+        "parametric": lambda: parametric_var(the_book, returns, level, horizon, window),
+        "mc": lambda: monte_carlo_var(the_book, returns, level, horizon, window, n_paths=paths, seed=seed,
+                                      device=device),
+    }  # fmt: skip
+    return RiskRun(the_book, [run[m]() for m in RISK_METHODS[choice]], when)

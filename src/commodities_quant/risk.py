@@ -136,7 +136,20 @@ def var_es(pnl: Any, level: float = 0.99) -> tuple[float, float]:
     return float(losses[n_tail - 1]), float(losses[:n_tail].mean())
 
 
-def _validate(frame: pd.DataFrame, source: str) -> pd.DataFrame:
+def validate_portfolio(frame: pd.DataFrame, source: str = "frame") -> pd.DataFrame:
+    """Parse and check a portfolio (any bad row is a ``ConfigError``: a portfolio is configuration).
+
+    Args:
+        frame: Columns :data:`PORTFOLIO_COLUMNS`, optional ``vol``, ``rate``.
+        source: Where the portfolio came from (for messages).
+
+    Returns:
+        The portfolio with parsed types.
+
+    Raises:
+        ConfigError: On a missing column, a bad kind, a non-numeric quantity, a forward <= 0, or an option without
+            strike > 0 and expiry.
+    """
     missing = [c for c in PORTFOLIO_COLUMNS if c not in frame.columns]
     if missing:
         raise ConfigError(f"portfolio {source} lacks column(s) {', '.join(missing)}")
@@ -182,7 +195,7 @@ def load_portfolio(path: Path) -> pd.DataFrame:
         frame = pd.read_parquet(path) if path.suffix.lower() == ".parquet" else pd.read_csv(path)
     except (OSError, ValueError) as exc:
         raise ConfigError(f"cannot read portfolio {path}: {exc}") from exc
-    return _validate(frame, str(path))
+    return validate_portfolio(frame, str(path))
 
 
 def book(
@@ -206,7 +219,7 @@ def book(
     Raises:
         ConfigError: On missing units, vols or mixed currencies.
     """
-    frame = _validate(portfolio, "frame")
+    frame = validate_portfolio(portfolio, "frame")
     as_of = pd.Timestamp(as_of)
     roots = tuple(dict.fromkeys(frame["underlying"]))
     missing = [r for r in roots if r not in units]

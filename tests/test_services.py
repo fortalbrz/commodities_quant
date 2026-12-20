@@ -137,3 +137,84 @@ def test_sweep_run_equals_momentum_sweep(seeded) -> None:
                               device="cpu")  # fmt: skip
     pd.testing.assert_frame_equal(run.table, expected)
     assert run.assets == ["ZS", "ZC"]
+
+
+# --- options and risk ---------------------------------------------------------------------------------------------
+
+
+def _chain(settings, drop_forward: bool = True) -> pd.DataFrame:
+    from commodities_quant.options import black76_price
+
+    stored = load_history(settings.history_path("ZS"))
+    f = float(stored.loc[(stored["base_date"] == "2026-12-08") & (stored["contract"] == "ZSF27"), "last_price"].iloc[0])
+    t = 16 / 365
+    rows = []
+    for kind in ("C", "P"):
+        for strike in (0.95 * f, f, 1.05 * f):
+            price = float(black76_price(f, strike, t, 0.25, is_call=kind == "C"))
+            rows.append(("2026-12-08", "ZS", "ZSF27", "2026-12-24", strike, kind, price, f))
+    frame = pd.DataFrame(rows, columns=["base_date", "underlying", "contract", "expiry", "strike", "kind", "price",
+                                        "forward"])  # fmt: skip
+    return frame.drop(columns="forward") if drop_forward else frame
+
+
+def test_quotes_with_vols_fills_forwards(seeded) -> None:
+    out = services.quotes_with_vols(seeded, _chain(seeded))
+    np.testing.assert_allclose(out["iv"], 0.25, atol=1e-9)
+    bad = _chain(seeded).assign(underlying="CL")  # no stored CL history: NaN forwards, no exception
+    assert services.quotes_with_vols(seeded, bad)["iv"].isna().all()
+    assert services.quotes_with_vols(seeded, _chain(seeded).assign(kind="X")).empty  # every row dropped
+    surface = services.surface_from_quotes(seeded, _chain(seeded))
+    assert len(surface.expiries) == 1
+
+
+def _portfolio() -> pd.DataFrame:
+    exp = "2027-02-19"
+    return pd.DataFrame({"underlying": ["ZS", "ZS", "ZC"], "kind": ["F", "C", "P"], "strike": [np.nan, 1100.0, 950.0],
+                         "expiry": [None, exp, exp], "quantity": [5000.0, -5000.0, 5000.0],
+                         "forward": [1050.0, 1050.0, 1000.0], "vol": [np.nan, 0.2, 0.25]})  # fmt: skip
+
+
+def test_risk_run_equals_library(seeded) -> None:
+    from commodities_quant.risk import book, historical_var, monte_carlo_var, parametric_var, risk_returns
+
+    run = services.risk_run(seeded, _portfolio(), level=0.95, window=60, paths=5000, device="cpu")
+    frames = {r: continuous_series(load_history(seeded.history_path(r)), seeded.spec(r)) for r in ("ZS", "ZC")}
+    assert run.as_of == pd.Timestamp("2026-12-08")
+    returns = risk_returns(frames, run.as_of, window=60)
+    b = book(_portfolio(), run.as_of, {"ZS": "USc/bu", "ZC": "USc/bu"})
+    expected = [historical_var(b, returns, 0.95, 1, 60), parametric_var(b, returns, 0.95, 1, 60),
+                monte_carlo_var(b, returns, 0.95, 1, 60, n_paths=5000, seed=0, device="cpu")]  # fmt: skip
+    assert [(r.method, r.var, r.es) for r in run.results] == [(r.method, r.var, r.es) for r in expected]
+    one = services.risk_run(seeded, _portfolio(), methods="parametric", as_of="2026-12-01", window=60)
+    assert [r.method for r in one.results] == ["parametric"]
+    assert one.as_of == pd.Timestamp("2026-12-01")
+
+
+def test_risk_run_errors(seeded) -> None:
+    from commodities_quant import ConfigError
+
+    with pytest.raises(DataNotFoundError, match="CL"):
+        services.risk_run(seeded, _portfolio().assign(underlying=["ZS", "CL", "CL"]))
+    calls = (
+        lambda: services.risk_run(seeded, _portfolio(), methods="nope"),
+        lambda: services.risk_run(seeded, _portfolio(), level=1.0),
+        lambda: services.risk_run(seeded, _portfolio(), horizon=0),
+        lambda: services.risk_run(seeded, _portfolio(), window=1),
+    )
+    for call in calls:
+        with pytest.raises(ConfigError):
+            call()
+
+
+def test_risk_run_no_common_date(seeded) -> None:
+    zc = load_history(seeded.history_path("ZC"))
+    from commodities_quant.storage import save_history
+
+    shifted = zc.assign(base_date=zc["base_date"] + pd.Timedelta(days=400))  # no date shared with ZS
+    shifted = shifted.assign(maturity=shifted["maturity"] + pd.Timedelta(days=400))
+    assert save_history(shifted, seeded.history_path("ZC"))
+    run = services.risk_run(seeded, _portfolio().assign(strike=[np.nan, 1100.0, 950.0]))
+    assert run.as_of is None
+    assert run.book is None
+    assert all(np.isnan(r.var) and "every root" in r.note for r in run.results)

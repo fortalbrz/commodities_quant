@@ -20,13 +20,12 @@ import typer
 from commodities_quant import __version__, services
 from commodities_quant.backfill import backfill_files
 from commodities_quant.config import Settings, load_settings
-from commodities_quant.continuous import continuous_series
 from commodities_quant.contracts import MONTH_CODES, ContractSpec
 from commodities_quant.errors import BackendError, ConfigError, ContractError, DataNotFoundError
 from commodities_quant.fetch import fetch_history
-from commodities_quant.options import attach_forwards, implied_vols, load_option_quotes
+from commodities_quant.options import load_option_quotes
 from commodities_quant.providers import PROVIDERS
-from commodities_quant.risk import book, historical_var, load_portfolio, monte_carlo_var, parametric_var, risk_returns
+from commodities_quant.risk import load_portfolio
 from commodities_quant.seasonality import BUCKETS
 from commodities_quant.spreads import SpreadSpec
 from commodities_quant.storage import load_frame, load_history, merge_history, save_frame, save_history
@@ -553,10 +552,7 @@ def iv_command(
     if frame.empty:
         typer.echo(f"no usable quote in {quotes} (see the log)")
         raise typer.Exit(1)
-    if frame["forward"].isna().any():
-        roots = sorted(set(frame.loc[frame["forward"].isna(), "underlying"]))
-        frame = attach_forwards(frame, {r: load_history(settings.history_path(r)) for r in roots})
-    out = implied_vols(frame, rate=rate)
+    out = services.quotes_with_vols(settings, frame, rate=rate)
     if out["iv"].isna().all():
         typer.echo("no implied vol could be computed (prices outside the no-arbitrage bounds? see the log)")
         raise typer.Exit(1)
@@ -577,40 +573,7 @@ def iv_command(
         )
 
 
-RISK_METHODS: dict[str, tuple[str, ...]] = {
-    "all": ("historical", "parametric", "mc"),
-    "historical": ("historical",),
-    "parametric": ("parametric",),
-    "mc": ("mc",),
-}
-
-
-def _risk_inputs(settings: Settings, roots: list[str]) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
-    """Front continuous series and price unit of each root; exit 2 on an unknown root, 1 on a missing history."""
-    frames, units = {}, {}
-    for root in roots:
-        try:
-            spec = settings.spec(root)
-        except ContractError:
-            _fail(f"unknown root {root!r} in the portfolio (see `instruments`)")
-        history = load_history(settings.history_path(spec.root))
-        if history.empty:
-            typer.echo(f"{root}: no stored history in {settings.history_path(spec.root)} (fetch it first)")
-            raise typer.Exit(1)
-        frames[root] = continuous_series(history, spec)
-        units[root] = spec.unit
-    return frames, units
-
-
-def _risk_date(frames: dict[str, pd.DataFrame], parsed: dt.date | None) -> pd.Timestamp:
-    """``--as-of``, or the last date on which every root has a return (exit 1 if there is none)."""
-    if parsed is not None:
-        return pd.Timestamp(parsed)
-    common = risk_returns(frames, pd.Timestamp.max.normalize(), window=10**9)
-    if common.empty:
-        typer.echo("no date on which every root has a return")
-        raise typer.Exit(1)
-    return pd.Timestamp(common.index.max())
+RISK_METHODS = services.RISK_METHODS
 
 
 @app.command("risk")
@@ -639,19 +602,21 @@ def risk_command(
         frame = load_portfolio(portfolio)
     except ConfigError as exc:
         _fail(str(exc))
-    frames, units = _risk_inputs(settings, list(dict.fromkeys(frame["underlying"])))
-    when = _risk_date(frames, _parse_date(as_of, "--as-of"))
-    returns = risk_returns(frames, when, window=window)
-    run = {
-        "historical": lambda b: historical_var(b, returns, level, horizon, window),
-        "parametric": lambda b: parametric_var(b, returns, level, horizon, window),
-        "mc": lambda b: monte_carlo_var(b, returns, level, horizon, window, n_paths=paths, seed=seed, device=device),
-    }
+    for root in dict.fromkeys(frame["underlying"]):
+        if root.strip().upper() not in settings.instruments:
+            _fail(f"unknown root {root!r} in the portfolio (see `instruments`)")
     try:
-        the_book = book(frame, when, units)
-        results = [run[m](the_book) for m in RISK_METHODS[choice]]
+        with _data(settings.data_dir / "curves"):
+            run = services.risk_run(
+                settings, frame, methods=choice, level=level, horizon=horizon, window=window, paths=paths,
+                seed=seed, as_of=_parse_date(as_of, "--as-of"), device=device,
+            )  # fmt: skip
     except (ConfigError, BackendError) as exc:
         _fail(str(exc))
+    if run.book is None or run.as_of is None:
+        typer.echo(run.results[0].note)
+        raise typer.Exit(1)
+    the_book, when, results = run.book, run.as_of, run.results
     typer.echo(
         f"{len(frame)} position(s) on {', '.join(the_book.roots)}, as of {when.date()}, level {level}, "
         f"horizon {horizon} day(s), {the_book.currency}"
