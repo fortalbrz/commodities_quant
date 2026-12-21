@@ -399,6 +399,12 @@ def backtest_command(
     cov_window: Annotated[int, typer.Option(help="Covariance window (rows) of the portfolio sizings.")] = 252,
     buffer: Annotated[float, typer.Option(help="No-trade band, relative to the target position (0 = off).")] = 0.0,
     max_gross: Annotated[float | None, typer.Option(help="Largest sum |position| (multiple of capital).")] = None,
+    roll_days: Annotated[int, typer.Option(help="Rows over which each roll trade is spread (1 = at once).")] = 1,
+    roll_cost: Annotated[float, typer.Option(help="Factor on the cost of the roll leg (calendar spread < 1).")] = 1.0,
+    limit_pct: Annotated[
+        float | None, typer.Option(help="Daily limit of the roots (return): no fills on limit days.")
+    ] = None,
+    slip_sigma: Annotated[float, typer.Option(help="Slippage per unit traded, in daily volatilities.")] = 0.0,
     config: Config = None,
     output: Output = None,
 ) -> None:
@@ -414,7 +420,8 @@ def backtest_command(
             run = services.backtest_run(
                 settings, name, assets, lookback=lookback, skip=skip, target=target, vol_window=vol_window,
                 cost_bps=cost_bps, by=by, min_years=min_years, depth=depth, sizing=sizing, cov_window=cov_window,
-                buffer=buffer, max_gross=max_gross,
+                buffer=buffer, max_gross=max_gross, roll_days=roll_days, roll_cost=roll_cost,
+                limit_pct=limit_pct, slip_sigma=slip_sigma,
             )  # fmt: skip
     except ContractError as exc:
         _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")

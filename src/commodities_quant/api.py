@@ -174,6 +174,10 @@ class BacktestBody(BaseModel):
     cov_window: int = Field(252, ge=2, le=MAX_WINDOW)
     buffer: float = Field(0.0, ge=0, lt=1)
     max_gross: float | None = Field(None, gt=0)
+    roll_days: int = Field(1, ge=1, le=MAX_WINDOW)
+    roll_cost: float = Field(1.0, ge=0)
+    limit_pct: float | None = Field(None, gt=0)
+    slip_sigma: float = Field(0.0, ge=0)
     include_daily: bool = False
 
 
