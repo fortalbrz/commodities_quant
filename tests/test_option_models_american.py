@@ -61,12 +61,10 @@ def test_arrays_expiry_and_zero_vol() -> None:
 
 
 def test_argument_errors() -> None:
-    with pytest.raises(ConfigError, match="sigma"):
-        baw_price(100.0, 100.0, 1.0, -0.1, 0.05)
+    assert np.isnan(baw_price(100.0, 100.0, 1.0, -0.1, 0.05))
     with pytest.raises(ConfigError, match="steps"):
         american_tree(100.0, 100.0, 1.0, 0.2, 0.05, steps=0)
-    with pytest.raises(ConfigError, match="positive"):
-        baw_price(-5.0, 100.0, 1.0, 0.2, 0.05)  # lognormal: a negative forward needs Bachelier
+    assert np.isnan(baw_price(-5.0, 100.0, 1.0, 0.2, 0.05))  # lognormal: a negative forward needs Bachelier
 
 
 def test_large_arrays_are_priced_in_one_vectorised_pass() -> None:

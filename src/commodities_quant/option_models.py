@@ -28,6 +28,23 @@ def _arrays(*values: Any) -> tuple[np.ndarray, ...]:
     return tuple(np.asarray(v, dtype=float) for v in values)
 
 
+def _clean(fs: np.ndarray, ks: np.ndarray, ts: np.ndarray, ss: np.ndarray, rs: np.ndarray, *, positive: bool = False):
+    """Broadcast the inputs and swap bad rows (NaN, ``t < 0``, ``sigma < 0``, optionally ``f, k <= 0``) for safe ones.
+
+    Returns the cleaned arrays and the boolean mask of bad rows; callers set those results to NaN (one warning).
+    """
+    fs, ks, ts, ss, rs = np.broadcast_arrays(fs, ks, ts, ss, rs)
+    bad = ~(np.isfinite(fs) & np.isfinite(ks) & np.isfinite(ts) & np.isfinite(ss) & np.isfinite(rs))
+    bad = bad | ~(ts >= 0) | ~(ss >= 0)
+    if positive:
+        bad = bad | ~(fs > 0) | ~(ks > 0)
+    if bad.any():
+        logger.warning("%d invalid row(s) (NaN, t < 0, sigma < 0 or non-positive price); result NaN", int(bad.sum()))
+    one = np.ones_like(fs)
+    return (np.where(bad, one, fs), np.where(bad, one, ks), np.where(bad, one, ts), np.where(bad, one, ss),
+            np.where(bad, 0.0, rs), bad)  # fmt: skip
+
+
 def _sign(is_call: Any) -> np.ndarray:
     return np.where(np.asarray(is_call, dtype=bool), 1.0, -1.0)
 
@@ -45,14 +62,9 @@ def bachelier_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: A
 
     Returns:
         Discounted prices, broadcast (a float for all-scalar input). Expired or zero-vol options are worth their
-        (discounted) intrinsic value of the forward.
-
-    Raises:
-        ConfigError: If ``t`` or ``sigma`` is negative.
+        (discounted) intrinsic value of the forward; a row with NaN, ``t < 0`` or ``sigma < 0`` is NaN (one warning).
     """
-    fs, ks, ts, ss, rs = _arrays(f, k, t, sigma, r)
-    if np.any(ts < 0) or np.any(ss < 0):
-        raise ConfigError("need t >= 0 and sigma >= 0")
+    fs, ks, ts, ss, rs, bad = _clean(*_arrays(f, k, t, sigma, r))
     s = _sign(is_call)
     df = np.exp(-rs * ts)
     sd = ss * np.sqrt(ts)
@@ -60,7 +72,7 @@ def bachelier_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: A
     safe = np.where(sd > 0, sd, 1.0)
     d = s * (fs - ks) / safe
     live = df * (s * (fs - ks) * norm_cdf(d, np) + sd * norm_pdf(d, np))
-    out = np.where(sd > 0, live, np.where(ts > 0, df * intrinsic, intrinsic))
+    out = np.where(bad, np.nan, np.where(sd > 0, live, np.where(ts > 0, df * intrinsic, intrinsic)))
     return float(out) if out.ndim == 0 else out
 
 
@@ -77,14 +89,9 @@ def bachelier_greeks(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: 
 
     Returns:
         Dict of arrays (floats for scalar input); an expired or zero-vol option has delta = discounted step
-        function, gamma = vega = 0 and theta = ``r * price``.
-
-    Raises:
-        ConfigError: If ``t`` or ``sigma`` is negative.
+        function, gamma = vega = 0 and theta = ``r * price``. Bad rows (NaN, ``t < 0``, ``sigma < 0``) are NaN.
     """
-    fs, ks, ts, ss, rs = _arrays(f, k, t, sigma, r)
-    if np.any(ts < 0) or np.any(ss < 0):
-        raise ConfigError("need t >= 0 and sigma >= 0")
+    fs, ks, ts, ss, rs, bad = _clean(*_arrays(f, k, t, sigma, r))
     s = _sign(is_call)
     df = np.exp(-rs * ts)
     sd = ss * np.sqrt(ts)
@@ -99,7 +106,9 @@ def bachelier_greeks(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: 
         "gamma": np.where(live, df * phi / safe, 0.0),
         "vega": np.where(live, df * np.sqrt(ts) * phi, 0.0),
         "theta": np.where(live, -df * ss * phi / (2.0 * np.sqrt(np.where(ts > 0, ts, 1.0))) + rs * price, rs * price),
+        "rho": -ts * price,
     }
+    out = {key: np.where(bad, np.nan, v) for key, v in out.items()}
     return {key: (float(v) if v.ndim == 0 else v) for key, v in out.items()}
 
 
@@ -134,6 +143,13 @@ def bachelier_implied_vol(price: Any, f: Any, k: Any, t: Any, r: Any = 0.0, is_c
     gap = np.abs(fs - ks)
     lo = np.zeros_like(p)
     hi = np.maximum(gap, 1e-12) / sq + otm * np.sqrt(2 * np.pi) / sq + 1.0
+    hi = np.where(ok, hi, 1.0)
+    for _ in range(200):  # the upper bracket doubles until it prices at least the premium
+        d_hi = side * (fs - ks) / (hi * sq)
+        too_low = ok & (side * (fs - ks) * norm_cdf(d_hi, np) + hi * sq * norm_pdf(d_hi, np) < otm)
+        if not too_low.any():
+            break
+        hi = np.where(too_low, hi * 2.0, hi)
     sigma = np.where(ok, np.maximum(otm * np.sqrt(2 * np.pi) / sq, 1e-12), np.nan)
     done = ~ok
     for _ in range(_IV_ITER):
@@ -159,7 +175,7 @@ def _baw_live(
 ) -> np.ndarray:
     """BAW prices of 1-D arrays with ``t, sigma, r > 0``: the critical price by vectorised bisection."""
     call = phi > 0
-    eu = np.asarray(black76_price(f, k, t, sigma, r, call))
+    eu = np.asarray(black76_price(f, k, t, sigma, r, call, device="cpu"))
     df = np.exp(-r * t)
     root = np.sqrt(1.0 + 4.0 * (2.0 * r / sigma**2) / (1.0 - df))
     q = 0.5 * (1.0 + phi * root)  # q2 for calls, q1 for puts
@@ -169,7 +185,7 @@ def _baw_live(
         return (np.log(s / k) + 0.5 * sigma**2 * t) / sq
 
     def h(s: np.ndarray) -> np.ndarray:
-        eu_s = np.asarray(black76_price(s, k, t, sigma, r, call))
+        eu_s = np.asarray(black76_price(s, k, t, sigma, r, call, device="cpu"))
         return phi * (s - k) - eu_s - phi * (1.0 - df * norm_cdf(phi * d1(s), np)) * s / q
 
     lo = np.where(call, k, k * 1e-6)
@@ -206,25 +222,23 @@ def baw_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: Any = T
 
     Returns:
         Prices, broadcast (a float for all-scalar input); an expired or zero-vol option is worth its intrinsic value.
+        A row with NaN, ``t < 0``, ``sigma < 0`` or ``f, k <= 0`` is NaN (one warning). BAW is an approximation: it can
+        miss a fine binomial tree by several per cent for long tenors with high carry (t of several years, r above
+        10 %); use :func:`american_tree` there.
 
-    Raises:
-        ConfigError: If ``t`` or ``sigma`` is negative, or ``f`` or ``k`` is not positive.
     """
-    fs, ks, ts, ss, rs = _arrays(f, k, t, sigma, r)
-    if np.any(ts < 0) or np.any(ss < 0):
-        raise ConfigError("need t >= 0 and sigma >= 0")
-    if np.any(fs <= 0) or np.any(ks <= 0):
-        raise ConfigError("forwards and strikes must be positive (use bachelier_price for negative prices)")
     cs = np.asarray(is_call, dtype=bool)
-    shape = np.broadcast_shapes(fs.shape, ks.shape, ts.shape, ss.shape, rs.shape, cs.shape)
-    fs, ks, ts, ss, rs, cs = (np.broadcast_to(x, shape).ravel() for x in (fs, ks, ts, ss, rs, cs))
+    shape = np.broadcast_shapes(*(np.shape(x) for x in (f, k, t, sigma, r)), cs.shape)
+    fs, ks, ts, ss, rs, bad = _clean(*_arrays(f, k, t, sigma, r), positive=True)
+    fs, ks, ts, ss, rs, bad, cs = (np.broadcast_to(x, shape).ravel() for x in (fs, ks, ts, ss, rs, bad, cs))
     phi = np.where(cs, 1.0, -1.0)
     out = np.maximum(phi * (fs - ks), 0.0)
-    live = (ts > 0) & (ss > 0) & (rs > 0)
-    european = (ts > 0) & (ss > 0) & ~live  # no discounting: no early-exercise premium
-    out[european] = np.asarray(black76_price(fs, ks, ts, ss, rs, cs))[european]
+    live = (ts > 0) & (ss > 0) & (-np.expm1(-rs * ts) > 1e-12) & ~bad
+    european = (ts > 0) & (ss > 0) & ~live & ~bad  # no discounting: no early-exercise premium
+    out[european] = np.asarray(black76_price(fs, ks, ts, ss, rs, cs, device="cpu"))[european]
     if live.any():
         out[live] = _baw_live(fs[live], ks[live], ts[live], ss[live], rs[live], phi[live])
+    out[bad] = np.nan
     out = out.reshape(shape)
     return float(out) if out.ndim == 0 else out
 
@@ -323,6 +337,9 @@ def svi_total_variance(params: SviParams, k: Any) -> Any:
     Raises:
         ConfigError: If ``sigma <= 0``, ``b < 0`` or ``rho`` is outside [-1, 1].
     """
+    if any(np.isnan(x) for x in (params.a, params.b, params.rho, params.m, params.sigma)):
+        nan = np.full(np.shape(k), np.nan)  # a failed fit flows through as NaN
+        return float(nan) if nan.ndim == 0 else nan
     if not params.sigma > 0:
         raise ConfigError(f"SVI sigma must be > 0, got {params.sigma}")
     if not (-1.0 <= params.rho <= 1.0) or params.b < 0:
@@ -346,6 +363,8 @@ def svi_butterfly(params: SviParams, k: Any = None) -> float:
         ``min g(k)`` over the grid (-inf where ``w <= 0``). Parameters are validated as in
         :func:`svi_total_variance`.
     """
+    if np.isnan(params.sigma):
+        return float("nan")
     grid = params.m + np.linspace(-2.0, 2.0, 801) if k is None else np.asarray(k, dtype=float)
     w = np.asarray(svi_total_variance(params, grid))
     x = grid - params.m
@@ -434,7 +453,7 @@ def svi_calendar_violations(slices: Any, k: Any = None) -> float:
         Parameters are validated as in :func:`svi_total_variance`.
     """
     grid = np.linspace(-1.0, 1.0, 401) if k is None else np.asarray(k, dtype=float)
-    ws = [np.asarray(svi_total_variance(p, grid)) for p in slices]
+    ws = [np.asarray(svi_total_variance(p, grid)) for p in slices if not np.isnan(p.sigma)]  # failed fits are skipped
     gaps = [float(np.min(nxt - prev)) for prev, nxt in pairwise(ws)]
     return min([0.0, *gaps])
 
@@ -484,11 +503,12 @@ def delta_hedged_pnl(
         ConfigError: If fewer than two days, mismatched lengths or ``t`` not strictly decreasing.
     """
     fs, ts = np.asarray(f, dtype=float), np.asarray(t, dtype=float)
-    ss = np.broadcast_to(np.asarray(sigma, dtype=float), fs.shape)
+    sa = np.asarray(sigma, dtype=float)
     if fs.ndim != 1 or fs.size < 2:
         raise ConfigError("need at least two days")
-    if ts.shape != fs.shape or (np.asarray(sigma).ndim and np.asarray(sigma).shape != fs.shape):
-        raise ConfigError(f"f, t and sigma must have the same length, got {fs.shape}, {ts.shape}")
+    if ts.shape != fs.shape or (sa.size != 1 and sa.shape != fs.shape):
+        raise ConfigError(f"f, t and sigma must have the same length, got {fs.shape}, {ts.shape}, {sa.shape}")
+    ss = np.broadcast_to(sa.reshape(()) if sa.size == 1 else sa, fs.shape)
     if np.any(np.diff(ts) >= 0):
         raise ConfigError("t must be strictly decreasing (time passes)")
     value = np.asarray(black76_price(fs, k, ts, ss, r, is_call))
@@ -520,6 +540,8 @@ def iv_minus_rv(iv: pd.Series, returns: pd.Series, window: int = 21, periods: in
     """
     if window < 2:
         raise ConfigError(f"window must be >= 2, got {window}")
+    if returns.index.has_duplicates or iv.index.has_duplicates:
+        raise ConfigError("duplicate dates in the index")
     rv = returns.rolling(window, min_periods=window).std(ddof=1) * np.sqrt(periods)
     return iv - rv.reindex(iv.index)
 
@@ -544,5 +566,7 @@ def variance_risk_premium(iv: pd.Series, returns: pd.Series, horizon: int = 21, 
     """
     if horizon < 1:
         raise ConfigError(f"horizon must be >= 1, got {horizon}")
+    if returns.index.has_duplicates or iv.index.has_duplicates:
+        raise ConfigError("duplicate dates in the index")
     fwd = (returns**2).rolling(horizon, min_periods=horizon).mean().shift(-horizon) * periods
     return iv**2 - fwd.reindex(iv.index)

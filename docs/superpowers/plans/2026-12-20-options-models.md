@@ -28,3 +28,16 @@ butterfly / calendar checks. 5. Attribution when sigma or time jumps (expiry day
 - `baw_price` solves the critical price vectorised (a scalar loop cost 43 ms per element and defeated the API's
   element cap; security review).
 - CLI unchanged; the API route gained `model`.
+
+## Final review (opus) — fix pass, 2026-12-20
+
+Fixed, each test-first (`tests/test_option_models_review.py`): Bachelier implied vol bracket too low (wrong vol, no
+warning, 17 % of a random grid), NaN input returning the intrinsic value, per-row data problems raising `ConfigError`
+(now NaN + warning, one bad row no longer fails an API batch), BAW using the GPU auto-route above 131k elements and
+a 10^6 cap that cost about 50 s (forced CPU, cap 10^5 for `baw`), tiny rates giving -0.0, Bachelier `rho` missing,
+`delta_hedged_pnl` raw numpy error and length-1 sigma, duplicate dates in `iv_minus_rv`, a failed SVI fit raising in
+the checks.
+
+Deferred minors: BAW misses a fine tree by several % for long, high-carry options (documented; nothing routes to
+the tree); the spec's `style` API field was not added (the three models cover the use); the default `svi_butterfly`
+grid is centred on `m` (the fitter passes its own grid).

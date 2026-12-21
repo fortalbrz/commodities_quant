@@ -54,4 +54,5 @@ def test_baw_prices_american_options_and_rejects_greeks(client) -> None:
     assert bad.status_code == 422
     assert client.post("/v1/options/price", json={**BASE, "model": "heston"}).status_code == 422
     neg = client.post("/v1/options/price", json={"f": -5.0, "k": 10.0, "t": 1.0, "sigma": 0.2, "model": "baw"})
-    assert neg.status_code == 400  # a negative forward needs the normal model
+    assert neg.status_code == 200
+    assert neg.json()["price"] is None  # a negative forward needs the normal model: NaN, not an error

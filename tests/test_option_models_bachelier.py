@@ -7,7 +7,6 @@ import math
 import numpy as np
 import pytest
 
-from commodities_quant import ConfigError
 from commodities_quant.option_models import bachelier_greeks, bachelier_implied_vol, bachelier_price
 
 
@@ -78,7 +77,5 @@ def test_implied_vol_below_intrinsic_is_nan_with_a_warning(caplog) -> None:
 
 
 def test_argument_errors() -> None:
-    with pytest.raises(ConfigError, match="sigma"):
-        bachelier_price(100.0, 100.0, 1.0, -1.0)
-    with pytest.raises(ConfigError, match="t"):
-        bachelier_price(100.0, 100.0, -1.0, 1.0)
+    assert np.isnan(bachelier_price(100.0, 100.0, 1.0, -1.0))  # a data problem: NaN and a warning
+    assert np.isnan(bachelier_price(100.0, 100.0, -1.0, 1.0))

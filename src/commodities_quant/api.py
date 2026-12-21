@@ -76,6 +76,7 @@ Rows = Annotated[int, Field(ge=1, le=MAX_WINDOW)]
 
 #: Request size limits (422 beyond).
 MAX_ELEMENTS = 10**6
+MAX_BAW_ELEMENTS = 10**5  # BAW solves a critical price per element (about 50 us each, vectorised)
 MAX_PATHS = 10**7
 MAX_COMBINATIONS = 10**4
 #: Replicates x combinations of one ``/v1/validate`` request (each such array is 8 bytes a cell).
@@ -242,6 +243,8 @@ class PriceBody(BaseModel):
         lengths = {len(v) for v in (self.f, self.k, self.t, self.sigma, self.r, self.is_call) if isinstance(v, list)}
         if lengths and max(lengths) > MAX_ELEMENTS:
             raise ValueError(f"at most {MAX_ELEMENTS} elements per array")
+        if self.model == "baw" and lengths and max(lengths) > MAX_BAW_ELEMENTS:
+            raise ValueError(f"at most {MAX_BAW_ELEMENTS} elements per array for the baw model")
         if len(lengths - {1}) > 1:
             raise ValueError(f"lists must have equal lengths (or length 1), got {sorted(lengths)}")
         return self
