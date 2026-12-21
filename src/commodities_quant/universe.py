@@ -40,8 +40,10 @@ def load_universe(source: str | Path | pd.DataFrame, columns: Mapping[str, str] 
         before ``listed`` (an empty spell), are dropped with a log line.
 
     Raises:
-        ConfigError: If ``root``, ``listed`` or ``delisted`` is missing.
+        ConfigError: If the file does not exist or ``root``, ``listed`` or ``delisted`` is missing.
     """
+    if isinstance(source, str | Path) and not Path(source).is_file():
+        raise ConfigError(f"no such universe file: {source}")
     frame = pd.read_csv(source) if isinstance(source, str | Path) else source.copy()
     names = {c: (columns or {}).get(c, c) for c in (*UNIVERSE_COLUMNS, "reason")}
     missing = [names[c] for c in UNIVERSE_COLUMNS if names[c] not in frame.columns]

@@ -13,6 +13,7 @@ import logging
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
@@ -91,7 +92,9 @@ from commodities_quant.storage import load_frame, load_history
 from commodities_quant.surface import VolSurface, vol_surface
 from commodities_quant.sweep import momentum_sweep, sweep_returns
 from commodities_quant.unitroot import unit_root, verdict
+from commodities_quant.universe import SurvivorshipBias, load_universe, members, survivors, survivorship_bias
 from commodities_quant.validation import ValidationReport, validate_trials
+from commodities_quant.vintages import RevisionStats, as_of, load_vintages, revision_stats
 
 
 @dataclass(frozen=True)
@@ -1014,6 +1017,111 @@ def tail_risk_run(
     results = [run[m]() for m in wanted]
     tests = {m: _tail_backtest(port, m, level) for m in wanted if backtest and m != "evt"}
     return TailRiskRun(results, {m: t for m, t in tests.items() if t}, w, pd.Timestamp(port.index.max()), len(port))
+
+
+@dataclass(frozen=True)
+class VintageRun:
+    """A vintage table read as of one day.
+
+    Attributes:
+        vintages: The table (``observed``, ``vintage``, ``value``).
+        known: Value of each observation as known on ``when`` (empty before the first vintage).
+        stats: How much the series is revised after its first release.
+        when: The day (default: the latest vintage); None for an empty table.
+    """
+
+    vintages: pd.DataFrame
+    known: pd.Series
+    stats: RevisionStats
+    when: pd.Timestamp | None
+
+
+def vintage_run(
+    source: str | Path | pd.DataFrame, when: str | None = None, columns: Mapping[str, str] | None = None
+) -> VintageRun:
+    """Read a vintage file as of ``when`` and measure its revisions.
+
+    Args:
+        source: CSV path or frame with one row per publication of one observation.
+        when: The day to read it as of; None = the latest vintage.
+        columns: Our column name (``observed``, ``vintage``, ``value``) -> the file's name.
+
+    Returns:
+        The run (``ConfigError`` on a missing file or column).
+    """
+    table = load_vintages(source, columns)
+    day = pd.Timestamp(when) if when is not None else (pd.Timestamp(table["vintage"].max()) if len(table) else None)
+    known = as_of(table, day) if day is not None else pd.Series(dtype=float, name="value")
+    return VintageRun(table, known, revision_stats(table), day)
+
+
+@dataclass(frozen=True)
+class UniverseRun:
+    """A universe table read as of one day, with the survivorship bias on stored roots when asked.
+
+    Attributes:
+        universe: The table.
+        members: Roots tradable on ``when``.
+        survivors: Roots still listed on ``when``.
+        bias: Equal-weight return of the point-in-time members against the survivors (None without ``roots``).
+        when: The day (default: the latest date in the table).
+    """
+
+    universe: pd.DataFrame
+    members: list[str]
+    survivors: list[str]
+    bias: SurvivorshipBias | None
+    when: pd.Timestamp
+
+
+def _front_returns(settings: Settings, roots: list[str]) -> pd.DataFrame:
+    """Daily log returns of each root's front continuous series on the union of dates (NaN where missing)."""
+    cols: dict[str, pd.Series] = {}
+    for root in dict.fromkeys(roots):
+        spec = settings.spec(root)
+        frame = continuous_series(stored_history(settings, spec.root), spec)
+        last = pd.Series(frame["ret"].to_numpy(dtype=float), index=pd.DatetimeIndex(frame["base_date"]))
+        last = last.groupby(level=0).last()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            cols[spec.root] = pd.Series(np.log1p(last.to_numpy()), index=last.index)
+    table = pd.concat(cols, axis=1).sort_index()
+    return table.where(np.isfinite(table))
+
+
+def universe_run(
+    source: str | Path | pd.DataFrame,
+    settings: Settings | None = None,
+    roots: list[str] | None = None,
+    when: str | None = None,
+    lag: int = 1,
+    columns: Mapping[str, str] | None = None,
+) -> UniverseRun:
+    """Read a universe file as of ``when``; with ``roots``, measure the survivorship bias on their stored histories.
+
+    Args:
+        source: CSV path or frame with one row per listing spell (``root``, ``listed``, ``delisted``).
+        settings: Configuration (needed for ``roots``).
+        roots: Stored roots whose front returns measure the bias; None skips it.
+        when: The day; None = the latest date in the table.
+        lag: Sessions between a listing and the first tradable day in the bias measure.
+        columns: Our column name -> the file's name.
+
+    Returns:
+        The run (``ConfigError`` on a missing file or column, a negative ``lag``, or ``roots`` without ``settings``).
+    """
+    table = load_universe(source, columns)
+    dates = pd.concat([table["listed"], table["delisted"]]).dropna()
+    day = (
+        pd.Timestamp(when)
+        if when is not None
+        else (pd.Timestamp(dates.max()) if len(dates) else pd.Timestamp.today().normalize())
+    )
+    bias = None
+    if roots:
+        if settings is None:
+            raise ConfigError("measuring the bias on roots needs settings")
+        bias = survivorship_bias(_front_returns(settings, roots), table, lag)
+    return UniverseRun(table, members(table, day), survivors(table, day), bias, day)
 
 
 #: Largest lead-lag window (rows) the services accept.

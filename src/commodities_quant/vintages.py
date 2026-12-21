@@ -41,8 +41,10 @@ def load_vintages(source: str | Path | pd.DataFrame, columns: Mapping[str, str] 
         missing value are dropped (logged); two rows of the same observation and vintage keep the last.
 
     Raises:
-        ConfigError: If a column is missing.
+        ConfigError: If the file does not exist or a column is missing.
     """
+    if isinstance(source, str | Path) and not Path(source).is_file():
+        raise ConfigError(f"no such vintage file: {source}")
     frame = pd.read_csv(source) if isinstance(source, str | Path) else source.copy()
     names = {c: (columns or {}).get(c, c) for c in VINTAGE_COLUMNS}
     missing = [theirs for theirs in names.values() if theirs not in frame.columns]
