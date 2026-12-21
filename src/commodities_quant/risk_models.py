@@ -263,3 +263,212 @@ def evt_var(returns: Any, level: float = 0.99, threshold_q: float = 0.95, horizo
     es = var / (1.0 - xi) + (beta - xi * u) / (1.0 - xi) if xi < 1.0 else math.nan
     scale = math.sqrt(horizon)
     return TailRisk("evt", level, horizon, var * scale, es * scale, int(exceed.size), xi)
+
+
+@dataclass(frozen=True)
+class TestResult:
+    """A likelihood-ratio test of a VaR series.
+
+    Attributes:
+        stat: Likelihood-ratio statistic (NaN when it cannot be computed).
+        pvalue: Chi-square p-value (a small value rejects the model).
+        n: Observations.
+        exceptions: Days on which the loss exceeded the VaR.
+    """
+
+    __test__ = False  # not a pytest class
+
+    stat: float
+    pvalue: float
+    n: int
+    exceptions: int
+
+
+def var_exceptions(returns: Any, var: Any) -> Any:
+    """Days on which the return fell below ``-VaR`` (a NaN on either side is no exception).
+
+    Args:
+        returns: Realised returns (array or Series).
+        var: VaR, positive losses, one per return (a Series is aligned on ``returns``' index).
+
+    Returns:
+        Boolean array (Series on ``returns``' index when ``returns`` is a Series).
+
+    Raises:
+        ConfigError: If the two have different lengths.
+    """
+    import pandas as pd
+
+    series = isinstance(returns, pd.Series)
+    r = np.asarray(returns, dtype=float)
+    v = np.asarray(var.reindex(returns.index) if series and isinstance(var, pd.Series) else var, dtype=float)
+    if r.shape != v.shape:
+        raise ConfigError(f"returns and var need the same length, got {r.shape} and {v.shape}")
+    with np.errstate(invalid="ignore"):
+        out = np.asarray(r < -v)
+    return pd.Series(out, index=returns.index) if series else out
+
+
+def _xlogy(x: float, y: float) -> float:
+    return 0.0 if x == 0 else x * math.log(y)
+
+
+def kupiec_pof(exceptions: Any, level: float) -> TestResult:
+    """Kupiec's proportion-of-failures test: do exceptions occur at the rate ``1 - level``?
+
+    Args:
+        exceptions: Boolean exceptions, one per day (:func:`var_exceptions`).
+        level: The VaR confidence level in (0, 1).
+
+    Returns:
+        The statistic (1 degree of freedom) and its p-value; NaN for an empty series. A ``level`` outside (0, 1) is a
+        ``ConfigError``.
+    """
+    _check(level)
+    ex = np.asarray(exceptions, dtype=bool).ravel()
+    n, x = int(ex.size), int(ex.sum())
+    if n == 0:
+        return TestResult(math.nan, math.nan, 0, 0)
+    p, pi = 1.0 - level, x / n
+    ll0 = _xlogy(n - x, 1.0 - p) + _xlogy(x, p)
+    ll1 = _xlogy(n - x, 1.0 - pi) + _xlogy(x, pi)
+    stat = max(-2.0 * (ll0 - ll1), 0.0)
+    return TestResult(stat, math.erfc(math.sqrt(stat / 2.0)), n, x)
+
+
+def christoffersen_independence(exceptions: Any) -> TestResult:
+    """Christoffersen's independence test: is an exception more likely right after an exception?
+
+    Args:
+        exceptions: Boolean exceptions, one per day, in time order.
+
+    Returns:
+        The statistic (1 degree of freedom) and its p-value; NaN for fewer than two days. No exceptions at all gives
+        a statistic of 0 (nothing to cluster).
+    """
+    ex = np.asarray(exceptions, dtype=bool).ravel()
+    n, x = int(ex.size), int(ex.sum())
+    if n < 2:
+        return TestResult(math.nan, math.nan, n, x)
+    prev, cur = ex[:-1], ex[1:]
+    n00, n01 = int(np.sum(~prev & ~cur)), int(np.sum(~prev & cur))
+    n10, n11 = int(np.sum(prev & ~cur)), int(np.sum(prev & cur))
+    pi = (n01 + n11) / (n00 + n01 + n10 + n11)
+    p01 = n01 / (n00 + n01) if n00 + n01 else 0.0
+    p11 = n11 / (n10 + n11) if n10 + n11 else 0.0
+    ll0 = _xlogy(n00 + n10, 1.0 - pi) + _xlogy(n01 + n11, pi)
+    ll1 = _xlogy(n00, 1.0 - p01) + _xlogy(n01, p01) + _xlogy(n10, 1.0 - p11) + _xlogy(n11, p11)
+    stat = max(-2.0 * (ll0 - ll1), 0.0)
+    return TestResult(stat, math.erfc(math.sqrt(stat / 2.0)), n, x)
+
+
+def christoffersen_cc(exceptions: Any, level: float) -> TestResult:
+    """Conditional coverage: Kupiec plus independence (2 degrees of freedom).
+
+    Args:
+        exceptions: Boolean exceptions in time order.
+        level: The VaR confidence level.
+
+    Returns:
+        The summed statistic and its p-value (``exp(-stat / 2)``); NaN when either part is NaN. A ``level`` outside
+        (0, 1) is a ``ConfigError``.
+    """
+    pof, ind = kupiec_pof(exceptions, level), christoffersen_independence(exceptions)
+    stat = pof.stat + ind.stat
+    return TestResult(stat, math.exp(-stat / 2.0) if math.isfinite(stat) else math.nan, pof.n, pof.exceptions)
+
+
+ROLLING_METHODS = ("historical", "normal", "ewma", "fhs")
+EWMA_LAMBDA = 0.94
+MIN_ROLLING_WINDOW = 10
+
+
+def _roll_historical(r: np.ndarray, out: np.ndarray, level: float, window: int) -> None:
+    for t in range(window, r.size):
+        out[t] = var_es(r[t - window : t], level)[0]
+
+
+def _roll_normal(r: np.ndarray, out: np.ndarray, level: float, window: int) -> None:
+    from commodities_quant.special import norm_ppf
+
+    z = float(norm_ppf(level, np))
+    for t in range(window, r.size):
+        w = r[t - window : t]
+        w = w[np.isfinite(w)]
+        if w.size > 1:
+            out[t] = -float(w.mean()) + z * float(w.std(ddof=1))
+
+
+def _roll_ewma(r: np.ndarray, out: np.ndarray, level: float, window: int) -> None:
+    from commodities_quant.special import norm_ppf
+
+    z = float(norm_ppf(level, np))
+    w0 = r[:window][np.isfinite(r[:window])]
+    s2 = float(np.mean(w0 * w0)) if w0.size else math.nan
+    for t in range(window, r.size):
+        prev = r[t - 1]
+        if t > window and math.isfinite(prev):
+            s2 = EWMA_LAMBDA * s2 + (1.0 - EWMA_LAMBDA) * prev * prev
+        out[t] = z * math.sqrt(s2) if math.isfinite(s2) else math.nan
+
+
+def _roll_fhs(r: np.ndarray, out: np.ndarray, level: float, window: int, refit: int) -> None:
+    fit, s2, q = None, math.nan, math.nan
+    for t in range(window, r.size):
+        if fit is None or (t - window) % refit == 0:
+            fit = garch_fit(r[t - window : t])
+            s2 = fit.next_sigma2
+            q = float(np.quantile(fit.resid, 1.0 - level)) if fit.ok else math.nan
+        else:
+            e = r[t - 1] - fit.mean
+            s2 = fit.omega + fit.alpha * (e * e if math.isfinite(e) else s2) + fit.beta * s2
+        out[t] = -(fit.mean + math.sqrt(s2) * q) if fit.ok else math.nan
+
+
+def rolling_var(
+    returns: Any, method: str = "historical", level: float = 0.99, window: int = 250, refit: int = 21
+) -> Any:
+    """Point-in-time one-day VaR for every date: the VaR of day ``t`` uses only returns before ``t``.
+
+    ``historical``: the empirical quantile of the last ``window`` returns. ``normal``: mean and standard deviation of
+    the window. ``ewma``: RiskMetrics variance (lambda 0.94, zero mean), started on the first window. ``fhs``:
+    a GARCH(1,1) refitted every ``refit`` days on the last ``window`` returns, its parameters held between refits
+    while the variance recursion runs on each new return; the quantile is that of the standardised residuals.
+
+    Args:
+        returns: Daily returns (Series or array).
+        method: One of ``historical``, ``normal``, ``ewma``, ``fhs``.
+        level: Confidence level in (0, 1).
+        window: Returns per estimate (>= 10).
+        refit: Days between GARCH refits (``fhs`` only; >= 1).
+
+    Returns:
+        Series on the returns' index (positive losses); NaN for the first ``window`` dates, and everywhere when the
+        series is not longer than the window.
+
+    Raises:
+        ConfigError: On an unknown method, a bad level, ``window < 10`` or ``refit < 1``.
+    """
+    import pandas as pd
+
+    _check(level)
+    if method not in ROLLING_METHODS:
+        raise ConfigError(f"unknown method {method!r}; expected one of {', '.join(ROLLING_METHODS)}")
+    if window < MIN_ROLLING_WINDOW:
+        raise ConfigError(f"window must be >= {MIN_ROLLING_WINDOW}, got {window}")
+    if refit < 1:
+        raise ConfigError(f"refit must be >= 1, got {refit}")
+    series = returns if isinstance(returns, pd.Series) else pd.Series(np.asarray(returns, dtype=float))
+    r = series.to_numpy(dtype=float)
+    out = np.full(r.size, np.nan)
+    if r.size <= window:
+        return pd.Series(out, index=series.index, name=f"{method}_var")
+    if method == "historical":
+        _roll_historical(r, out, level, window)
+    elif method == "normal":
+        _roll_normal(r, out, level, window)
+    elif method == "ewma":
+        _roll_ewma(r, out, level, window)
+    else:
+        _roll_fhs(r, out, level, window, refit)
+    return pd.Series(out, index=series.index, name=f"{method}_var")
