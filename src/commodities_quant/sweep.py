@@ -80,7 +80,8 @@ def _scaled(u: Any, combos: list[tuple[int, int, int]], target: float, xp: Modul
 
 def _chunk(
     panel: AssetPanel, combos: list[tuple[int, int, int]], target: float, cost: np.ndarray, xp: ModuleType
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], Any, Any]:
+    """Statistics, daily net returns ``(P, T)`` and first held row ``(P,)`` of a chunk of combinations."""
     t_len, n_assets = panel.pnl.shape
     u_host = panel.pnl.to_numpy(dtype=float)
     u = xp.asarray(u_host)
@@ -103,7 +104,8 @@ def _chunk(
     gross, cst, turnover, n_held, _, _ = _run(carried, u, rolled, traded, xp.asarray(cost), xp)
     has = n_held > 0
     start = xp.where(has.any(axis=-1), xp.argmax(has, axis=-1), t_len)
-    return _stats(gross - cst, turnover, cst, start, xp)
+    net = gross - cst
+    return _stats(net, turnover, cst, start, xp), net, start
 
 
 def _resolve(device: str | None) -> ModuleType:
@@ -137,9 +139,58 @@ def momentum_sweep(
     Returns:
         One row per valid combination in grid order, :data:`SWEEP_COLUMNS`.
 
-    Raises:
-        ConfigError: On a vol window < 2, a lookback < 1 or a target <= 0.
+    A vol window < 2, a lookback < 1 or a target <= 0 raises :class:`~commodities_quant.errors.ConfigError`.
     """
+    out, _ = _sweep(panel, lookbacks, skips, vol_windows, target, costs, device, max_bytes, keep_net=False)
+    return out
+
+
+def sweep_returns(
+    panel: AssetPanel,
+    lookbacks: Sequence[int],
+    skips: Sequence[int] = (21,),
+    vol_windows: Sequence[int] = (60,),
+    target: float = 0.10,
+    costs: Mapping[str, float] | None = None,
+    device: str | None = None,
+    max_bytes: int = 2**30,
+) -> pd.DataFrame:
+    """Daily net returns of every (lookback, skip, vol window) combination: the series behind :func:`momentum_sweep`.
+
+    The same kernel as :func:`momentum_sweep`, so ``performance(column)`` equals the sweep row to rounding. It is the
+    input of :func:`commodities_quant.validation.validate_trials`.
+
+    Args:
+        panel: The assets.
+        lookbacks: Momentum lookbacks (rows).
+        skips: Skips (rows); combinations with ``skip >= lookback`` are skipped (logged).
+        vol_windows: Volatility windows (rows, >= 2).
+        target: Annual volatility per asset (> 0).
+        costs: Asset -> cost per unit traded (as in :func:`commodities_quant.backtest.backtest`).
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`SWEEP_GPU_PAYS` else ``"cpu"``.
+        max_bytes: Memory budget of one chunk of combinations.
+
+    Returns:
+        One row per panel row and one column per valid combination, in grid order, with a ``MultiIndex`` named
+        ``(lookback, skip, vol_window)``; NaN before the combination's first held row.
+
+    A vol window < 2, a lookback < 1 or a target <= 0 raises :class:`~commodities_quant.errors.ConfigError`.
+    """
+    return _sweep(panel, lookbacks, skips, vol_windows, target, costs, device, max_bytes, keep_net=True)[1]
+
+
+def _sweep(
+    panel: AssetPanel,
+    lookbacks: Sequence[int],
+    skips: Sequence[int],
+    vol_windows: Sequence[int],
+    target: float,
+    costs: Mapping[str, float] | None,
+    device: str | None,
+    max_bytes: int,
+    keep_net: bool,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The statistics table and (when ``keep_net``) the returns frame of every valid combination."""
     if any(w < 2 for w in vol_windows):
         raise ConfigError(f"every vol_window must be >= 2, got {list(vol_windows)}")
     if any(lb < 1 for lb in lookbacks):
@@ -151,18 +202,28 @@ def momentum_sweep(
     combos = [(lb, sk, vw) for lb, sk, vw in grid if 0 <= sk < lb]
     if len(combos) < len(grid):
         logger.warning("sweep: %d combination(s) with skip >= lookback (or < 0) skipped", len(grid) - len(combos))
+    index = pd.MultiIndex.from_tuples(combos, names=["lookback", "skip", "vol_window"])
     if not combos or panel.pnl.empty:
-        return pd.DataFrame({c: pd.Series(dtype=float) for c in SWEEP_COLUMNS})
+        empty = pd.DataFrame({c: pd.Series(dtype=float) for c in SWEEP_COLUMNS})
+        return empty, pd.DataFrame(index=panel.pnl.index, columns=index, dtype=float)
     xp = _resolve(device)
     t_len, n_assets = panel.pnl.shape
     size = max(1, max_bytes // (_BYTES_PER_CELL * t_len * n_assets))
     parts: dict[str, list[np.ndarray]] = {k: [] for k in STAT_FIELDS}
+    nets: list[np.ndarray] = []
     for i in range(0, len(combos), size):
-        got = _chunk(panel, combos[i : i + size], target, cost, xp)
+        got, net, start = _chunk(panel, combos[i : i + size], target, cost, xp)
         for k in STAT_FIELDS:
             parts[k].append(to_numpy(got[k]))
+        if keep_net:
+            net_host, start_host = to_numpy(net), to_numpy(start)
+            net_host = np.where(np.arange(t_len)[None, :] >= start_host[:, None], net_host, np.nan)
+            nets.append(net_host.T)
     out = pd.DataFrame(combos, columns=["lookback", "skip", "vol_window"])
     for k in STAT_FIELDS:
         out[k] = np.concatenate(parts[k])
     out["n_days"] = out["n_days"].astype(int)
-    return out
+    frame = (
+        pd.DataFrame(np.concatenate(nets, axis=1), index=panel.pnl.index, columns=index) if keep_net else pd.DataFrame()
+    )
+    return out, frame

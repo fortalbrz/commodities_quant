@@ -13,7 +13,7 @@ from commodities_quant.backtest import backtest
 from commodities_quant.panel import asset_panel
 from commodities_quant.performance import STAT_FIELDS, performance
 from commodities_quant.signals import momentum, ts_sign, vol_target
-from commodities_quant.sweep import SWEEP_COLUMNS, momentum_sweep
+from commodities_quant.sweep import SWEEP_COLUMNS, momentum_sweep, sweep_returns
 from tests.helpers import synthetic_frames
 
 PANEL = asset_panel(synthetic_frames(6, 1500, seed=8, drift=0.0002))
@@ -68,3 +68,40 @@ def test_constant_pnl_flat_on_every_device(device) -> None:  # final review, Min
     got = momentum_sweep(flat, lookbacks=(20,), skips=(0,), vol_windows=(20,), device=device)
     assert got["n_days"].tolist() == [0]
     assert np.isnan(got["sharpe"]).all()
+
+
+# --- sweep_returns: the daily net returns behind the sweep rows ----------------------------------------------------
+
+
+def test_sweep_returns_matches_sweep_rows() -> None:
+    rets = sweep_returns(PANEL, **GRID, target=0.1, costs=COSTS, device="cpu")
+    table = momentum_sweep(PANEL, **GRID, target=0.1, costs=COSTS, device="cpu")
+    assert rets.shape == (len(PANEL.pnl), len(table))
+    values = np.asarray(rets, dtype=float)
+    for i in range(len(table)):
+        row = table.iloc[i]
+        stats = performance(pd.Series(values[:, i], index=rets.index))
+        for field in ("sharpe", "ann_return", "max_drawdown", "n_days"):
+            assert getattr(stats, field) == pytest.approx(row[field], rel=1e-9, abs=1e-12), (i, field)
+
+
+def test_sweep_returns_grid_order_and_nan_prefix() -> None:
+    rets = sweep_returns(PANEL, **GRID, costs=COSTS, device="cpu")
+    table = momentum_sweep(PANEL, **GRID, costs=COSTS, device="cpu")
+    assert list(rets.columns.names) == ["lookback", "skip", "vol_window"]
+    assert rets.columns.tolist() == [tuple(r) for r in table[["lookback", "skip", "vol_window"]].to_numpy().tolist()]
+    assert rets.index.equals(PANEL.pnl.index)
+    values = np.asarray(rets, dtype=float)
+    keys = table[["lookback", "skip", "vol_window"]].to_numpy().tolist()
+    first = [int(np.argmax(np.isfinite(values[:, j]))) for j in range(values.shape[1])]
+    long_, short = keys.index([63, 5, 60]), keys.index([21, 0, 20])
+    assert first[long_] > first[short]  # a long lookback starts later than a short one
+    assert np.isnan(values[: first[long_], long_]).all()
+    assert np.isfinite(values[first[long_] :, long_]).all()
+
+
+def test_sweep_returns_invalid_and_empty() -> None:
+    with pytest.raises(ConfigError, match="vol_window"):
+        sweep_returns(PANEL, lookbacks=(21,), vol_windows=(1,), device="cpu")
+    none = sweep_returns(PANEL, lookbacks=(5,), skips=(5,), vol_windows=(20,), device="cpu")
+    assert none.shape[1] == 0

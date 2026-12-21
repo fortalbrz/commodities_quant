@@ -29,6 +29,12 @@ written.
   `backtest / sweep`; notebook 04.
   Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
+- [x] **M8 — Validation of backtests** (`feat/validation`, release 0.1.1): deflated Sharpe, p-value adjusters and the
+  Harvey-Liu-Zhu haircut, White Reality Check and Hansen SPA, probability of backtest overfitting (CSCV), stationary
+  bootstrap intervals, purged and embargoed K-fold and walk-forward splits, `validate_trials` with a verdict;
+  `sweep_returns`, service `validate_run`, CLI `validate`, API `POST /v1/validate`.
+  Spec: [validation](superpowers/specs/2026-12-20-validation-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-validation.md).
 - [x] **M4 — Options and risk**: Black-76 prices, Greeks and implied vol (vectorised on `xp`, in-house special
   functions); option quote files; vol surfaces with calendar and butterfly diagnostics; a book of futures and options
   on its valuation date; historical, parametric (delta-normal) and Monte Carlo VaR/ES with full revaluation (Monte

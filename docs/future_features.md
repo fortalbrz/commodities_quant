@@ -5,7 +5,7 @@ item would change a result. This is a gap analysis made from the README, the [ro
 list (2026-12-20), not from a line-by-line code read: an item may already exist in part. Milestones in the roadmap
 are the plan; this file is the backlog behind it.
 
-## 1. Validation (the biggest gap)
+## 1. Validation (the biggest gap) — done in 0.1.1 (`commodities_quant.validation`, `commodities-quant validate`)
 
 `momentum_sweep` scans many lookback and skip pairs but applies no multiple-testing correction, so the best cell is
 mostly selection luck.

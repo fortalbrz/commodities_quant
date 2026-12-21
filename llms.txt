@@ -44,7 +44,8 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/signals/](src/commodities_quant/signals/): momentum, carry, value, seasonal; sign, rank, vol targeting
 - [src/commodities_quant/backtest.py](src/commodities_quant/backtest.py): point-in-time backtest with roll costs
 - [src/commodities_quant/performance.py](src/commodities_quant/performance.py): performance statistics
-- [src/commodities_quant/sweep.py](src/commodities_quant/sweep.py): GPU-batched momentum parameter sweep
+- [src/commodities_quant/sweep.py](src/commodities_quant/sweep.py): GPU-batched momentum parameter sweep (`sweep_returns`: the net returns of every combination)
+- [src/commodities_quant/validation.py](src/commodities_quant/validation.py): is the best of many trials more than luck? Deflated Sharpe, PBO (CSCV), White Reality Check / Hansen SPA, Holm / BH / BHY and the Harvey-Liu-Zhu haircut, stationary-bootstrap intervals, purged K-fold and walk-forward splits, `validate_trials`
 - [notebooks/04_signals_and_backtest.ipynb](notebooks/04_signals_and_backtest.ipynb): signals, backtests, sweeps
 - [src/commodities_quant/special.py](src/commodities_quant/special.py): erfc, normal cdf / pdf / ppf on NumPy or CuPy
 - [src/commodities_quant/options.py](src/commodities_quant/options.py): Black-76 prices, Greeks, implied vols; option quote files
@@ -62,6 +63,7 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/curve_seasonality.py](src/commodities_quant/curve_seasonality.py): seasonal premium by delivery month across a futures curve, Sørensen two-factor model, constant-maturity PCA
 - [notebooks/08_deseasonalization.ipynb](notebooks/08_deseasonalization.ipynb): deseasonalizing series and futures curves
 - [notebooks/09_gallery.ipynb](notebooks/09_gallery.ipynb): a gallery of 14 plotly figures, one small analysis per SDK area (seed and seeded synthetic data)
+- [notebooks/10_validation.ipynb](notebooks/10_validation.ipynb): 11 plotly figures: the same momentum grid on noise and on a trend, deflated Sharpe, adjusted p-values, SPA, PBO, bootstrap intervals, purged splits, and the seed data
 
 ## Optional
 

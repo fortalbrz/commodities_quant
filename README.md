@@ -13,14 +13,14 @@
 - A generic constant-position backfill, roll schedules, tradable continuous
 series, roll yield, spreads with unit conversion (crush, crack, FOB premium, calendar), 
 - Seasonal profiles, mean-reversion statistics, 
-- Xarry / momentum / value / seasonal signals, 
-- ooint-in-time backtest with roll costs, 
-- performance statistics, 
+- Carry / momentum / value / seasonal signals, 
+- Point-in-time backtest with roll costs, 
+- Performance statistics, 
 - GPU-batched parameter sweeps, 
 - Black-76 options with implied vols and surfaces, 
 - VaR / ES of futures-and-options books, 
-- lead-lag, unit-root and cointegration statistics (Johansen with bootstrap p-values, efficient hedge ratios), 
-- seseasonalization of series and of whole futures curves (a premium per delivery month)
+- Lead-lag, unit-root and cointegration statistics (Johansen with bootstrap p-values, efficient hedge ratios), 
+- Seasonalization of series and of whole futures curves (a premium per delivery month)
 - CLI and a local HTTP API. 
 
 ![SB futures curve at several base dates](docs/img/zs-futures-curve-at-several-base-dates.png)
@@ -43,6 +43,7 @@ Walkthroughs:
  - [07 - relationships](notebooks/07_relationships.ipynb)
  - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb)
  - [09 - gallery](notebooks/09_gallery.ipynb): sample charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
+ - [10 - validation](notebooks/10_validation.ipynb): is the best backtest more than luck? deflated Sharpe, multiple-testing, Reality Check / SPA, PBO, bootstrap intervals, purged splits (`make nb-10`)
 
  
 ## Gallery
@@ -101,10 +102,14 @@ P&L.
 ## Install
 
 ```bash
+pip install "commodities-quant[all]   # core + CLI + stats + HTTP API
+pip install "commodities-quant[gpu]   # + CuPy (CUDA 13, driver >= 580)
+```
+
+
+```bash
 uv add "commodities-quant[all]   # core + CLI + stats + HTTP API
 uv add "commodities-quant[gpu]   # + CuPy (CUDA 13, driver >= 580)
-# extras: cli (typer + rich), stats (statsmodels + arch: unit roots, cointegration, Granger, MSTL, UC, Sorensen), api (FastAPI + uvicorn),
-# all (cli + stats + api), gpu
 ```
 
 ## Quick start
@@ -124,6 +129,7 @@ commodities-quant spread crush --depth 2      # package, value (US$/bu), tradabl
 commodities-quant seasonal crush --by month   # seasonal profile of a spread's pnl (or of a root's log returns)
 commodities-quant backtest momentum ZS ZC crush --lookback 252 --skip 21   # vol-targeted book into data/backtests/
 commodities-quant sweep momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # every combination, GPU-batched
+commodities-quant validate momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # is the best cell more than luck? DSR, PBO, SPA
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo
 commodities-quant leadlag ZS ZM               # who leads: prewhitened cross-correlation, Hayashi-Yoshida, Granger
@@ -195,6 +201,13 @@ pos = vol_target(ts_sign(momentum(panel, 252, 21)), panel, target=0.10)  # 10 % 
 result = backtest(pos, panel, costs={"ZS": 2e-4, "ZC": 2e-4, "crush": 0.005})  # cost per unit traded
 print(performance(result))  # Sharpe, drawdown, turnover, cost drag, from the first held day
 table = momentum_sweep(panel, lookbacks=(63, 126, 252), skips=(0, 21), vol_windows=(20, 60))  # GPU when it pays
+
+# is the best cell of the grid more than selection luck? (deflated Sharpe, PBO, Hansen SPA, adjusted p-values, bootstrap CI)
+from commodities_quant.sweep import sweep_returns
+from commodities_quant.validation import validate_trials
+
+report = validate_trials(sweep_returns(panel, lookbacks=(63, 126, 252), skips=(0, 21), vol_windows=(20, 60)))
+print(report.verdict, report.dsr.dsr, report.pbo.pbo, report.spa.p_consistent)  # robust | overfit | inconclusive
 ```
 
 Options are European Black-76 on futures, vectorised on the GPU for large batches; risk revalues them in full.
@@ -243,7 +256,7 @@ curl -X POST http://127.0.0.1:8765/v1/options/price \
 ```
 
 GET `/v1/health`, `instruments`, `spreads`, `history/{root}`, `curves/{root}`, `continuous/{root}`, `carry/{root}`,
-`spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `sweep`, `options/price`, `options/iv`,
+`spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `sweep`, `validate`, `options/price`, `options/iv`,
 `options/surface`, `risk`, `leadlag`, `cointegration`, `unitroot`, `deseasonalize`, `curve-seasonality`. Frames come back as records with ISO dates and `null` for NaN; errors are
 `{"error", "detail"}` with 400 / 404 (stored data absent) / 422 / 501 / 500. In Python, `create_app(settings)` returns
 the ASGI app (see [`06_http_api`](notebooks/06_http_api.ipynb)).
