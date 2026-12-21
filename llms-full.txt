@@ -431,6 +431,20 @@ erfc(x, xp), norm_cdf(x, xp), norm_pdf(x, xp), norm_ppf(p, xp): elementwise on N
   math.erfc. norm_ppf: Acklam + one Halley step (round trip 1e-13). NaN in -> NaN out.
 backend.is_device_array(a): True for a CuPy array.
 
+# --- option models (option_models.py): pure NumPy, discounted prices as in black76_price ---
+bachelier_price(f, k, t, sigma, r=0.0, is_call=True), bachelier_greeks(...) -> delta/gamma/vega/theta, bachelier_implied_vol(price, f, k, t, r, is_call):
+  normal model, sigma in price units per sqrt(year); f and k may be <= 0. Premium at or below intrinsic -> NaN + one warning. t/sigma < 0: ConfigError.
+baw_price(f, k, t, sigma, r=0.0, is_call=True) -> American option on a future (Barone-Adesi-Whaley, vectorised critical price);
+  r <= 0: the Black-76 value; expired / zero vol: intrinsic; f or k <= 0: ConfigError. american_tree(f, k, t, sigma, r, is_call, steps=500): CRR check.
+SviParams(a, b, rho, m, sigma); svi_total_variance(params, k); svi_fit(k, w) -> SviFit(params, rmse, min_g, butterfly_ok, n, ok) (Zeliade reduction,
+  Lee wing bound b(1+|rho|) <= 2 imposed, the density factor g(k) measured not assumed; < 5 usable points: ok False, NaN, warning);
+  svi_butterfly(params, k=None) -> min g; svi_calendar_violations([params by expiry]) -> most negative fall of total variance (0 = clean);
+  svi_skew(params, t, k=0.1) -> vol(-k) - vol(+k).
+delta_hedged_pnl(f, k, t, sigma, r=0.0, is_call=True) -> dict pnl/gamma/theta/vega/residual (length n-1, Greeks of the previous day; t strictly decreasing).
+iv_minus_rv(iv, returns, window=21) -> point-in-time predictor; variance_risk_premium(iv, returns, horizon=21) -> iv^2 minus the NEXT horizon's variance
+  (looks forward: a yardstick, never a signal).
+POST /v1/options/price accepts model = black76 (default) | bachelier | baw (no greeks).
+
 # --- options (options.py) ---
 black76_price(f, k, t, sigma, r=0.0, is_call=True, device=None) -> array (float for all-scalar input)
   Discounted Black (1976) price of a European option on a futures contract; arguments broadcast (scalars, arrays,

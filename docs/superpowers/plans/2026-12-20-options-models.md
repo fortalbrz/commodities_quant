@@ -21,3 +21,10 @@ butterfly / calendar checks. 5. Attribution when sigma or time jumps (expiry day
 ### Task 5: API `model` / `style` on `/v1/options/price`
 ### Task 6: notebook 14, figure test, docs sync
 ### Task 7: gate, review, one fix pass, PR (base feat/execution-costs)
+
+## Changes made while executing
+- Lee's wing bound `b (1 + |rho|) <= 2` (total-variance units) is imposed instead of the spec's 4: it is the moment
+  formula's theorem; stricter.
+- `baw_price` solves the critical price vectorised (a scalar loop cost 43 ms per element and defeated the API's
+  element cap; security review).
+- CLI unchanged; the API route gained `model`.

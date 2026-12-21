@@ -29,6 +29,11 @@ written.
   `backtest / sweep`; notebook 04.
   Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
+- [x] **M12 — Option models** (`feat/options-models`, release 0.1.1): Bachelier, BAW + tree, SVI with arbitrage
+  checks, hedged P&L attribution, variance premium; `model` on the price route; notebook 14. SABR and
+  Bjerksund-Stensland are not done (SVI and BAW cover the use).
+  Spec: [options models](superpowers/specs/2026-12-20-options-models-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-options-models.md).
 - [x] **M11 — Execution realism** (`feat/execution-costs`, release 0.1.1): liquidity-aware cost frame with slippage,
   roll spreading and roll cost, limit-move locks, FX conversion; `backtest` accepts `roll_days`, `roll_cost`,
   `limit_pct`, `slip_sigma`; notebook 13.
