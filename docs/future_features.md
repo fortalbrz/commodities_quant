@@ -5,7 +5,7 @@ item would change a result. This is a gap analysis made from the README, the [ro
 list (2026-12-20), not from a line-by-line code read: an item may already exist in part. Milestones in the roadmap
 are the plan; this file is the backlog behind it.
 
-## 1. Validation (the biggest gap) — done in 0.1.1 (`commodities_quant.validation`, `commodities-quant validate`)
+## 1. Validation (the biggest gap) — done in 1.1.2 (`commodities_quant.validation`, `commodities-quant validate`)
 
 `momentum_sweep` scans many lookback and skip pairs but applies no multiple-testing correction, so the best cell is
 mostly selection luck.
@@ -15,7 +15,7 @@ mostly selection luck.
 - Purged and embargoed walk-forward cross-validation.
 - Bootstrap confidence intervals on Sharpe and drawdown.
 
-## 2. Commodity-specific data and signals — done in 0.1.1 (offline: data enter as files; no fetchers)
+## 2. Commodity-specific data and signals — done in 1.1.2 (offline: data enter as files; no fetchers)
 
 Signals today are price-only (momentum, carry, value, seasonal). The literature's commodity factors also use:
 
@@ -32,7 +32,7 @@ All three have free sources. Factors that need no new data:
 Also: trend ensembles with a forecast-diversification multiplier (Carver-style), regime detection (HMM,
 change-point), machine learning with purged cross-validation.
 
-## 3. Portfolio construction — done in 0.1.1 (`commodities_quant.portfolio`, `backtest --sizing / --buffer / --max-gross`)
+## 3. Portfolio construction — done in 1.1.2 (`commodities_quant.portfolio`, `backtest --sizing / --buffer / --max-gross`)
 
 Volatility targeting exists. Missing:
 
@@ -40,7 +40,7 @@ Volatility targeting exists. Missing:
 - Trade buffering (no-trade bands) to cut turnover.
 - Margin and leverage limits, position limits, capacity and market-impact estimates.
 
-## 4. Execution realism — done in 0.1.1 (`commodities_quant.execution`; intraday data stays out of scope)
+## 4. Execution realism — done in 1.1.2 (`commodities_quant.execution`; intraday data stays out of scope)
 
 Costs are a flat 2 bp today. Missing:
 
@@ -50,7 +50,7 @@ Costs are a flat 2 bp today. Missing:
 - Intraday data.
 - BRL/USD effects for the B3 contracts.
 
-## 5. Options — done in 0.1.1 (`commodities_quant.option_models`; SABR and Bjerksund-Stensland not done)
+## 5. Options — done in 1.1.2 (`commodities_quant.option_models`; SABR and Bjerksund-Stensland not done)
 
 Black-76 is European and assumes positive prices.
 
@@ -59,14 +59,14 @@ Black-76 is European and assumes positive prices.
 - SVI or SABR surface fits with arbitrage-free constraints.
 - Variance-risk-premium and skew strategies; delta-hedged P&L attribution.
 
-## 6. Risk — done in 0.1.1 (`commodities_quant.risk_models`; no Student-t or multivariate GARCH)
+## 6. Risk — done in 1.1.2 (`commodities_quant.risk_models`; no Student-t or multivariate GARCH)
 
 - Filtered historical simulation (GARCH) and extreme value theory for the tails.
 - Stress scenarios (2008, 2020, drought years).
 - VaR backtests (Kupiec, Christoffersen), if not already present.
 - Factor-based risk attribution.
 
-## 7. Infrastructure — point-in-time revisions and the universe done in 0.1.1; the rest waits for the author
+## 7. Infrastructure — point-in-time revisions and the universe done in 1.1.2; the rest waits for the author
 
 - Paid providers (the open part of M1b; waits for the vendor choice).
 - Point-in-time handling of revised fundamentals.

@@ -7,7 +7,7 @@
 > Machine-readable docs for LLMs and agents: [`llms.txt`](llms.txt), [`llms-full.txt`](llms-full.txt),
 > [`AGENTS.md`](AGENTS.md).
 
-*Status*: **alpha, 0.1.1**  ([changelog](CHANGELOG.md), [roadmap](docs/roadmap.md)). 
+*Status*: **alpha, 1.1.2**  ([changelog](CHANGELOG.md), [roadmap](docs/roadmap.md)). 
 
 - Futures curves for any listed product from free sources (Yahoo, B3), 
 - A generic constant-position backfill, roll schedules, tradable continuous
