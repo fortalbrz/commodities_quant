@@ -109,3 +109,59 @@ def test_argument_errors() -> None:
         portfolio_positions(sig, panel, step=0)
     with pytest.raises(ConfigError, match="window"):
         portfolio_positions(sig, panel, window=1)
+
+
+def _mixed_panel(n=1500, seed=7, spread_sd=0.5, dead_zero=False) -> AssetPanel:
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2012-01-02", periods=n)
+    frames = {
+        "ROOT": pd.DataFrame({"base_date": days, "ret": rng.normal(0, 0.01, n)}),
+        "SPR": pd.DataFrame({"base_date": days, "ret": rng.normal(0, spread_sd, n)}),
+    }
+    if dead_zero:
+        frames["Z"] = pd.DataFrame({"base_date": days, "ret": 0.0})
+    return asset_panel(frames)
+
+
+def test_review_mixed_units_keep_the_book_at_target() -> None:
+    """A price-unit spread must not drag the root's variance towards the average (shrink the correlation, not mu*I)."""
+    panel = _mixed_panel()
+    pos = portfolio_positions(_long(panel), panel, method="risk_parity", target=0.10, window=252, step=21)
+    cov = covariance_at(panel, 21 * (1000 // 21), window=252)
+    p = pos.iloc[1000].to_numpy()
+    assert np.sqrt(252 * p @ cov.to_numpy() @ p) == pytest.approx(0.10, rel=1e-9)
+    true = np.diag([0.01**2, 0.5**2])
+    contrib = p * (true @ p)
+    assert contrib[0] / contrib.sum() == pytest.approx(0.5, abs=0.1)  # equal risk under the TRUE covariance
+
+
+def test_review_constant_pnl_asset_gets_no_position() -> None:
+    panel = _mixed_panel(spread_sd=0.01, dead_zero=True)
+    pos = portfolio_positions(_long(panel), panel, method="risk_parity", window=252, step=21).iloc[600:]
+    assert (pos["Z"].isna() | (pos["Z"] == 0)).all()
+    assert pos[["ROOT", "SPR"]].notna().all().all()
+
+
+def test_review_forecast_size_over_time_is_kept() -> None:
+    panel = _panel(sd=(0.01,), n=600)
+    small = portfolio_positions(_long(panel) * 0.001, panel, method="equal", window=252, step=21).dropna()
+    full = portfolio_positions(_long(panel), panel, method="equal", window=252, step=21).dropna()
+    np.testing.assert_allclose(small["A0"].to_numpy(), 0.001 * full["A0"].to_numpy(), rtol=1e-9)
+
+
+def test_review_hedge_leverage_is_capped() -> None:
+    rng = np.random.default_rng(3)
+    days = pd.bdate_range("2012-01-02", periods=800)
+    base = rng.normal(0, 0.01, 800)
+    frames = {
+        "A": pd.DataFrame({"base_date": days, "ret": base}),
+        "B": pd.DataFrame({"base_date": days, "ret": base + rng.normal(0, 1e-4, 800)}),
+    }
+    panel = asset_panel(frames)
+    sig = pd.DataFrame({"A": 1.0, "B": -1.0}, index=panel.pnl.index)
+    pos = portfolio_positions(sig, panel, method="equal", window=252, step=21).dropna()
+    assert pos.abs().sum(axis=1).max() <= 10.0 + 1e-9
+    loose = portfolio_positions(sig, panel, method="equal", window=252, step=21, max_leverage=3.0).dropna()
+    assert loose.abs().sum(axis=1).max() <= 3.0 + 1e-9
+    with pytest.raises(ConfigError, match="max_leverage"):
+        portfolio_positions(sig, panel, max_leverage=0.0)

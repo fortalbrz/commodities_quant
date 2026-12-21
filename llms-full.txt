@@ -391,15 +391,16 @@ stocks_to_use(stocks, use), seasonal_anomaly(series, years=5, tol_days=15), surp
   after min_run consecutive periods. Nothing is downloaded; revised data is out of scope (pass first releases).
 
 # --- portfolio construction (portfolio.py): pure, point in time, covariance of each asset's unit pnl ---
-ledoit_wolf(x) -> (covariance, shrinkage in [0, 1]): Ledoit-Wolf 2004 towards a scaled identity; rows with a NaN dropped; < 3 rows:
-  NaN + warning. covariance_at(panel, row, window=252, shrink=True, min_rows=None) -> asset x asset frame from the window ending at
+ledoit_wolf(x) -> (covariance, shrinkage in [0, 1]): Ledoit-Wolf 2004 towards a scaled identity (scale-dependent); rows with a NaN dropped; < 3 rows:
+  NaN + warning. covariance_at(panel, row, window=252, shrink=True, min_rows=None) -> asset x asset frame (the CORRELATION is shrunk: columns are
+  standardised first, so roots and price-unit spreads do not mix; constant columns -> NaN) from the window ending at
   row (rows after it are never read; an asset with < 80 % finite rows, or a window below min_rows (default window // 2), -> NaN).
 inverse_vol(cov), risk_parity(cov) (equal risk contribution, coordinate descent), hrp(cov) (Lopez de Prado: single linkage on
   sqrt((1 - rho) / 2), bisection by inverse-variance cluster variance), hrp_order(cov): long-only weights summing to 1 (Series for a
   frame); assets without a positive variance get 0; no usable asset -> NaN. WEIGHTS = {equal, inverse_vol, risk_parity, hrp}.
-portfolio_positions(signal, panel, method="risk_parity", target=0.10, window=252, step=21, shrink=True) -> positions: weights of
-  `method` re-estimated every `step` rows, position = signal * w (renormalised over live assets), scaled so sqrt(252 p' S p) = target
-  (a book target, not per asset). Not enough history: NaN. method / target / step / window invalid: ConfigError.
+portfolio_positions(signal, panel, method="risk_parity", target=0.10, window=252, step=21, shrink=True, max_leverage=10.0) -> positions:
+  weights of `method` re-estimated every `step` rows, position = k * signal * w (renormalised over live assets), k from the SIGNS so
+  sqrt(252 p' S p) = target when |signal| = 1 (a book target; the signal's size is kept), sum |p| <= max_leverage. Not enough history: NaN. method / target / step / window invalid: ConfigError.
 buffer(positions, band=0.10): hold while the target stays within +-band of it, else trade to the nearest edge; first value = target;
   NaN passes through. apply_limits(positions, panel, max_position=None, max_gross=None, margin=None, max_margin=None): per-asset cap,
   then ONE scale per row for gross and margin (proportions kept; carried positions of closed markets count). margin_usage(positions,

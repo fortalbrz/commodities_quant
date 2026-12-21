@@ -77,3 +77,20 @@ def test_impact_argument_errors() -> None:
         capacity_curve(res, panel, {"A": 1e6, "B": 1e6}, capitals=[])
     with pytest.raises(ConfigError, match="fraction"):
         capacity(pd.DataFrame({"capital": [1.0], "sharpe": [1.0]}), fraction=1.5)
+
+
+def test_review_one_closed_market_does_not_erase_the_days_impact() -> None:
+    rng = np.random.default_rng(1)
+    days = pd.bdate_range("2015-01-05", periods=N)
+    keep = np.ones(N, dtype=bool)
+    keep[150] = False
+    frames = {
+        "A0": pd.DataFrame({"base_date": days, "ret": rng.normal(0, 0.01, N)}),
+        "A1": pd.DataFrame({"base_date": days[keep], "ret": rng.normal(0, 0.01, keep.sum())}),
+    }
+    panel = asset_panel(frames)
+    held = pd.DataFrame(0.0, index=panel.pnl.index, columns=panel.pnl.columns)
+    held.iloc[150:, :] = 1.0  # both change on row 150, the day A1 is closed (its sigma is NaN there)
+    drag = impact_drag(held, panel, {"A0": 1e7, "A1": 1e7}, capital=1e6)
+    assert drag.iloc[150] > 0
+    assert np.isfinite(drag.iloc[100:]).all()

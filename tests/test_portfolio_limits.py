@@ -96,3 +96,36 @@ def test_margin_usage_and_argument_errors() -> None:
         apply_limits(pos, panel, max_gross=0.0)
     with pytest.raises(ConfigError, match="max_position"):
         apply_limits(pos, panel, max_position=-1.0)
+
+
+def _delisted_panel():
+    traded = np.arange(8) < 4
+    frames = {
+        "A": pd.DataFrame({"base_date": DAYS, "ret": 0.0}),
+        "D": pd.DataFrame({"base_date": DAYS[traded], "ret": 0.0}),
+    }
+    return asset_panel(frames)
+
+
+def test_review_delisted_asset_stops_counting_against_the_limits() -> None:
+    panel = _delisted_panel()
+    pos = _frame({"A": [0.5] * 8, "D": [0.5] * 4 + [np.nan] * 4})
+    out = apply_limits(pos, panel, max_gross=1.0)
+    np.testing.assert_allclose(out["A"].iloc[:4], 0.5)
+    np.testing.assert_allclose(out["A"].iloc[4:], 0.5)  # D is gone: A is no longer scaled down
+    assert margin_usage(pos, panel, {"A": 0.1, "D": 0.1}).iloc[-1] == pytest.approx(0.05)
+
+
+def test_review_limit_typos_and_nan_caps_are_errors() -> None:
+    panel = _panel()
+    pos = _frame({"A": [1.0] * 8, "B": [1.0] * 8})
+    with pytest.raises(ConfigError, match="max_position"):
+        apply_limits(pos, panel, max_position={"A": 1.0, "TYPO": 2.0})
+    with pytest.raises(ConfigError, match="max_position"):
+        apply_limits(pos, panel, max_position=float("nan"))
+
+
+def test_margin_rates_may_list_more_assets_than_the_panel() -> None:
+    panel = _panel()
+    pos = _frame({"A": [1.0] * 8, "B": [1.0] * 8})
+    assert margin_usage(pos, panel, {"A": 0.1, "B": 0.1, "EXTRA": 0.5}).iloc[0] == pytest.approx(0.2)

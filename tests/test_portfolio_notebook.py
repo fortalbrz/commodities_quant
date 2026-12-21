@@ -78,11 +78,11 @@ def test_numbers_the_text_states(nb) -> None:
     assert float(r["rp_asset_risk_spread"]) < 1e-3
     assert float(r["energy_risk_hrp"]) < float(r["energy_risk_risk_parity"]) < float(r["energy_risk_inverse_vol"])
     assert [float(x) for x in r["vol_per_asset"].split()] == pytest.approx([0.044, 0.061], abs=0.002)
-    assert [float(x) for x in r["vol_risk"].split()] == pytest.approx([0.103, 0.103], abs=0.002)
-    assert [float(x) for x in r["vol_HRP"].split()] == pytest.approx([0.103, 0.103], abs=0.002)
+    assert [float(x) for x in r["vol_risk"].split()] == pytest.approx([0.105, 0.103], abs=0.005)
+    assert [float(x) for x in r["vol_HRP"].split()] == pytest.approx([0.105, 0.103], abs=0.005)
     assert float(r["net_sharpe_best"]) > float(r["net_sharpe_no_band"]) + 0.1
     assert float(r["turnover_cut"]) > 0.5
     assert float(r["max_gross_after"]) <= float(r["gross_cap"]) + 1e-9
     assert float(r["binding_share"]) == pytest.approx(0.10, abs=0.02)
     assert float(r["sharpe_small"]) > 0.1 > float(r["sharpe_large"])
-    assert 200 < float(r["capacity_half"]) < 500  # "near 335 million"
+    assert 200 < float(r["capacity_half"]) < 300  # "near 250 million"

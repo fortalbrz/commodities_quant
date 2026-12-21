@@ -233,7 +233,7 @@ CELLS = [
     equalises each asset's contribution (the printed spread of asset risk shares is zero), but energy still carries
     45 % of it, because it has five of the eleven assets and they are correlated. HRP reads the correlation structure
     (right panel: the heatmap ordered by the clustering shows the three sector blocks) and balances the *clusters*:
-    energy falls to 41 % and grains and metals rise to 29 % each. The differences are real but modest; the larger
+    energy falls to 42 % and grains and metals rise to 29 % each. The differences are real but modest; the larger
     effect of the portfolio layer is in the next section.
     """),
     # ---------------------------------------------------------------------------------------------------------------
@@ -458,10 +458,10 @@ CELLS = [
     show(fig, 460)
     """),
     md("""
-    **What to see.** Small books pay almost no impact and the Sharpe is flat (0.19 below ten million). The drag, as a
+    **What to see.** Small books pay almost no impact and the Sharpe is flat (0.16 at a million). The drag, as a
     share of capital, grows with the *square root* of the capital: a hundred times the capital costs about ten times the
     drag, and since the strategy's edge is a few per cent a year, the Sharpe falls to half of its low-capital value
-    near 335 million (the dashed line) and turns negative past a few billion. The number rests on the ADV and on
+    near 250 million (the dashed line) and is gone at about a billion. The number rests on the ADV and on
     `y`, both assumptions the user supplies; roll trades and intraday timing are not modelled.
     """),
     # ---------------------------------------------------------------------------------------------------------------

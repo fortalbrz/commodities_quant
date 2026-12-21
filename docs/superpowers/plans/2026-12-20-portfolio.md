@@ -28,3 +28,14 @@ frames on the panel index, no new dependencies, deterministic.
   argument of `covariance_at` (default half the window).
 - Service takes `cov_window` too; `factor_signal` split out of `factor_positions` so the portfolio sizings reuse it.
 - `buffer` is relative to the target, so a target near zero is never held away from zero by more than the band.
+
+## Final review (opus) — fix pass, 2026-12-20
+
+Fixed, each test-first: mixed-unit shrinkage (shrink the correlation, not `mu * I`), constant pnl getting the largest
+position, delisted assets counting for ever against gross / margin limits, a closed market erasing the day's impact,
+forecast size lost to the single scale factor (now `k` from the signs), unbounded leverage on collinear hedges
+(`max_leverage=10`), typos and NaN in `max_position`.
+
+Deferred minors: limits overshoot on holidays (documented), gross / margin / impact meaningless on mixed-unit panels,
+`buffer` keeps its held position through a NaN target, HRP clustering is O(n^3) in Python (4.8 s at 200 assets),
+listwise deletion in `ledoit_wolf` after a delisting, impact booked one row after `backtest` books costs.

@@ -68,12 +68,13 @@ def covariance_at(
         panel: The assets.
         row: Position of the last row used (rows after it are never read).
         window: Rows (>= 2).
-        shrink: Ledoit-Wolf shrinkage (else the sample covariance).
+        shrink: Ledoit-Wolf shrinkage of the *correlation* (the columns are standardised first, so a price-unit
+            spread and a return root do not pull each other's variance; else the sample covariance).
         min_rows: Rows the window must hold (default: half of ``window``, at least 3).
 
     Returns:
-        Asset x asset frame; an asset with fewer than 80 % finite rows in the window, and a window shorter than
-        ``MIN_COV_ROWS`` rows, give NaN rows and columns.
+        Asset x asset frame; an asset with fewer than 80 % finite rows in the window, a constant (zero-variance)
+        asset, and a window shorter than ``MIN_COV_ROWS`` rows, give NaN rows and columns.
 
     Raises:
         ConfigError: If ``window < 2``.
@@ -90,7 +91,14 @@ def covariance_at(
         return out
     x = block[keep].to_numpy(dtype=float)
     if shrink:
-        cov, _ = ledoit_wolf(x)
+        sd = np.nanstd(x, axis=0)
+        flat = ~(np.isfinite(sd) & (sd > 0))
+        keep = [c for c, f in zip(keep, flat, strict=True) if not f]
+        if not keep:
+            return out
+        sd, x = sd[~flat], x[:, ~flat]
+        z, _ = ledoit_wolf((x - np.nanmean(x, axis=0)) / sd)
+        cov = z * np.outer(sd, sd)
     else:
         ok = np.isfinite(x).all(axis=1)
         cov = (
@@ -276,14 +284,17 @@ def portfolio_positions(
     window: int = 252,
     step: int = 21,
     shrink: bool = True,
+    max_leverage: float = 10.0,
 ) -> pd.DataFrame:
     """Positions with the book's annual volatility at ``target``, weighted by a risk method.
 
     Every ``step`` rows the covariance of the unit pnl is re-estimated from the trailing ``window`` (Ledoit-Wolf when
     ``shrink``) and the long-only weights ``w`` of ``method`` are computed from it. At each row the position is
-    ``signal * w`` (over the assets with a finite signal, ``w`` renormalised), then scaled by one factor ``k`` so that
-    ``sqrt(252 * p' S p) = target``: opposite signs on correlated assets hedge each other, and the book hits its target
-    instead of staying under it. ``signal`` is a sign or a forecast (e.g. ``forecast / 10``).
+    ``k * signal * w`` (over the assets with a finite signal, ``w`` renormalised). The factor ``k`` makes the book
+    ``sqrt(252 * p' S p)`` equal ``target`` when every ``|signal|`` is 1: opposite signs on correlated assets hedge each
+    other, and the book hits its target instead of staying under it. The size of ``signal`` is kept (a forecast of 0.001
+    is a tiny position, as in ``vol_target``); ``k`` comes from the signs alone. ``max_leverage`` caps ``sum |p|``: a
+    hedge between nearly collinear assets would otherwise ask for unbounded leverage.
 
     Args:
         signal: Score frame on the panel (NaN = no view, flat).
@@ -292,19 +303,22 @@ def portfolio_positions(
         target: Annual book volatility (> 0).
         window: Covariance window in rows (>= 2); estimation waits for half of it.
         step: Rows between re-estimations (>= 1).
-        shrink: Ledoit-Wolf shrinkage of the covariance.
+        shrink: Ledoit-Wolf shrinkage of the correlation (see :func:`covariance_at`).
+        max_leverage: Largest ``sum |position|`` (> 0).
 
     Returns:
         Position frame on the panel (NaN on non-traded rows and while the covariance is not available); equals vol
-        targeting of a single asset when there is only one.
+        targeting of a single asset when there is only one and ``|signal| = 1``.
 
     Raises:
-        ConfigError: On an unknown ``method``, ``target <= 0``, ``step < 1`` or ``window < 2``.
+        ConfigError: On an unknown ``method``, ``target <= 0``, ``max_leverage <= 0``, ``step < 1`` or ``window < 2``.
     """
     if method not in WEIGHTS:
         raise ConfigError(f"method must be one of {', '.join(WEIGHTS)}, got {method!r}")
-    if not target > 0 or step < 1 or window < 2:
-        raise ConfigError(f"need target > 0, step >= 1, window >= 2; got {target}, {step}, {window}")
+    if not target > 0 or step < 1 or window < 2 or not max_leverage > 0:
+        raise ConfigError(
+            f"need target > 0, step >= 1, window >= 2, max_leverage > 0; got {target}, {step}, {window}, {max_leverage}"
+        )
     sig = carry_untraded(signal.reindex_like(panel.pnl), panel.traded).to_numpy(dtype=float)
     n_rows, n_assets = sig.shape
     out = np.full((n_rows, n_assets), np.nan)
@@ -319,11 +333,13 @@ def portfolio_positions(
             live = np.isfinite(sig[t]) & np.isfinite(base) & (base > 0)
             if not live.any():
                 continue
-            w = np.where(live, base, 0.0)
-            p = np.where(live, sig[t], 0.0) * w / w.sum()
-            var = float(p @ np.nan_to_num(cov) @ p)
+            w = np.where(live, base, 0.0) / np.where(live, base, 0.0).sum()
+            unit = np.where(live, np.sign(sig[t]), 0.0) * w  # the signs alone fix the book scale
+            var = float(unit @ np.nan_to_num(cov) @ unit)
             if var > 0:
-                out[t] = np.where(live, p * daily / np.sqrt(var), np.nan)
+                p = np.where(live, sig[t], 0.0) * w * daily / np.sqrt(var)
+                p *= min(1.0, max_leverage / max(float(np.abs(p).sum()), 1e-300))
+                out[t] = np.where(live, p, np.nan)
     return pd.DataFrame(out, index=panel.pnl.index, columns=panel.pnl.columns).where(panel.traded)
 
 
@@ -360,8 +376,11 @@ def buffer(positions: pd.DataFrame, band: float = 0.10) -> pd.DataFrame:
     return pd.DataFrame(out, index=positions.index, columns=positions.columns)
 
 
-def _per_asset(limit: float | Mapping[str, float], columns: pd.Index) -> np.ndarray:
+def _per_asset(limit: float | Mapping[str, float], columns: pd.Index, strict: bool = False) -> np.ndarray:
     if isinstance(limit, Mapping):
+        unknown = sorted(set(limit) - {str(c) for c in columns}) if strict else []
+        if unknown:
+            raise ConfigError(f"max_position names unknown asset(s): {', '.join(map(str, unknown))}")
         return np.array([float(limit.get(str(c), np.inf)) for c in columns])
     return np.full(len(columns), float(limit))
 
@@ -372,6 +391,13 @@ def _rates(rates: float | Mapping[str, float], columns: pd.Index) -> np.ndarray:
         if missing:
             raise ConfigError(f"no margin rate for {', '.join(missing)}")
     return _per_asset(rates, columns)
+
+
+def _alive(panel: AssetPanel) -> np.ndarray:
+    """1 up to each asset's last traded row, 0 after it: a delisted asset's carried position is not exposure."""
+    traded = panel.traded.to_numpy(dtype=bool)
+    after_last = np.cumsum(traded[::-1], axis=0)[::-1] == 0
+    return (~after_last).astype(float)
 
 
 def margin_usage(positions: pd.DataFrame, panel: AssetPanel, rates: float | Mapping[str, float]) -> pd.Series:
@@ -387,7 +413,7 @@ def margin_usage(positions: pd.DataFrame, panel: AssetPanel, rates: float | Mapp
     """
     pos = carry_untraded(positions.reindex(index=panel.pnl.index, columns=panel.pnl.columns), panel.traded)
     r = _rates(rates, pos.columns)
-    return pd.Series(np.nan_to_num(pos.abs().to_numpy()) @ r, index=pos.index, name="margin")
+    return pd.Series((np.nan_to_num(pos.abs().to_numpy()) * _alive(panel)) @ r, index=pos.index, name="margin")
 
 
 def apply_limits(
@@ -417,8 +443,8 @@ def apply_limits(
     Raises:
         ConfigError: On a non-positive limit, or ``max_margin`` without ``margin``.
     """
-    if max_position is not None and np.any(_per_asset(max_position, positions.columns) < 0):
-        raise ConfigError("max_position must be >= 0")
+    if max_position is not None and not np.all(_per_asset(max_position, positions.columns, strict=True) >= 0):
+        raise ConfigError("max_position must be >= 0 and not NaN, with names of assets in the panel")
     if max_gross is not None and not max_gross > 0:
         raise ConfigError(f"max_gross must be > 0, got {max_gross}")
     if max_margin is not None and (margin is None or not max_margin > 0):
@@ -427,7 +453,7 @@ def apply_limits(
     if max_position is not None:
         cap = _per_asset(max_position, out.columns)
         out = out.clip(lower=-cap, upper=cap, axis=1)
-    carried = np.nan_to_num(carry_untraded(out, panel.traded).to_numpy())
+    carried = np.nan_to_num(carry_untraded(out, panel.traded).to_numpy()) * _alive(panel)
     scale = np.ones(len(out))
     if max_gross is not None:
         gross = np.abs(carried).sum(axis=1)
@@ -472,8 +498,9 @@ def impact_drag(
         raise ConfigError(f"missing or non-positive ADV for {', '.join(bad)}")
     h = held.reindex(index=panel.pnl.index, columns=cols).fillna(0.0).to_numpy(dtype=float)
     q = np.abs(np.diff(h, axis=0, prepend=0.0))  # the first row trades its whole position
-    cost = np.where(q > 0, q * y * rolling_sigma(panel, sigma_window).to_numpy() * np.sqrt(q * capital / volume), 0.0)
-    return pd.Series(cost.sum(axis=1), index=panel.pnl.index, name="impact")
+    sigma = rolling_sigma(panel, sigma_window).ffill().to_numpy()  # a closed market keeps its last volatility
+    cost = np.where(q > 0, q * y * sigma * np.sqrt(q * capital / volume), 0.0)
+    return pd.Series(np.nansum(cost, axis=1), index=panel.pnl.index, name="impact")
 
 
 def capacity_curve(
