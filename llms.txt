@@ -1,19 +1,23 @@
 # commodities-quant
 
 > Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-> Runs heavy array work on an NVIDIA GPU (CuPy) whenever one is usable, NumPy otherwise. Alpha: milestones M1a (free data layer: any product
-> from metadata, Yahoo/B3 providers, curves, constant-position backfill, CLI) M1b part 1 (roll schedules, tradable
-> continuous series, roll yield) M2 (spreads with unit conversion, seasonality, ADF / Engle-Granger / half-life) and M3 (signals, point-in-time
-> backtest with roll costs, performance statistics, GPU-batched momentum sweeps) and M4 (Black-76 prices, Greeks and
-> implied vols on the GPU, vol surfaces, historical / parametric / Monte Carlo VaR and ES) and M5 (services shared by
-> the CLI and a local FastAPI HTTP API on 127.0.0.1; release 0.1.0 packaging).
+> Runs heavy array work on an NVIDIA GPU (CuPy) whenever one is usable, NumPy otherwise. Alpha, 1.1.2: free data layer (any product
+> from metadata, Yahoo/B3 providers, curves, constant-position backfill, CLI), roll schedules, tradable continuous
+> series, roll yield, spreads with unit conversion, seasonality, point-in-time backtest with roll costs, GPU-batched
+> sweeps, Black-76 options with implied vols and surfaces, VaR / ES, services shared by the CLI and a local FastAPI HTTP
+> API on 127.0.0.1, lead-lag / unit-root / cointegration, deseasonalization of series and curves, and the seven
+> feature sets of `docs/future_features.md`: strategy validation (deflated Sharpe, PBO, SPA), commodity signals /
+> regimes / ML / exogenous data, portfolio construction, execution realism, option models (Bachelier, American, SVI),
+> tail risk (GARCH FHS, EVT, VaR backtests) and data infrastructure (point-in-time vintages, survivorship-aware universe).
 
 Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"`
 (Python >= 3.10); extras `cli`, `stats`, `api`, `all`, `gpu`.
 
 ## Docs
 
-- [README](README.md): install, quick start, HTTP API
+- [README](README.md): what is new, install, quick start, HTTP API, every notebook
+- [SDK quick start](sdk_quick_start.md): every service with context, theory (LaTeX), runnable code and figures; its code blocks are run by `tests/test_sdk_quick_start.py`
+- [Future features](docs/future_features.md): what was delivered per item and what is still open
 - [Changelog](CHANGELOG.md)
 - [Full machine-oriented reference](llms-full.txt): every public symbol, env var, error type in one file
 - [Environment variable template](.env.example)
@@ -54,6 +58,12 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/options.py](src/commodities_quant/options.py): Black-76 prices, Greeks, implied vols; option quote files
 - [src/commodities_quant/surface.py](src/commodities_quant/surface.py): implied vol surface, arbitrage diagnostics
 - [src/commodities_quant/risk.py](src/commodities_quant/risk.py): book, historical / parametric / Monte Carlo VaR and ES
+- [src/commodities_quant/risk_models.py](src/commodities_quant/risk_models.py): GARCH(1,1) and filtered historical simulation, peaks-over-threshold EVT, rolling VaR backtests (Kupiec, Christoffersen), stress windows and shocks, Euler risk contributions (`tail_risk_run`, `tail-risk`, `POST /v1/risk/tail`)
+- [src/commodities_quant/option_models.py](src/commodities_quant/option_models.py): Bachelier, Barone-Adesi-Whaley and tree American puts, SVI smiles with butterfly / calendar checks, delta-hedged P&L, variance risk premium
+- [src/commodities_quant/portfolio.py](src/commodities_quant/portfolio.py): Ledoit-Wolf, inverse-vol / risk parity / HRP weights, a book-level volatility target, no-trade bands, gross and margin limits, capacity under square-root impact
+- [src/commodities_quant/execution.py](src/commodities_quant/execution.py): liquidity-aware costs, roll spreading, limit-locked days, BRL / USD conversion
+- [src/commodities_quant/vintages.py](src/commodities_quant/vintages.py): point-in-time reads of revised data, look-ahead gap, revision statistics (`vintage_run`, `vintages`)
+- [src/commodities_quant/universe.py](src/commodities_quant/universe.py): survivorship-aware universe, membership grid, survivorship bias (`universe_run`, `universe`)
 - [notebooks/05_options_and_risk.ipynb](notebooks/05_options_and_risk.ipynb): options, surfaces, VaR and ES
 - [src/commodities_quant/services.py](src/commodities_quant/services.py): orchestration shared by the CLI and the API
 - [src/commodities_quant/api.py](src/commodities_quant/api.py): FastAPI app on 127.0.0.1 (`api` extra)
@@ -67,12 +77,12 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [notebooks/08_deseasonalization.ipynb](notebooks/08_deseasonalization.ipynb): deseasonalizing series and futures curves
 - [notebooks/09_gallery.ipynb](notebooks/09_gallery.ipynb): a gallery of 14 plotly figures, one small analysis per SDK area (seed and seeded synthetic data)
 - [notebooks/10_validation.ipynb](notebooks/10_validation.ipynb): 11 plotly figures: the same momentum grid on noise and on a trend, deflated Sharpe, adjusted p-values, SPA, PBO, bootstrap intervals, purged splits, and the seed data
-- [notebooks/16_infrastructure.ipynb](notebooks/16_infrastructure.ipynb): 6 plotly figures: the point-in-time series against settled values, revision bias, the same strategy on settled and point-in-time data, a universe membership grid, survivorship bias by year, an illustrative universe on the seed roots
-- [notebooks/15_risk_models.ipynb](notebooks/15_risk_models.ipynb): 6 plotly figures: the filtered VaR against the window VaR, four VaR methods backtested, the Pareto tail and VaR by level, stress P&L, risk share against capital share with factor attribution, tail risk on the seed history
-- [notebooks/14_option_models.ipynb](notebooks/14_option_models.ipynb): 6 plotly figures: Bachelier on a negative forward and the lognormal vol it implies, the American early-exercise premium and the BAW-tree gap, SVI slices, the butterfly check, hedged P&L attribution, the variance premium by signal fifth
-- [notebooks/13_execution.ipynb](notebooks/13_execution.ipynb): 6 plotly figures: the volume multiplier and cost per unit traded, flat against liquidity-aware by signal speed, roll spreading, limit-locked days, BRL against USD, the service options on seed data
-- [notebooks/12_portfolio.ipynb](notebooks/12_portfolio.ipynb): 7 plotly figures: Ledoit-Wolf shrinkage, risk weights (equal / inverse-vol / risk parity / HRP), a book at its volatility target, no-trade bands, gross and margin limits, capacity under square-root impact, the service options on seed data
 - [notebooks/11_commodity_signals.ipynb](notebooks/11_commodity_signals.ipynb): 11 plotly figures: curve factors, basis-momentum, skewness / idiosyncratic volatility, the trend ensemble, HMM and CUSUM, a ridge signal, COT / fundamentals / weather and the release-date rule
+- [notebooks/12_portfolio.ipynb](notebooks/12_portfolio.ipynb): 7 plotly figures: Ledoit-Wolf shrinkage, risk weights (equal / inverse-vol / risk parity / HRP), a book at its volatility target, no-trade bands, gross and margin limits, capacity under square-root impact, the service options on seed data
+- [notebooks/13_execution.ipynb](notebooks/13_execution.ipynb): 6 plotly figures: the volume multiplier and cost per unit traded, flat against liquidity-aware by signal speed, roll spreading, limit-locked days, BRL against USD, the service options on seed data
+- [notebooks/14_option_models.ipynb](notebooks/14_option_models.ipynb): 6 plotly figures: Bachelier on a negative forward and the lognormal vol it implies, the American early-exercise premium and the BAW-tree gap, SVI slices, the butterfly check, hedged P&L attribution, the variance premium by signal fifth
+- [notebooks/15_risk_models.ipynb](notebooks/15_risk_models.ipynb): 6 plotly figures: the filtered VaR against the window VaR, four VaR methods backtested, the Pareto tail and VaR by level, stress P&L, risk share against capital share with factor attribution, tail risk on the seed history
+- [notebooks/16_infrastructure.ipynb](notebooks/16_infrastructure.ipynb): 6 plotly figures: the point-in-time series against settled values, revision bias, the same strategy on settled and point-in-time data, a universe membership grid, survivorship bias by year, an illustrative universe on the seed roots
 
 ## Optional
 

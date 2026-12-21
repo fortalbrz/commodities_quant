@@ -163,7 +163,7 @@ def _daily_mean(returns: pd.DataFrame, member: pd.DataFrame) -> pd.Series:
     A root delisted on day D was held at the close of D-1, so it earns D's return (the crash on the last day counts);
     a root first tradable on L earns from L+1. NaN on a day with no member that has a return.
     """
-    held = member.reindex_like(returns).fillna(False).astype(bool)
+    held = member.reindex(index=returns.index, columns=returns.columns, fill_value=False).astype(bool)
     prev = held.shift(1, fill_value=False)
     if len(held):
         prev.iloc[0] = held.iloc[0]  # no earlier session is known: those already listed were held

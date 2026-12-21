@@ -2,7 +2,7 @@
 
 <summary>
 Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-Status: alpha, 1.1.2 (milestone M7: deseasonalization). Implemented today: the CPU/GPU compute backend, the error
+Status: alpha, 1.1.2 (all milestones through deseasonalization, plus the seven feature sets of docs/future_features.md). Implemented today: the CPU/GPU compute backend, the error
 hierarchy, metadata-driven products (any root from instruments.toml / config.toml), free providers (Yahoo, B3, B3
 mirror, CSV), Parquet storage, the curve service, the generic proxy backfill, roll schedules, tradable continuous
 series, roll yield, units, spreads (metadata-driven, tradable pnl), seasonality, half-life / ADF / Engle-Granger, signals,
@@ -11,11 +11,16 @@ implied vols, vol surfaces, historical / parametric / Monte Carlo VaR and ES, th
 HTTP API (FastAPI), lead-lag (prewhitened cross-correlation, Hayashi-Yoshida, Granger), unit-root tests and
 cointegration (Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge ratios, Kalman hedge),
 deseasonalization of series (harmonic regression in calendar time, MSTL, unobserved components, tests) and of futures
-curves (a premium per delivery month, Sørensen two-factor model, constant-maturity PCA). Walkthroughs:
+curves (a premium per delivery month, Sørensen two-factor model, constant-maturity PCA), strategy validation (deflated
+Sharpe, Reality Check / SPA, PBO, bootstrap, purged splits), commodity signals / regimes / ridge / exogenous data,
+portfolio construction, execution realism, option models (Bachelier, American, SVI), tail risk (GARCH FHS, EVT, VaR
+backtests, stress, contributions) and data infrastructure (point-in-time vintages, survivorship-aware universe).
+Worked examples with theory and figures: sdk_quick_start.md (its code blocks run in tests/test_sdk_quick_start.py).
+Walkthroughs:
 notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
 notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb,
-notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures).
+notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures), notebooks/12_portfolio.ipynb (7), notebooks/13_execution.ipynb (6), notebooks/14_option_models.ipynb (6), notebooks/15_risk_models.ipynb (6), notebooks/16_infrastructure.ipynb (6).
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
 </summary>
 
