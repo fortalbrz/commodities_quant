@@ -33,6 +33,7 @@ from commodities_quant.errors import (
     DataNotFoundError,
     DependencyError,
 )
+from commodities_quant.risk_models import MAX_FHS_CELLS
 from commodities_quant.rolls import MAX_DEPTH
 from commodities_quant.services import MAX_BOOTSTRAP, MAX_K_AR_DIFF, MAX_LAG
 from commodities_quant.validation import MAX_BLOCKS
@@ -76,6 +77,7 @@ Rows = Annotated[int, Field(ge=1, le=MAX_WINDOW)]
 
 #: Request size limits (422 beyond).
 MAX_ELEMENTS = 10**6
+MAX_TAIL_SIMS = 10**5
 MAX_BAW_ELEMENTS = 10**5  # BAW solves a critical price per element (about 50 us each, vectorised)
 MAX_PATHS = 10**7
 MAX_COMBINATIONS = 10**4
@@ -298,6 +300,26 @@ class PositionRow(BaseModel):
     forward: float
     vol: float | None = None
     rate: float | None = None
+
+
+class TailRiskBody(BaseModel):
+    """``POST /v1/risk/tail``: :func:`~commodities_quant.services.tail_risk_run` arguments."""
+
+    roots: list[Asset] = Field(min_length=1, max_length=1000)
+    weights: dict[str, float] | None = None
+    method: Literal["all", "historical", "normal", "fhs", "evt"] = "all"
+    level: float = Field(0.99, gt=0, lt=1)
+    horizon: int = Field(1, ge=1, le=MAX_HORIZON)
+    window: int = Field(1000, ge=2, le=MAX_WINDOW)
+    sims: int = Field(10_000, ge=1, le=MAX_TAIL_SIMS)
+    seed: int = Field(0, ge=0)
+    backtest: bool = True
+
+    @model_validator(mode="after")
+    def _cells(self) -> TailRiskBody:
+        if self.method in {"all", "fhs"} and self.sims * self.horizon > MAX_FHS_CELLS:
+            raise ValueError(f"sims * horizon = {self.sims * self.horizon} cells; at most {MAX_FHS_CELLS}")
+        return self
 
 
 class RiskBody(BaseModel):
@@ -640,6 +662,19 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
             "dates_skipped": run.dates_skipped,
             "params": jsonable(run.params),
             "loglike": jsonable(run.loglike),
+        }
+
+    @app.post("/v1/risk/tail")
+    def risk_tail(body: TailRiskBody) -> dict[str, Any]:
+        run = services.tail_risk_run(cfg, body.roots, body.weights, methods=body.method, level=body.level,
+                                     horizon=body.horizon, window=body.window, sims=body.sims, seed=body.seed,
+                                     backtest=body.backtest)  # fmt: skip
+        return {
+            "as_of": jsonable(run.as_of),
+            "weights": run.weights,
+            "n_returns": run.n_returns,
+            "results": [jsonable(asdict(r)) for r in run.results],
+            "backtests": jsonable(run.backtests),
         }
 
     @app.post("/v1/risk")

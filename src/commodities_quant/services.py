@@ -9,7 +9,9 @@ it. ``start`` / ``end`` slice a result after it is computed on the full history.
 
 from __future__ import annotations
 
+import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -57,6 +59,18 @@ from commodities_quant.risk import (
     parametric_var,
     risk_returns,
     validate_portfolio,
+)
+from commodities_quant.risk_models import (
+    TailRisk,
+    christoffersen_cc,
+    christoffersen_independence,
+    evt_var,
+    fhs_var,
+    historical_tail,
+    kupiec_pof,
+    normal_tail,
+    rolling_var,
+    var_exceptions,
 )
 from commodities_quant.seasonality import seasonal_profile
 from commodities_quant.signals import (
@@ -766,6 +780,19 @@ def surface_from_quotes(settings: Settings, quotes: pd.DataFrame, rate: float = 
     return vol_surface(quotes_with_vols(settings, quotes, rate=rate))
 
 
+logger = logging.getLogger(__name__)
+
+TAIL_METHODS: dict[str, tuple[str, ...]] = {
+    "all": ("historical", "normal", "fhs", "evt"),
+    "historical": ("historical",),
+    "normal": ("normal",),
+    "fhs": ("fhs",),
+    "evt": ("evt",),
+}
+#: Returns of every rolling estimate in the tail-risk backtest.
+TAIL_BACKTEST_WINDOW = 250
+#: Largest absolute weight of :func:`tail_risk_run` (a fraction of capital; leverage beyond this is a typo).
+MAX_TAIL_WEIGHT = 1e6
 RISK_METHODS: dict[str, tuple[str, ...]] = {
     "all": ("historical", "parametric", "mc"),
     "historical": ("historical",),
@@ -860,6 +887,133 @@ def risk_run(
                                       device=device),
     }  # fmt: skip
     return RiskRun(the_book, [run[m]() for m in RISK_METHODS[choice]], when)
+
+
+@dataclass(frozen=True)
+class TailRiskRun:
+    """Tail-risk VaR and ES of a weighted portfolio of roots, with the coverage tests of its rolling VaR.
+
+    Attributes:
+        results: One :class:`~commodities_quant.risk_models.TailRisk` per method (NaN with a note when not computable).
+        backtests: Method -> ``n``, ``exceptions``, ``expected``, ``kupiec_p``, ``independence_p``, ``cc_p`` of the
+            one-day rolling VaR (methods with a rolling form only; empty when the history is too short).
+        weights: Weight of each root (fraction of capital).
+        as_of: Last return date (None when no date has a return for every root).
+        n_returns: Common return dates used.
+    """
+
+    results: list[TailRisk]
+    backtests: dict[str, dict[str, float]]
+    weights: dict[str, float]
+    as_of: pd.Timestamp | None
+    n_returns: int
+
+
+def _evt_threshold(level: float) -> float:
+    return 0.95 if level > 0.96 else max(level * 0.9, 0.01)
+
+
+def _evt(port: pd.Series, level: float, horizon: int) -> TailRisk:
+    if level <= 0.5:  # a peaks-over-threshold tail needs the level above the median
+        note = "evt needs a level above 0.5"
+        logger.warning("evt: %s", note)
+        return TailRisk("evt", level, horizon, math.nan, math.nan, 0, math.nan, note)
+    return evt_var(port, level, _evt_threshold(level), horizon)
+
+
+def _tail_backtest(port: pd.Series, method: str, level: float) -> dict[str, float]:
+    """Coverage and independence tests of the one-day rolling VaR of ``method`` (empty when too short)."""
+    w = TAIL_BACKTEST_WINDOW
+    if len(port) < w + 30:
+        logger.warning("tail_risk_run: %d returns, need %d to backtest %s", len(port), w + 30, method)
+        return {}
+    var = rolling_var(port, method, level, window=w, refit=63)
+    ex = var_exceptions(port, var).to_numpy()[w:][np.isfinite(var.to_numpy(dtype=float)[w:])]  # days with a VaR only
+    if ex.size == 0:
+        logger.warning("tail_risk_run: %s gave no VaR to backtest", method)
+        return {}
+    pof, ind, cc = kupiec_pof(ex, level), christoffersen_independence(ex), christoffersen_cc(ex, level)
+    return {"n": float(pof.n), "exceptions": float(pof.exceptions), "expected": pof.n * (1.0 - level),
+            "kupiec_p": pof.pvalue, "independence_p": ind.pvalue, "cc_p": cc.pvalue}  # fmt: skip
+
+
+def tail_risk_run(
+    settings: Settings,
+    roots: list[str],
+    weights: Mapping[str, float] | None = None,
+    methods: str = "all",
+    level: float = 0.99,
+    horizon: int = 1,
+    window: int = 1000,
+    sims: int = 10_000,
+    seed: int = 0,
+    backtest: bool = True,
+) -> TailRiskRun:
+    """Tail-risk VaR and ES of a weighted portfolio of roots on their stored front continuous returns.
+
+    The portfolio return is the weighted sum of the roots' daily log returns on the dates where every root has one.
+    Each method gives the ``horizon``-day figure; the backtest is always the one-day rolling VaR (250-return
+    windows) tested for coverage (Kupiec) and independence (Christoffersen).
+
+    Args:
+        settings: Configuration.
+        roots: Roots (at least one; each needs a stored history, else ``DataNotFoundError``).
+        weights: Root -> fraction of capital; None = equal weights.
+        methods: ``all``, ``historical``, ``normal``, ``fhs`` or ``evt``.
+        level: Confidence level in (0, 1).
+        horizon: Days (>= 1).
+        window: Latest common return dates used (>= 2).
+        sims: Simulated paths of the ``fhs`` method (>= 1).
+        seed: Seed of the ``fhs`` simulation.
+        backtest: Also test the rolling VaR of the methods that have one.
+
+    Returns:
+        The run; a method that cannot be computed is NaN with a note, never an exception.
+
+    Raises:
+        ConfigError: On no roots, an unknown method or weight root, non-finite, huge or all-zero weights, or a bad
+            level, horizon, window or sims.
+    """
+    choice = methods.strip().lower()
+    if choice not in TAIL_METHODS:
+        raise ConfigError(f"unknown method {methods!r}; expected one of {', '.join(TAIL_METHODS)}")
+    if not roots:
+        raise ConfigError("need at least one root")
+    if not 0.0 < level < 1.0:
+        raise ConfigError(f"level must be in (0, 1), got {level}")
+    if horizon < 1 or window < 2 or sims < 1:
+        raise ConfigError(f"need horizon >= 1, window >= 2 and sims >= 1; got {horizon}, {window}, {sims}")
+    frames = {}
+    for root in dict.fromkeys(roots):
+        spec = settings.spec(root)
+        frames[spec.root] = continuous_series(stored_history(settings, spec.root), spec)
+    names = list(frames)
+    given = {k.strip().upper(): float(v) for k, v in (weights or {}).items()}
+    unknown = [k for k in given if k not in frames]
+    if unknown:
+        raise ConfigError(f"weights for unknown root(s): {', '.join(unknown)}")
+    w = {n: given.get(n, 0.0) if weights else 1.0 / len(names) for n in names}
+    if any(not math.isfinite(v) or abs(v) > MAX_TAIL_WEIGHT for v in w.values()):
+        raise ConfigError(f"weights must be finite and at most {MAX_TAIL_WEIGHT:g} in absolute value")
+    active = [n for n in names if abs(w[n]) > 0.0]  # a root with no weight must not restrict the dates
+    if not active:
+        raise ConfigError("the weights are all zero")
+    returns = risk_returns({n: frames[n] for n in active}, pd.Timestamp.max.normalize(), window=window)
+    wanted = TAIL_METHODS[choice]
+    if returns.empty:
+        note = "no date on which every root has a return"
+        nan = [TailRisk(m, level, horizon, math.nan, math.nan, 0, math.nan, note) for m in wanted]
+        return TailRiskRun(nan, {}, w, None, 0)
+    port = pd.Series(returns.to_numpy() @ np.array([w[n] for n in active]), index=returns.index)
+    run = {
+        "historical": lambda: historical_tail(port, level, horizon),
+        "normal": lambda: normal_tail(port, level, horizon),
+        "fhs": lambda: fhs_var(port, level, horizon, sims, seed),
+        "evt": lambda: _evt(port, level, horizon),
+    }
+    results = [run[m]() for m in wanted]
+    tests = {m: _tail_backtest(port, m, level) for m in wanted if backtest and m != "evt"}
+    return TailRiskRun(results, {m: t for m, t in tests.items() if t}, w, pd.Timestamp(port.index.max()), len(port))
 
 
 #: Largest lead-lag window (rows) the services accept.

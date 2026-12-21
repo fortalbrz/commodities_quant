@@ -447,6 +447,23 @@ iv_minus_rv(iv, returns, window=21) -> point-in-time predictor; variance_risk_pr
 POST /v1/options/price accepts model = black76 (default) | bachelier | baw (no greeks). A failed svi_fit (ok False, NaN params) flows through
   svi_butterfly / svi_skew as NaN and is skipped by svi_calendar_violations.
 
+# --- tail-risk models (risk_models.py): pure NumPy on a return series; losses positive; data problems NaN + note, bad arguments ConfigError ---
+garch_fit(returns) -> GarchFit(omega, alpha, beta, mean, loglik, sigma, resid, next_sigma2, n, ok)   Gaussian GARCH(1,1), variance targeting,
+  vectorised grid + refinement (no optimiser library); < 100 finite returns or no variance: ok False, NaN, warning.
+fhs_var(returns, level=0.99, horizon=1, n_sims=10000, seed=0) -> TailRisk(method, level, horizon, var, es, n, xi, note)  filtered historical
+  simulation; n_sims x horizon <= 10^7 else ConfigError.   evt_var(returns, level=0.99, threshold_q=0.95, horizon=1): peaks over threshold,
+  GPD by probability-weighted moments (gpd_fit -> (xi, beta)); needs 20 exceedances; xi >= 1: ES NaN; horizon by sqrt(h).
+historical_tail(returns, level, horizon) (overlapping sums) and normal_tail(returns, level, horizon).
+var_exceptions(returns, var) -> bool (return < -VaR; NaN = no exception); kupiec_pof(exceptions, level), christoffersen_independence(exceptions),
+  christoffersen_cc(exceptions, level) -> TestResult(stat, pvalue, n, exceptions) (small p rejects).
+rolling_var(returns, method="historical"|"normal"|"ewma"|"fhs", level=0.99, window=250, refit=21) -> Series: VaR of day t from returns before t.
+shock_stress(exposures, {root: simple return}) and window_stress(returns, exposures, start, end) -> StressResult(pnl, by_asset, worst_day_pnl,
+  covered_days, note); STRESS_WINDOWS holds dates only (lehman_2008, covid_2020, oil_negative_2020, us_drought_2012): the P&L comes from the
+  caller's history, an uncovered window is NaN + note.
+risk_contributions(cov, weights) -> RiskContribution(volatility, contribution, share) (Euler, adds to the volatility);
+factor_attribution(asset_returns, weights, factors) -> FactorAttribution(betas, shares, idiosyncratic, r2, alpha, n); sector_factors(returns,
+  {root: sector}) (equal-weight sector returns of the assets themselves: they explain the book by construction).
+
 # --- options (options.py) ---
 black76_price(f, k, t, sigma, r=0.0, is_call=True, device=None) -> array (float for all-scalar input)
   Discounted Black (1976) price of a European option on a futures contract; arguments broadcast (scalars, arrays,
@@ -531,6 +548,10 @@ services.quotes_with_vols(settings, quotes, rate=0.0, device=None) -> implied_vo
 services.surface_from_quotes(settings, quotes, rate=0.0) -> VolSurface
 services.risk_run(settings, portfolio, methods="all", level=0.99, horizon=1, window=500, paths=100_000, seed=0,
   as_of=None, device=None) -> RiskRun(book | None, results, as_of | None)   (no common return date: NaN results + note)
+services.tail_risk_run(settings, roots, weights=None, methods="all"|"historical"|"normal"|"fhs"|"evt", level=0.99, horizon=1, window=1000,
+  sims=10000, seed=0, backtest=True) -> TailRiskRun(results [TailRisk], backtests {method: n, exceptions, expected, kupiec_p,
+  independence_p, cc_p}, weights, as_of | None, n_returns)   portfolio return = weights . front log returns on common dates
+  (default equal weights); a method without enough data is NaN + note; the one-day rolling-VaR backtest needs 280 returns.
 services.relationship_series(settings, assets, kind="levels"|"returns", depth=1) -> (frame date x asset, skipped)
   roots log(ratio_adjusted) / log1p(ret); spreads difference_adjusted / pnl; union of dates, NaN kept
 services.leadlag_run(settings, x, y, max_lag=10, depth=1) -> LeadLagRun(ccf, hy, granger | None, assets, n)
@@ -576,6 +597,9 @@ POST /v1/options/surface  {quotes, rate, grid?: {k: [...], t: [...]}} -> {underl
 POST /v1/risk       {portfolio: [{underlying, kind, strike?, expiry?, quantity, forward, vol?, rate?}], method=all,
                      level=0.99, horizon=1, window=500, paths=100000, seed=0, as_of?, device}
                      -> {as_of, currency, results: [{method, level, horizon, var, es, n_scenarios, currency, as_of, note}]}
+POST /v1/risk/tail  {roots, weights?: {root: fraction}, method=all|historical|normal|fhs|evt, level=0.99, horizon=1, window=1000,
+                     sims=10000 (sims x horizon <= 10^7 for fhs), seed=0, backtest=true}
+                     -> {as_of, weights, n_returns, results: [{method, level, horizon, var, es, n, xi, note}], backtests}
 POST /v1/leadlag    {x, y, max_lag=10 (1..60), depth} -> {assets, n, ccf, hy, granger | null}
 POST /v1/cointegration  {assets (2..12), det_order=0|1, k_ar_diff? (0..24), bootstrap=399 (0..9999), seed=0,
                      hedge=dols|fmols|ccr|ols|johansen, depth, device} -> {assets, n, johansen (beta / alpha as
@@ -628,6 +652,9 @@ commodities-quant iv QUOTES [--rate 0] [--config F] [--output F]   -> options_pa
   from the file come from the stored histories; prints the ATM vol of each (date, root, expiry); 1 when no quote is
   usable or no vol could be computed, 2 for a bad file
 commodities-quant serve [--port 8765] [--config F]   the HTTP API (see <http_api>)
+commodities-quant tail-risk ROOTS... [--method all|historical|normal|fhs|evt] [--level 0.99] [--horizon 1] [--window 1000]
+  [--weights ZS=0.7,ZC=0.3] [--sims 10000] [--seed 0] [--backtest/--no-backtest] [--config F]   VaR and ES of a weighted portfolio
+  of roots (fractions of capital) and the Kupiec / Christoffersen tests of the one-day rolling VaR
 commodities-quant risk PORTFOLIO [--method all|historical|parametric|mc] [--level 0.99] [--horizon 1] [--window 500]
   [--paths 100000] [--seed 0] [--as-of D] [--device cpu|gpu|auto] [--config F]   risk factors: front continuous
   returns of each root's stored history; as of the last common return date unless --as-of; options need `vol`;

@@ -29,6 +29,11 @@ written.
   `backtest / sweep`; notebook 04.
   Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
+- [x] **M13 — Tail-risk models** (`feat/risk-models`, release 0.1.1): GARCH and filtered simulation, EVT, Kupiec /
+  Christoffersen, stress windows and shocks, risk contributions and factor attribution; `tail_risk_run`, `tail-risk`,
+  `POST /v1/risk/tail`; notebook 15. Student-t and multivariate GARCH are not done.
+  Spec: [risk models](superpowers/specs/2026-12-20-risk-models-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-risk-models.md).
 - [x] **M12 — Option models** (`feat/options-models`, release 0.1.1): Bachelier, BAW + tree, SVI with arbitrage
   checks, hedged P&L attribution, variance premium; `model` on the price route; notebook 14. SABR and
   Bjerksund-Stensland are not done (SVI and BAW cover the use).

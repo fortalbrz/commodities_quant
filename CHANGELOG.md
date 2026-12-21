@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Tail-risk models** (`commodities_quant.risk_models`): Gaussian GARCH(1,1) and filtered historical simulation;
+  peaks-over-threshold extreme value VaR and ES; Kupiec and Christoffersen VaR backtests with a point-in-time rolling
+  VaR (historical, normal, EWMA, filtered); stress by hypothetical shock or historical window of the caller's own
+  returns; Euler risk contributions and factor attribution. `services.tail_risk_run`, the `tail-risk` command and
+  `POST /v1/risk/tail`. Notebook `15_risk_models.ipynb` (`make nb-15`), six figures.
 - **Option models** (`commodities_quant.option_models`): Bachelier price, Greeks and implied vol (negative prices
   allowed); American options on futures (`baw_price`, `american_tree`); SVI slice fits with butterfly and calendar
   arbitrage checks and a skew measure; delta-hedged P&L attribution (gamma, theta, vega, residual); a point-in-time
