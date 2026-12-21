@@ -42,7 +42,7 @@ config already enforces.
   committed and never returned raw by the API (servers bind `127.0.0.1`); credentials only in the environment (`.env`,
   git-ignored), never in `config.toml`, never logged, never in exception text. Free seed data in `data/curves` and
   `data/backfill` is committed.
-- **Docs in sync**: public API / env var / config key changes update `README.md`, `llms.txt`, `llms-full.txt`,
+- **Docs in sync**: public API / env var / config key changes update `README.md`, `sdk_quick_start.md`, `llms.txt`, `llms-full.txt`,
   `.env.example`, `config.example.toml` (`tests/test_docs.py` fails on drift).
 
 ## Layout
@@ -52,7 +52,9 @@ src/commodities_quant/   the package (absolute imports only); instruments.toml =
 tests/                  offline tests; live tests use the `live` marker (opt-in)
 notebooks/              executed notebooks; generators in notebooks/_build/ (`make notebooks`)
 data/                   seed curves and backfills (committed); vendor/, cache/, drop/ are git-ignored
-docs/                   vision, architecture, roadmap, development, superpowers/{specs,plans}
+docs/                   vision, architecture, roadmap, development, future_features, img/ (figures), superpowers/{specs,plans}
+sdk_quick_start.md      every service with theory, code and figures; its python blocks are executed by tests/test_sdk_quick_start.py
+scripts/                benchmarks and export_doc_figures.py (renders notebook figures to docs/img/)
 ```
 
 ## Quality gates (CI fix order)

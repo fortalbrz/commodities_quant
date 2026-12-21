@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **SDK quick start** (`sdk_quick_start.md`): every service with its context, the math (LaTeX), runnable code on the seed
+  data and 23 figures from the notebooks in `docs/img/` (`scripts/export_doc_figures.py` renders them with a headless
+  Chrome or Edge). `tests/test_sdk_quick_start.py` runs its code blocks in order and checks its images and the README
+  links. README: a "What's new" section, every notebook linked in order, the install lines' quotes fixed; `llms.txt`,
+  `llms-full.txt`, `AGENTS.md` and `docs/README.md` brought up to date.
 - **Point-in-time revisions and a survivorship-aware universe** (`commodities_quant.vintages`, `commodities_quant.universe`):
   a vintage table read as it was known on each day (`as_of`, `pit_series`, `lookahead_gap`, `revision_stats`); a universe
   of listing spells with a membership grid, a position mask and a survivorship-bias measure. `services.vintage_run`,
