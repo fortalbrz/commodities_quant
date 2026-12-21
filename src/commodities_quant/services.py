@@ -42,6 +42,7 @@ from commodities_quant.deseasonalize import (
     unobserved_seasonal,
 )
 from commodities_quant.errors import ConfigError, DataNotFoundError, DependencyError
+from commodities_quant.execution import execution_costs, limit_locked, lock_positions
 from commodities_quant.leadlag import CcfResult, GrangerResult, HyResult, cross_correlation, granger, hayashi_yoshida
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
@@ -532,6 +533,15 @@ def _costs(panel: AssetPanel, spread_names: frozenset[str], cost_bps: float) -> 
     return {a: 0.0 if a in spread_names else cost_bps * 1e-4 for a in panel.pnl.columns}
 
 
+def _check_book_options(sizing: str, buffer: float, max_gross: float | None, limit_pct: float | None) -> None:
+    if sizing != "per_asset" and sizing not in WEIGHTS:
+        raise ConfigError(f"unknown sizing {sizing!r}; expected one of per_asset, {', '.join(WEIGHTS)}")
+    if not 0.0 <= buffer < 1.0 or (max_gross is not None and not max_gross > 0):
+        raise ConfigError(f"need 0 <= buffer < 1 (the band) and max_gross > 0; got {buffer}, {max_gross}")
+    if limit_pct is not None and not limit_pct > 0:
+        raise ConfigError(f"limit_pct must be > 0, got {limit_pct}")
+
+
 def backtest_run(
     settings: Settings,
     signal: str,
@@ -548,6 +558,10 @@ def backtest_run(
     cov_window: int = 252,
     buffer: float = 0.0,
     max_gross: float | None = None,
+    roll_days: int = 1,
+    roll_cost: float = 1.0,
+    limit_pct: float | None = None,
+    slip_sigma: float = 0.0,
 ) -> BacktestRun:
     """Backtest vol-targeted sign positions of a signal over roots and spreads.
 
@@ -569,6 +583,10 @@ def backtest_run(
         cov_window: Covariance window (rows), for the portfolio sizings.
         buffer: No-trade band, relative to the target position (0 = off).
         max_gross: Largest ``sum |position|`` as a multiple of capital (None = no limit).
+        roll_days: Rows over which each roll trade is spread (1 = on the roll row).
+        roll_cost: Factor on the cost of the roll leg (a calendar spread costs less than two outrights).
+        limit_pct: Daily limit of the roots as a return (e.g. 0.07): on a limit-move day the position cannot change.
+        slip_sigma: Slippage per unit traded, as a share of the trailing daily volatility (settlement vs close).
 
     Returns:
         The run (``result`` None when no asset has data).
@@ -579,10 +597,7 @@ def backtest_run(
     name = signal.strip().lower()
     if name not in SIGNALS:
         raise ConfigError(f"unknown signal {signal!r}; expected one of {', '.join(SIGNALS)}")
-    if sizing != "per_asset" and sizing not in WEIGHTS:
-        raise ConfigError(f"unknown sizing {sizing!r}; expected one of per_asset, {', '.join(WEIGHTS)}")
-    if not 0.0 <= buffer < 1.0 or (max_gross is not None and not max_gross > 0):
-        raise ConfigError(f"need 0 <= buffer < 1 (the band) and max_gross > 0; got {buffer}, {max_gross}")
+    _check_book_options(sizing, buffer, max_gross, limit_pct)
     data = asset_frames(settings, assets, depth)
     if not data.frames:
         return BacktestRun(None, None, [], data.skipped)
@@ -602,7 +617,13 @@ def backtest_run(
         positions = no_trade_band(positions, buffer)
     if max_gross is not None:
         positions = apply_limits(positions, panel, max_gross=max_gross)
-    result = backtest(positions, panel, _costs(panel, data.spread_names, cost_bps))
+    costs: Any = _costs(panel, data.spread_names, cost_bps)
+    if slip_sigma:
+        costs = execution_costs(panel, costs, slip_sigma=slip_sigma)
+    if limit_pct is not None:
+        roots = {a: limit_pct for a in panel.pnl.columns if a not in data.spread_names}
+        positions = lock_positions(positions, limit_locked(panel, roots), panel.traded)
+    result = backtest(positions, panel, costs, roll_days=roll_days, roll_cost=roll_cost)
     return BacktestRun(result, performance(result), list(map(str, panel.pnl.columns)), data.skipped)
 
 

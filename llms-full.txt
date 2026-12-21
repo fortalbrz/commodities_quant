@@ -300,7 +300,9 @@ vol_target(raw, panel, target=0.10, window=60): raw / (sigma * sqrt(252)) * targ
   a position (carried over holidays); zero sigma -> NaN (flat). ConfigError: target <= 0, window < 2.
 
 # --- backtest (backtest.py) ---
-backtest(positions, panel, costs=None) -> BacktestResult(frame, held)
+backtest(positions, panel, costs=None, roll_days=1, roll_cost=1.0) -> BacktestResult(frame, held); costs: asset -> number, or a date x asset
+  frame (the cost of a trade at the close of t is row t; NaN = 0 + warning). roll_days spreads each roll trade over that many rows from the roll
+  row on (causal; turnover unchanged; pieces past the last row are not executed); roll_cost scales the cost of the roll leg.
   frame columns base_date, gross, cost, net, turnover, n_assets, n_missing.  Position decided at the close of t earns
   t+1 (held[t] = pos[t-1]); positions change only on traded rows; NaN position = flat. Trade = |pos[t] - held[t]|, or
   |held[t]| + |pos[t]| on a roll row (close old, open new). cost = sum(trade * costs[asset]); costs per unit traded,
@@ -389,6 +391,19 @@ cot_signal(cot, panel, markets, column="hedging", window=156, lag_days=4, max_ag
 stocks_to_use(stocks, use), seasonal_anomaly(series, years=5, tol_days=15), surprise_z(actual, expected, min_obs=12),
   degree_days(temperature, base=18.3) -> (hdd, cdd), enso_regime(oni, threshold=0.5, min_run=5) -> +1 / -1 / 0 confirmed
   after min_run consecutive periods. Nothing is downloaded; revised data is out of scope (pass first releases).
+
+# --- execution realism (execution.py): optional inputs, defaults change nothing ---
+execution_costs(panel, base, volume=None, ref_volume=None, alpha=0.5, clip=(0.25, 4.0), slip_sigma=0.0, sigma_window=60) -> cost frame:
+  base * clip((ref / volume) ** alpha) + slip_sigma * trailing sigma. base = asset -> number (absent 0) or a quoted-spread frame; ref default
+  = expanding median of volume (neutral until 20 rows); missing volume carried forward (none yet: neutral, one warning); zero volume = the
+  worst multiplier. alpha < 0, slip_sigma < 0, bad clip, unknown asset: ConfigError.
+limit_locked(panel, limit, tol=0.01) -> bool frame where |pnl| >= limit * (1 - tol) (limit: number for all, or asset -> limit);
+  lock_positions(positions, locked, traded=None) keeps the last tradable position on those rows (as on a holiday); pass panel.traded when
+  positions are NaN on closed rows.
+fx_adjust(panel, fx, currency, base="USD") -> new panel: a return -> (1 + r) * fx_t / fx_(t-1) - 1, a price-unit pnl -> pnl * fx_t; fx = price of
+  one local unit in base (> 0), carried forward; missing level: ConfigError for the currency, NaN rows + warning for gaps.
+services.backtest_run / `backtest` / POST /v1/backtest accept roll_days=1, roll_cost=1.0, limit_pct=None (roots only), slip_sigma=0.0.
+  Volume, quoted spreads and FX are library-only.
 
 # --- portfolio construction (portfolio.py): pure, point in time, covariance of each asset's unit pnl ---
 ledoit_wolf(x) -> (covariance, shrinkage in [0, 1]): Ledoit-Wolf 2004 towards a scaled identity (scale-dependent); rows with a NaN dropped; < 3 rows:

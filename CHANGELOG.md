@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Execution realism** (`commodities_quant.execution`): a cost per unit traded that follows volume (square-root
+  multiplier, bounded) with slippage against the settlement, limit-move locks (`limit_locked`, `lock_positions`) and
+  currency conversion (`fx_adjust`). `backtest` takes a date x asset cost frame, `roll_days` (roll trades spread over
+  several rows, causal) and `roll_cost`. `backtest_run`, the `backtest` command and `POST /v1/backtest` accept
+  `roll_days`, `roll_cost`, `limit_pct` and `slip_sigma`; defaults leave results bit-identical. Notebook
+  `13_execution.ipynb` (`make nb-13`), six figures.
 - **Portfolio construction** (`commodities_quant.portfolio`): Ledoit-Wolf covariance and a point-in-time rolling
   covariance, inverse-volatility, risk-parity (equal risk contribution) and hierarchical-risk-parity weights,
   `portfolio_positions` (sizes the whole book to a volatility target from the shrunk covariance, so correlated books
