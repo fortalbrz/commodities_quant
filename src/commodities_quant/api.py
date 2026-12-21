@@ -53,6 +53,7 @@ Day = Annotated[dt.date | None, Query(description="ISO date, e.g. 2026-12-08.")]
 Depth = Annotated[int, Query(ge=1, le=MAX_DEPTH, description="Roll-cycle depth: 1 = front.")]
 Bucket = Literal["month", "week", "dayofyear"]
 Sizing = Literal["per_asset", "equal", "inverse_vol", "risk_parity", "hrp"]
+OptionModel = Literal["black76", "bachelier", "baw"]
 
 Device = Literal["cpu", "gpu", "auto"] | None
 
@@ -218,7 +219,11 @@ class ValidateBody(SweepBody):
 
 
 class PriceBody(BaseModel):
-    """``POST /v1/options/price``: Black-76 inputs, scalars or equal-length lists."""
+    """``POST /v1/options/price``: option inputs, scalars or equal-length lists.
+
+    ``model``: ``black76`` (default), ``bachelier`` (normal vol, negative prices allowed) or ``baw`` (American,
+    no Greeks).
+    """
 
     f: float | list[float]
     k: float | list[float]
@@ -228,9 +233,12 @@ class PriceBody(BaseModel):
     is_call: bool | list[bool] = True
     greeks: bool = False
     device: Device = None
+    model: OptionModel = "black76"
 
     @model_validator(mode="after")
     def _lengths(self) -> PriceBody:
+        if self.model == "baw" and self.greeks:
+            raise ValueError("greeks are not available for the baw model")
         lengths = {len(v) for v in (self.f, self.k, self.t, self.sigma, self.r, self.is_call) if isinstance(v, list)}
         if lengths and max(lengths) > MAX_ELEMENTS:
             raise ValueError(f"at most {MAX_ELEMENTS} elements per array")
@@ -466,6 +474,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 def _compute_routes(app: FastAPI, cfg: Settings) -> None:
     from commodities_quant import services
+    from commodities_quant.option_models import bachelier_greeks, bachelier_price, baw_price
     from commodities_quant.options import black76_greeks, black76_price
 
     @app.post("/v1/backtest")
@@ -512,7 +521,14 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
     def price(body: PriceBody) -> dict[str, Any]:
         args = (_array(body.f), _array(body.k), _array(body.t), _array(body.sigma), _array(body.r),
                 _array(body.is_call, bool))  # fmt: skip
-        out: dict[str, Any] = {"price": jsonable(black76_price(*args, device=body.device))}
+        if body.model == "bachelier":
+            out: dict[str, Any] = {"price": jsonable(bachelier_price(*args))}
+            if body.greeks:
+                out["greeks"] = jsonable(bachelier_greeks(*args))
+            return out
+        if body.model == "baw":
+            return {"price": jsonable(baw_price(*args))}
+        out = {"price": jsonable(black76_price(*args, device=body.device))}
         if body.greeks:
             out["greeks"] = jsonable(black76_greeks(*args, device=body.device))
         return out
