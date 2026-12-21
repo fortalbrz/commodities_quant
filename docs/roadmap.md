@@ -29,6 +29,11 @@ written.
   `backtest / sweep`; notebook 04.
   Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
+- [x] **M10 — Portfolio construction** (`feat/portfolio`, release 0.1.1): Ledoit-Wolf covariance, inverse-vol / risk
+  parity / HRP weights, book-level volatility targeting, no-trade bands, gross / margin limits, square-root impact
+  and capacity; `backtest` accepts `sizing`, `cov_window`, `buffer`, `max_gross`; notebook 12.
+  Spec: [portfolio](superpowers/specs/2026-12-20-portfolio-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-portfolio.md).
 - [x] **M9 — Commodity-specific signals** (`feat/commodity-signals`, release 0.1.1): curve factors and basis-momentum,
   skewness / idiosyncratic volatility, Carver trend ensemble, HMM and CUSUM regimes, ridge signal with purged
   walk-forward, COT / fundamentals / weather with the release-date rule; `backtest` accepts `skewness`, `idio_vol`,

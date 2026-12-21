@@ -21,3 +21,10 @@ frames on the panel index, no new dependencies, deterministic.
 ### Task 6: service / CLI / API (`sizing`, `buffer`, `max_gross`)
 ### Task 7: notebook 12, figure test, docs sync
 ### Task 8: gate, review, one fix pass, PR (base feat/commodity-signals)
+
+## Changes made while building
+
+- Added `hrp_order` (public, for the clustered heatmap), `capacity` (the capital at a Sharpe fraction) and a `min_rows`
+  argument of `covariance_at` (default half the window).
+- Service takes `cov_window` too; `factor_signal` split out of `factor_positions` so the portfolio sizings reuse it.
+- `buffer` is relative to the target, so a target near zero is never held away from zero by more than the band.

@@ -44,6 +44,7 @@ Walkthroughs:
  - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb)
  - [09 - gallery](notebooks/09_gallery.ipynb): sample charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
  - [10 - validation](notebooks/10_validation.ipynb): is the best backtest more than luck? deflated Sharpe, multiple-testing, Reality Check / SPA, PBO, bootstrap intervals, purged splits (`make nb-10`)
+ - [12 - portfolio](notebooks/12_portfolio.ipynb): Ledoit-Wolf covariance, equal / inverse-vol / risk-parity / HRP weights, a book that holds its volatility target, no-trade bands, gross and margin limits, capacity under square-root impact (`make nb-12`)
  - [11 - commodity signals](notebooks/11_commodity_signals.ipynb): curve factors and basis-momentum, skewness / idiosyncratic volatility, a Carver trend ensemble, HMM and CUSUM regimes, a ridge signal with purged walk-forward, COT / fundamentals / weather with the release-date rule (`make nb-11`)
 
  
@@ -131,6 +132,7 @@ commodities-quant seasonal crush --by month   # seasonal profile of a spread's p
 commodities-quant backtest momentum ZS ZC crush --lookback 252 --skip 21   # vol-targeted book into data/backtests/
 commodities-quant sweep momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # every combination, GPU-batched
 commodities-quant validate momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # is the best cell more than luck? DSR, PBO, SPA
+commodities-quant backtest trend ZS ZM CL --sizing risk_parity --buffer 0.2 --max-gross 3   # book-level sizing, no-trade band, gross cap
 commodities-quant backtest trend ZS ZM CL     # also: skewness, idio_vol (Carver EWMAC ensemble for trend)
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo

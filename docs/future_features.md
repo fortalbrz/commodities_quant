@@ -32,7 +32,7 @@ All three have free sources. Factors that need no new data:
 Also: trend ensembles with a forecast-diversification multiplier (Carver-style), regime detection (HMM,
 change-point), machine learning with purged cross-validation.
 
-## 3. Portfolio construction
+## 3. Portfolio construction — done in 0.1.1 (`commodities_quant.portfolio`, `backtest --sizing / --buffer / --max-gross`)
 
 Volatility targeting exists. Missing:
 
