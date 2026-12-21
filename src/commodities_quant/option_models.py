@@ -12,9 +12,10 @@ from itertools import pairwise
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from commodities_quant.errors import ConfigError
-from commodities_quant.options import black76_price
+from commodities_quant.options import black76_greeks, black76_price
 from commodities_quant.special import norm_cdf, norm_pdf
 
 logger = logging.getLogger(__name__)
@@ -469,3 +470,91 @@ def svi_skew(params: SviParams, t: float, k: float = 0.1) -> float:
     lo = np.sqrt(float(svi_total_variance(params, -k)) / t)
     hi = np.sqrt(float(svi_total_variance(params, k)) / t)
     return float(lo - hi)
+
+
+def delta_hedged_pnl(
+    f: Any, k: float, t: Any, sigma: Any, r: float = 0.0, is_call: bool = True
+) -> dict[str, np.ndarray]:
+    """Daily P&L of a long Black-76 option hedged with the future, split into gamma, theta and vega.
+
+    Each day's attribution uses the Greeks of the previous day: ``gamma = 0.5 Gamma dF^2``, ``theta = Theta dt``,
+    ``vega = Vega dsigma``, ``pnl = dV - Delta dF`` and ``residual = pnl - gamma - theta - vega`` (higher-order
+    terms and the rate).
+
+    Args:
+        f: Futures prices, one per day (>= 2).
+        k: Strike.
+        t: Years to expiry at each day (strictly decreasing).
+        sigma: Implied vol at each day (scalar or one per day).
+        r: Continuously compounded rate.
+        is_call: True for a call.
+
+    Returns:
+        Dict of arrays of length ``len(f) - 1``: ``pnl``, ``gamma``, ``theta``, ``vega``, ``residual``.
+
+    Raises:
+        ConfigError: If fewer than two days, mismatched lengths or ``t`` not strictly decreasing.
+    """
+    fs, ts = np.asarray(f, dtype=float), np.asarray(t, dtype=float)
+    ss = np.broadcast_to(np.asarray(sigma, dtype=float), fs.shape)
+    if fs.ndim != 1 or fs.size < 2:
+        raise ConfigError("need at least two days")
+    if ts.shape != fs.shape or (np.asarray(sigma).ndim and np.asarray(sigma).shape != fs.shape):
+        raise ConfigError(f"f, t and sigma must have the same length, got {fs.shape}, {ts.shape}")
+    if np.any(np.diff(ts) >= 0):
+        raise ConfigError("t must be strictly decreasing (time passes)")
+    value = np.asarray(black76_price(fs, k, ts, ss, r, is_call))
+    greeks = black76_greeks(fs[:-1], k, ts[:-1], ss[:-1], r, is_call)
+    df, dt, dsig = np.diff(fs), -np.diff(ts), np.diff(ss)
+    pnl = np.diff(value) - greeks["delta"] * df
+    gamma = 0.5 * greeks["gamma"] * df**2
+    theta = greeks["theta"] * dt
+    vega = greeks["vega"] * dsig
+    return {"pnl": pnl, "gamma": gamma, "theta": theta, "vega": vega, "residual": pnl - gamma - theta - vega}
+
+
+def iv_minus_rv(iv: pd.Series, returns: pd.Series, window: int = 21, periods: int = 252) -> pd.Series:
+    """Point-in-time variance-premium predictor: implied vol minus trailing realised vol.
+
+    Only returns up to each row enter, so it is a legitimate signal (positive: options dear, sell volatility).
+
+    Args:
+        iv: Annualised implied vol (e.g. the 30-day at-the-money vol), indexed by date.
+        returns: Daily returns of the underlying (any index; aligned on ``iv``'s dates, missing = NaN).
+        window: Trailing rows for the realised vol (>= 2).
+        periods: Rows per year.
+
+    Returns:
+        Series on ``iv``'s index; NaN until ``window`` returns exist.
+
+    Raises:
+        ConfigError: If ``window < 2``.
+    """
+    if window < 2:
+        raise ConfigError(f"window must be >= 2, got {window}")
+    rv = returns.rolling(window, min_periods=window).std(ddof=1) * np.sqrt(periods)
+    return iv - rv.reindex(iv.index)
+
+
+def variance_risk_premium(iv: pd.Series, returns: pd.Series, horizon: int = 21, periods: int = 252) -> pd.Series:
+    """Realised variance risk premium: ``iv^2`` minus the variance realised over the NEXT ``horizon`` rows.
+
+    This looks into the future by construction: use it to evaluate a signal such as :func:`iv_minus_rv`, never as
+    one.
+
+    Args:
+        iv: Annualised implied vol, indexed by date.
+        returns: Daily returns of the underlying.
+        horizon: Rows ahead (>= 1).
+        periods: Rows per year.
+
+    Returns:
+        Series on ``iv``'s index; NaN where fewer than ``horizon`` later returns exist.
+
+    Raises:
+        ConfigError: If ``horizon < 1``.
+    """
+    if horizon < 1:
+        raise ConfigError(f"horizon must be >= 1, got {horizon}")
+    fwd = (returns**2).rolling(horizon, min_periods=horizon).mean().shift(-horizon) * periods
+    return iv**2 - fwd.reindex(iv.index)
