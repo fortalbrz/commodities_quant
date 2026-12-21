@@ -202,6 +202,27 @@ def _cluster_var(c: np.ndarray, idx: list[int]) -> float:
     return float(ivp @ sub @ ivp)
 
 
+def hrp_order(cov: np.ndarray | pd.DataFrame) -> list:
+    """The quasi-diagonal order HRP uses: assets of a cluster side by side (single linkage, ``sqrt((1 - rho) / 2)``).
+
+    Args:
+        cov: Covariance matrix.
+
+    Returns:
+        Positions (or the frame's labels), only for the assets with a positive variance; empty when none has one.
+    """
+    c = _as_array(cov)
+    mask = _active(c)
+    if not mask.any():
+        return []
+    s = c[np.ix_(mask, mask)]
+    sd = np.sqrt(np.diag(s))
+    corr = np.clip(s / np.outer(sd, sd), -1.0, 1.0)
+    local = _single_linkage_order(np.sqrt((1.0 - corr) / 2.0)) if len(s) > 1 else [0]
+    keep = np.flatnonzero(mask)[local]
+    return [cov.index[k] for k in keep] if isinstance(cov, pd.DataFrame) else [int(k) for k in keep]
+
+
 @overload
 def hrp(cov: np.ndarray) -> np.ndarray: ...
 @overload

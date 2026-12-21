@@ -8,7 +8,7 @@ import pytest
 
 from commodities_quant import ConfigError
 from commodities_quant.panel import asset_panel
-from commodities_quant.portfolio import covariance_at, hrp, inverse_vol, ledoit_wolf, risk_parity
+from commodities_quant.portfolio import covariance_at, hrp, hrp_order, inverse_vol, ledoit_wolf, risk_parity
 
 
 def _lw_reference(x: np.ndarray) -> tuple[np.ndarray, float]:
@@ -127,3 +127,15 @@ def test_weights_edge_cases(fn) -> None:
     assert two.sum() == pytest.approx(1.0)
     series = fn(pd.DataFrame(np.diag([1.0, 2.0]), index=["a", "b"], columns=["a", "b"]))
     assert list(series.index) == ["a", "b"]
+
+
+def test_hrp_order_puts_correlated_assets_next_to_each_other() -> None:
+    corr = np.array([[1, 0, 0.9, 0], [0, 1, 0, 0.9], [0.9, 0, 1, 0], [0, 0.9, 0, 1]])
+    order = hrp_order(_cov([0.1] * 4, corr))
+    assert sorted(order) == [0, 1, 2, 3]
+    pos = {a: i for i, a in enumerate(order)}
+    assert abs(pos[0] - pos[2]) == 1
+    assert abs(pos[1] - pos[3]) == 1
+    names = pd.DataFrame(_cov([0.1] * 4, corr), index=list("abcd"), columns=list("abcd"))
+    assert sorted(hrp_order(names)) == list("abcd")  # a frame gives the labels
+    assert hrp_order(np.full((3, 3), np.nan)) == []
