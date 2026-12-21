@@ -29,6 +29,28 @@ VINTAGE_COLUMNS = ("observed", "vintage", "value")
 _MIN_T = 3
 
 
+def parse_dates(values: pd.Series) -> pd.Series:
+    """Dates of mixed formats and time zones as naive UTC datetimes (NaT where unparsable).
+
+    A date beyond the nanosecond range (a ``9999-12-31`` sentinel) is clipped to the nearest bound, not rejected.
+    """
+    raw = pd.to_datetime(values, errors="coerce", format="mixed", utc=True).dt.tz_convert(None)
+    lo, hi = pd.Timestamp("1678-01-01"), pd.Timestamp("2261-12-31")
+    return raw.mask(raw > hi, hi).mask(raw < lo, lo).dt.as_unit("ns")
+
+
+def read_table(source: str | Path | pd.DataFrame, what: str) -> pd.DataFrame:
+    """A CSV path or frame as a frame; a missing or empty file is a ``ConfigError``."""
+    if not isinstance(source, str | Path):
+        return source.copy()
+    if not Path(source).is_file():
+        raise ConfigError(f"no such {what} file: {source}")
+    try:
+        return pd.read_csv(source)
+    except pd.errors.EmptyDataError:
+        raise ConfigError(f"the {what} file is empty: {source}") from None
+
+
 def load_vintages(source: str | Path | pd.DataFrame, columns: Mapping[str, str] | None = None) -> pd.DataFrame:
     """Read a vintage table (CSV path or frame) into ``observed``, ``vintage``, ``value`` sorted by vintage.
 
@@ -41,19 +63,17 @@ def load_vintages(source: str | Path | pd.DataFrame, columns: Mapping[str, str] 
         missing value are dropped (logged); two rows of the same observation and vintage keep the last.
 
     Raises:
-        ConfigError: If the file does not exist or a column is missing.
+        ConfigError: If the file does not exist or is empty, or a column is missing.
     """
-    if isinstance(source, str | Path) and not Path(source).is_file():
-        raise ConfigError(f"no such vintage file: {source}")
-    frame = pd.read_csv(source) if isinstance(source, str | Path) else source.copy()
+    frame = read_table(source, "vintage")
     names = {c: (columns or {}).get(c, c) for c in VINTAGE_COLUMNS}
     missing = [theirs for theirs in names.values() if theirs not in frame.columns]
     if missing:
         raise ConfigError(f"vintage table lacks column(s): {', '.join(missing)}")
     table = pd.DataFrame(
         {
-            "observed": pd.to_datetime(frame[names["observed"]], errors="coerce"),
-            "vintage": pd.to_datetime(frame[names["vintage"]], errors="coerce"),
+            "observed": parse_dates(frame[names["observed"]]),
+            "vintage": parse_dates(frame[names["vintage"]]),
             "value": pd.to_numeric(frame[names["value"]], errors="coerce"),
         }
     )
@@ -74,7 +94,9 @@ def as_of(vintages: pd.DataFrame, when: str | pd.Timestamp) -> pd.Series:
     Returns:
         Series of values indexed by ``observed`` (observations not yet published are absent).
     """
-    known = vintages[vintages["vintage"] <= pd.Timestamp(when)]
+    day = pd.Timestamp(when)
+    day = day.tz_convert(None) if day.tzinfo is not None else day  # naive UTC, like the table
+    known = vintages[vintages["vintage"] <= day]
     last = known.sort_values(["observed", "vintage"], kind="stable").drop_duplicates("observed", keep="last")
     return pd.Series(last["value"].to_numpy(dtype=float), index=pd.DatetimeIndex(last["observed"]), name="value")
 

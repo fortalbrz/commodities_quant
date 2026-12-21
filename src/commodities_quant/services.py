@@ -1102,7 +1102,7 @@ def universe_run(
         source: CSV path or frame with one row per listing spell (``root``, ``listed``, ``delisted``).
         settings: Configuration (needed for ``roots``).
         roots: Stored roots whose front returns measure the bias; None skips it.
-        when: The day; None = the latest date in the table.
+        when: The day; None = the latest date in the table up to today.
         lag: Sessions between a listing and the first tradable day in the bias measure.
         columns: Our column name -> the file's name.
 
@@ -1110,18 +1110,16 @@ def universe_run(
         The run (``ConfigError`` on a missing file or column, a negative ``lag``, or ``roots`` without ``settings``).
     """
     table = load_universe(source, columns)
+    today = pd.Timestamp.today().normalize()
     dates = pd.concat([table["listed"], table["delisted"]]).dropna()
-    day = (
-        pd.Timestamp(when)
-        if when is not None
-        else (pd.Timestamp(dates.max()) if len(dates) else pd.Timestamp.today().normalize())
-    )
+    dates = dates[dates <= today]  # a far-future delisting sentinel is not a day to ask about
+    day = pd.Timestamp(when) if when is not None else (pd.Timestamp(dates.max()) if len(dates) else today)
     bias = None
     if roots:
         if settings is None:
             raise ConfigError("measuring the bias on roots needs settings")
         bias = survivorship_bias(_front_returns(settings, roots), table, lag)
-    return UniverseRun(table, members(table, day), survivors(table, day), bias, day)
+    return UniverseRun(table, members(table, day, lag), survivors(table, day), bias, day)
 
 
 #: Largest lead-lag window (rows) the services accept.

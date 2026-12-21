@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from commodities_quant.errors import ConfigError
+from commodities_quant.vintages import parse_dates, read_table
 
 logger = logging.getLogger(__name__)
 
@@ -37,14 +38,13 @@ def load_universe(source: str | Path | pd.DataFrame, columns: Mapping[str, str] 
 
     Returns:
         Frame sorted by root and listing date; roots upper-cased. Rows without a root, or whose ``delisted`` is on or
-        before ``listed`` (an empty spell), are dropped with a log line.
+        before ``listed`` (an empty spell), or with a date that is given but cannot be read, are dropped with a log
+        line (never read as "always listed" or "still listed").
 
     Raises:
-        ConfigError: If the file does not exist or ``root``, ``listed`` or ``delisted`` is missing.
+        ConfigError: If the file does not exist or is empty, or ``root``, ``listed`` or ``delisted`` is missing.
     """
-    if isinstance(source, str | Path) and not Path(source).is_file():
-        raise ConfigError(f"no such universe file: {source}")
-    frame = pd.read_csv(source) if isinstance(source, str | Path) else source.copy()
+    frame = read_table(source, "universe")
     names = {c: (columns or {}).get(c, c) for c in (*UNIVERSE_COLUMNS, "reason")}
     missing = [names[c] for c in UNIVERSE_COLUMNS if names[c] not in frame.columns]
     if missing:
@@ -53,13 +53,19 @@ def load_universe(source: str | Path | pd.DataFrame, columns: Mapping[str, str] 
     table = pd.DataFrame(
         {
             "root": frame[names["root"]].astype("string").str.strip().str.upper(),
-            "listed": pd.to_datetime(frame[names["listed"]], errors="coerce"),
-            "delisted": pd.to_datetime(frame[names["delisted"]], errors="coerce"),
+            "listed": parse_dates(frame[names["listed"]]),
+            "delisted": parse_dates(frame[names["delisted"]]),
             "reason": reason,
         }
     )
+    unparsable = pd.Series(False, index=table.index)
+    for col in ("listed", "delisted"):  # a given but unreadable date must not become "always listed" / "still listed"
+        given = frame[names[col]].astype("string").str.strip().ne("").fillna(False)
+        unparsable |= given & table[col].isna()
+    if unparsable.any():
+        logger.warning("load_universe: %d row(s) with an unparsable date dropped", int(unparsable.sum()))
     empty = table["delisted"].notna() & table["listed"].notna() & (table["delisted"] <= table["listed"])
-    bad = table["root"].isna() | table["root"].eq("") | empty
+    bad = table["root"].isna() | table["root"].eq("") | empty | unparsable
     if bad.any():
         logger.warning("load_universe: %d row(s) without a root or with an empty spell dropped", int(bad.sum()))
     out = table[~bad].astype({"root": str}).sort_values(["root", "listed"], kind="stable")
@@ -104,10 +110,14 @@ def membership(universe: pd.DataFrame, index: pd.DatetimeIndex, lag: int = 1) ->
 
 
 def members(universe: pd.DataFrame, when: str | pd.Timestamp, lag: int = 0) -> list[str]:
-    """Roots tradable on ``when`` (a listing plus ``lag`` calendar days; the delisting day is already out)."""
+    """Roots tradable on ``when``: listed ``lag`` business days earlier (no holidays); the delisting day is out.
+
+    :func:`membership` counts the sessions of a real index and is the exact one; this is the date query.
+    """
     _need_lag(lag)
     day = pd.Timestamp(when)
-    started = universe["listed"].isna() | (universe["listed"] + pd.Timedelta(days=lag) <= day)
+    first = universe["listed"] + pd.offsets.BDay(0) + pd.offsets.BDay(lag)  # a weekend listing counts from Monday
+    started = universe["listed"].isna() | (first <= day)
     open_ = universe["delisted"].isna() | (universe["delisted"] > day)
     return sorted(universe.loc[started & open_, "root"].unique())
 
@@ -148,9 +158,16 @@ class SurvivorshipBias:
 
 
 def _daily_mean(returns: pd.DataFrame, member: pd.DataFrame) -> pd.Series:
-    """Equal-weight daily return of the members (NaN on a day with no member that has a return)."""
-    r = returns.where(member.reindex_like(returns).fillna(False).astype(bool))
-    return r.mean(axis=1, skipna=True)
+    """Equal-weight daily return of a position held from the close before: the members of the previous session.
+
+    A root delisted on day D was held at the close of D-1, so it earns D's return (the crash on the last day counts);
+    a root first tradable on L earns from L+1. NaN on a day with no member that has a return.
+    """
+    held = member.reindex_like(returns).fillna(False).astype(bool)
+    prev = held.shift(1, fill_value=False)
+    if len(held):
+        prev.iloc[0] = held.iloc[0]  # no earlier session is known: those already listed were held
+    return returns.where(prev).mean(axis=1, skipna=True)
 
 
 def survivorship_bias(returns: pd.DataFrame, universe: pd.DataFrame, lag: int = 1) -> SurvivorshipBias:
@@ -165,8 +182,16 @@ def survivorship_bias(returns: pd.DataFrame, universe: pd.DataFrame, lag: int = 
         :class:`SurvivorshipBias`; with no survivor at the end of ``returns`` the survivor series and the bias are
         NaN with a note and a warning.
     """
-    cols = [c for c in returns.columns if c in set(universe["root"])]
-    r = returns[cols]
+    known = set(universe["root"])
+    named = returns.rename(columns=lambda c: str(c).strip().upper())
+    cols = [c for c in named.columns if c in known]
+    ignored = [str(c) for c in returns.columns if str(c).strip().upper() not in known]
+    if ignored:
+        logger.warning("survivorship_bias: %s not in the universe, ignored", ", ".join(ignored))
+    r = named[cols]
+    if not cols:
+        note = f"{', '.join(ignored) or 'no root'} not in the universe: nothing to measure"
+        return SurvivorshipBias(pd.DataFrame(columns=["pit", "survivor", "bias"], dtype=float), math.nan, note)
     member = membership(universe, pd.DatetimeIndex(r.index), lag)
     pit = _daily_mean(r, member)
     alive = set(survivors(universe, r.index.max())) if len(r) else set()
