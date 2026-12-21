@@ -38,7 +38,9 @@ class BacktestResult:
     held: pd.DataFrame
 
 
-def _run(pos: Any, u: Any, rolled: Any, traded: Any, cost: Any, xp: ModuleType) -> tuple[Any, ...]:
+def _run(
+    pos: Any, u: Any, rolled: Any, traded: Any, cost: Any, xp: ModuleType, roll_days: int = 1, roll_cost: float = 1.0
+) -> tuple[Any, ...]:
     """Daily gross, cost, turnover, held-asset and missing counts.
 
     Args:
@@ -46,19 +48,28 @@ def _run(pos: Any, u: Any, rolled: Any, traded: Any, cost: Any, xp: ModuleType) 
         u: Unit pnl ``(T, N)`` (NaN allowed).
         rolled: Roll mask ``(T, N)``.
         traded: Traded mask ``(T, N)``.
-        cost: Cost per unit traded ``(N,)``.
+        cost: Cost per unit traded, ``(N,)`` or per row ``(T, N)``.
         xp: Array module.
+        roll_days: Rows over which each roll trade is spread, from the roll row on (1 = all on the roll row).
+        roll_cost: Factor on the cost of the roll leg.
 
     Returns:
         ``(gross, cost, turnover, n_assets, n_missing)``, each ``(..., T)``, and ``held`` ``(..., T, N)``.
     """
     zero = xp.zeros_like(pos[..., :1, :])
     held = xp.concatenate([zero, pos[..., :-1, :]], axis=-2)
-    trade = xp.where(rolled, xp.abs(held) + xp.abs(pos), xp.abs(pos - held))
+    plain = xp.where(rolled, 0.0, xp.abs(pos - held))
+    roll = xp.where(rolled, xp.abs(held) + xp.abs(pos), 0.0)
+    if roll_days > 1:  # piece at row s = mean of the roll trades of rows s - roll_days + 1 .. s (causal)
+        total = xp.cumsum(roll, axis=-2)
+        lagged = xp.concatenate([xp.zeros_like(total[..., :roll_days, :]), total[..., :-roll_days, :]], axis=-2)[
+            ..., : total.shape[-2], :
+        ]
+        roll = (total - lagged) / roll_days
     finite = xp.isfinite(u)
     gross = xp.where(finite, held * xp.where(finite, u, 0.0), 0.0).sum(axis=-1)
-    costs = (trade * cost).sum(axis=-1)
-    turnover = trade.sum(axis=-1)
+    costs = (plain * cost + roll * cost * roll_cost).sum(axis=-1)
+    turnover = (plain + roll).sum(axis=-1)
     on = held != 0
     n_assets = on.sum(axis=-1)
     n_missing = (on & ~finite & traded).sum(axis=-1)
@@ -88,7 +99,33 @@ def cost_vector(panel: AssetPanel, costs: Mapping[str, float] | None) -> np.ndar
     return np.array([float(costs.get(a, 0.0)) for a in panel.pnl.columns])
 
 
-def backtest(positions: pd.DataFrame, panel: AssetPanel, costs: Mapping[str, float] | None = None) -> BacktestResult:
+def _cost_array(panel: AssetPanel, costs: Mapping[str, float] | pd.DataFrame | None) -> np.ndarray:
+    """``(N,)`` for a map, ``(T, N)`` for a frame (reindexed to the panel; NaN -> 0 with a warning)."""
+    if not isinstance(costs, pd.DataFrame):
+        return cost_vector(panel, costs)
+    unknown = sorted(set(map(str, costs.columns)) - set(map(str, panel.pnl.columns)))
+    if unknown:
+        raise ConfigError(f"costs for unknown asset(s) {unknown}")
+    frame = costs.reindex(index=panel.pnl.index, columns=panel.pnl.columns).astype(float)
+    arr = frame.to_numpy()
+    n_nan = int(np.isnan(arr).sum())
+    if n_nan:
+        logger.warning("backtest: %d NaN cost cell(s) (missing assets or rows) counted as 0", n_nan)
+    if np.isinf(arr).any() or (arr < 0).any():
+        raise ConfigError("cost must be finite and >= 0 in every cell")
+    arr = np.nan_to_num(arr, nan=0.0)
+    if not (np.isfinite(arr).all() and (arr >= 0).all()):
+        raise ConfigError("cost must be finite and >= 0 in every cell")
+    return arr
+
+
+def backtest(
+    positions: pd.DataFrame,
+    panel: AssetPanel,
+    costs: Mapping[str, float] | pd.DataFrame | None = None,
+    roll_days: int = 1,
+    roll_cost: float = 1.0,
+) -> BacktestResult:
     """Run positions over the panel.
 
     ``held[t] = positions[t-1]``; a position changes only at a close where its market traded (carried otherwise);
@@ -98,18 +135,26 @@ def backtest(positions: pd.DataFrame, panel: AssetPanel, costs: Mapping[str, flo
     Args:
         positions: Date x asset positions decided at each close (reindexed to the panel; missing = flat).
         panel: The assets.
-        costs: Asset -> cost per unit traded, in the asset's unit-pnl units (e.g. ``2e-4`` = 2 bp of notional).
+        costs: Asset -> cost per unit traded, in the asset's unit-pnl units (e.g. ``2e-4`` = 2 bp of notional), or a
+            date x asset frame of such costs (the cost of a trade at the close of ``t`` is the row ``t``; NaN = 0).
+        roll_days: Rows (>= 1) over which each roll trade is spread, starting at the roll row; pieces beyond the
+            last row are not executed. The pnl is untouched; only the costs move when they vary by row.
+        roll_cost: Factor (>= 0) on the cost of the roll leg (a calendar spread costs less than two outrights).
 
     Returns:
         The result.
 
     Raises:
-        ConfigError: On a position or cost for an asset not in the panel, or a bad cost.
+        ConfigError: On a position or cost for an asset not in the panel, a bad cost, ``roll_days < 1`` or
+            ``roll_cost < 0``.
     """
+    if not (float(roll_days).is_integer() and roll_days >= 1 and math.isfinite(roll_cost) and roll_cost >= 0):
+        raise ConfigError(f"need an integer roll_days >= 1 and a finite roll_cost >= 0; got {roll_days}, {roll_cost}")
+    roll_days = int(roll_days)
     unknown = sorted(set(map(str, positions.columns)) - set(map(str, panel.pnl.columns)))
     if unknown:
         raise ConfigError(f"positions for unknown asset(s) {unknown}")
-    cost = cost_vector(panel, costs)
+    cost = _cost_array(panel, costs)
     pos = positions.reindex(index=panel.pnl.index, columns=panel.pnl.columns).astype(float)
     pos = carry_untraded(pos, panel.traded).fillna(0.0)
     gross, cst, turnover, n_assets, n_missing, held = _run(
@@ -119,6 +164,8 @@ def backtest(positions: pd.DataFrame, panel: AssetPanel, costs: Mapping[str, flo
         panel.traded.to_numpy(dtype=bool),
         cost,
         np,
+        roll_days,
+        roll_cost,
     )
     missing = int(n_missing.sum())
     if missing:

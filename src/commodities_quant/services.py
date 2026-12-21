@@ -9,8 +9,11 @@ it. ``start`` / ``end`` slice a result after it is computed on the full history.
 
 from __future__ import annotations
 
+import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
@@ -42,10 +45,12 @@ from commodities_quant.deseasonalize import (
     unobserved_seasonal,
 )
 from commodities_quant.errors import ConfigError, DataNotFoundError, DependencyError
+from commodities_quant.execution import execution_costs, limit_locked, lock_positions
 from commodities_quant.leadlag import CcfResult, GrangerResult, HyResult, cross_correlation, granger, hayashi_yoshida
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
 from commodities_quant.performance import PerformanceStats, performance
+from commodities_quant.portfolio import WEIGHTS, apply_limits, buffer as no_trade_band, portfolio_positions
 from commodities_quant.risk import (
     Book,
     RiskResult,
@@ -56,15 +61,40 @@ from commodities_quant.risk import (
     risk_returns,
     validate_portfolio,
 )
+from commodities_quant.risk_models import (
+    TailRisk,
+    christoffersen_cc,
+    christoffersen_independence,
+    evt_var,
+    fhs_var,
+    historical_tail,
+    kupiec_pof,
+    normal_tail,
+    rolling_var,
+    var_exceptions,
+)
 from commodities_quant.seasonality import seasonal_profile
-from commodities_quant.signals import carry_signal, momentum, seasonal_signal, ts_sign, value, vol_target
+from commodities_quant.signals import (
+    carry_signal,
+    cs_rank,
+    idio_vol,
+    momentum,
+    seasonal_signal,
+    skewness,
+    trend_ensemble,
+    ts_sign,
+    value,
+    vol_target,
+)
 from commodities_quant.spreads import SpreadSpec, spread_series
 from commodities_quant.stats import CointResult, engle_granger
 from commodities_quant.storage import load_frame, load_history
 from commodities_quant.surface import VolSurface, vol_surface
 from commodities_quant.sweep import momentum_sweep, sweep_returns
 from commodities_quant.unitroot import unit_root, verdict
+from commodities_quant.universe import SurvivorshipBias, load_universe, members, survivors, survivorship_bias
 from commodities_quant.validation import ValidationReport, validate_trials
+from commodities_quant.vintages import RevisionStats, as_of, load_vintages, revision_stats
 
 
 @dataclass(frozen=True)
@@ -362,9 +392,19 @@ def seasonal(
 
 # --- backtests and sweeps --------------------------------------------------------------------------------------------
 
-SIGNALS = ("momentum", "carry", "value", "seasonal")
-#: Default window per signal (rows); seasonal has none.
-DEFAULT_LOOKBACK = {"momentum": 252, "value": 1260, "carry": 1, "seasonal": 0}
+SIGNALS = ("momentum", "carry", "value", "seasonal", "skewness", "idio_vol", "trend")
+#: Panel-only factors, positioned by :func:`factor_positions` instead of a sign.
+FACTORS = ("skewness", "idio_vol", "trend")
+#: Default window per signal (rows); seasonal and trend (fixed EWMAC speeds) have none.
+DEFAULT_LOOKBACK = {
+    "momentum": 252,
+    "value": 1260,
+    "carry": 1,
+    "seasonal": 0,
+    "skewness": 252,
+    "idio_vol": 252,
+    "trend": 0,
+}
 
 
 @dataclass(frozen=True)
@@ -461,18 +501,62 @@ def asset_frames(settings: Settings, assets: list[str], depth: int = 1) -> Asset
 def _score(
     name: str, panel: AssetPanel, yields: dict[str, pd.DataFrame], lookback: int, skip: int, by: str, min_years: int
 ) -> pd.DataFrame:
-    if name == "momentum":
-        return momentum(panel, lookback, skip)
-    if name == "value":
-        return value(panel, lookback)
-    if name == "carry":
-        return carry_signal(yields, panel, window=lookback)
-    return seasonal_signal(panel, by=by, min_years=min_years)
+    scores = {
+        "momentum": lambda: momentum(panel, lookback, skip),
+        "value": lambda: value(panel, lookback),
+        "carry": lambda: carry_signal(yields, panel, window=lookback),
+        "seasonal": lambda: seasonal_signal(panel, by=by, min_years=min_years),
+    }
+    return scores[name]()
+
+
+def factor_signal(name: str, panel: AssetPanel, window: int) -> pd.DataFrame:
+    """The sizing-neutral signal of a panel-only factor: ``trend`` the forecast over 10, the others ranked.
+
+    ``skewness`` and ``idio_vol`` are ranked across assets (their scores are never signed: ``idio_vol`` is always
+    ``<= 0``, so a sign rule would be "short everything"); ``trend`` keeps the forecast size (``forecast / 10``).
+
+    Args:
+        name: ``skewness``, ``idio_vol`` or ``trend``.
+        panel: The assets.
+        window: Score window (rows); ignored by ``trend``.
+
+    Returns:
+        Signal frame on the panel.
+    """
+    if name == "trend":
+        return trend_ensemble(panel).forecast / 10.0
+    return cs_rank(skewness(panel, window) if name == "skewness" else idio_vol(panel, window), panel)
+
+
+def factor_positions(name: str, panel: AssetPanel, window: int, target: float, vol_window: int) -> pd.DataFrame:
+    """Vol-targeted positions of a panel-only factor (see :func:`factor_signal`).
+
+    Args:
+        name: ``skewness``, ``idio_vol`` or ``trend``.
+        panel: The assets.
+        window: Score window (rows); ignored by ``trend``.
+        target: Annual volatility per asset.
+        vol_window: Volatility window (rows).
+
+    Returns:
+        Position frame on the panel.
+    """
+    return vol_target(factor_signal(name, panel, window), panel, target=target, window=vol_window)
 
 
 def _costs(panel: AssetPanel, spread_names: frozenset[str], cost_bps: float) -> dict[str, float]:
     """Roots pay ``cost_bps`` of notional per unit traded; spreads 0."""
     return {a: 0.0 if a in spread_names else cost_bps * 1e-4 for a in panel.pnl.columns}
+
+
+def _check_book_options(sizing: str, buffer: float, max_gross: float | None, limit_pct: float | None) -> None:
+    if sizing != "per_asset" and sizing not in WEIGHTS:
+        raise ConfigError(f"unknown sizing {sizing!r}; expected one of per_asset, {', '.join(WEIGHTS)}")
+    if not 0.0 <= buffer < 1.0 or (max_gross is not None and not max_gross > 0):
+        raise ConfigError(f"need 0 <= buffer < 1 (the band) and max_gross > 0; got {buffer}, {max_gross}")
+    if limit_pct is not None and not limit_pct > 0:
+        raise ConfigError(f"limit_pct must be > 0, got {limit_pct}")
 
 
 def backtest_run(
@@ -487,31 +571,50 @@ def backtest_run(
     by: str = "month",
     min_years: int = 3,
     depth: int = 1,
+    sizing: str = "per_asset",
+    cov_window: int = 252,
+    buffer: float = 0.0,
+    max_gross: float | None = None,
+    roll_days: int = 1,
+    roll_cost: float = 1.0,
+    limit_pct: float | None = None,
+    slip_sigma: float = 0.0,
 ) -> BacktestRun:
     """Backtest vol-targeted sign positions of a signal over roots and spreads.
 
     Args:
         settings: Configuration.
-        signal: ``momentum``, ``carry``, ``value`` or ``seasonal``.
+        signal: One of :data:`SIGNALS` (``trend`` is the Carver EWMAC ensemble forecast; ``idio_vol`` needs two roots).
         assets: Roots and/or spread names.
         lookback: Signal window (default: :data:`DEFAULT_LOOKBACK`).
         skip: Momentum: most recent rows left out.
-        target: Annual volatility per asset.
+        target: Annual volatility per asset (``per_asset``) or of the whole book (any other ``sizing``).
         vol_window: Volatility window (rows).
         cost_bps: Cost per unit of notional traded, roots (bp); spreads cost 0.
         by: Seasonal bucket.
         min_years: Seasonal: earlier years required.
         depth: Roll-cycle depth of every series.
+        sizing: ``per_asset`` (each asset to ``target``, split by count) or a :func:`portfolio_positions` method
+            (``equal``, ``inverse_vol``, ``risk_parity``, ``hrp``) that sizes the book to ``target`` using the
+            Ledoit-Wolf covariance of the trailing ``cov_window`` rows.
+        cov_window: Covariance window (rows), for the portfolio sizings.
+        buffer: No-trade band, relative to the target position (0 = off).
+        max_gross: Largest ``sum |position|`` as a multiple of capital (None = no limit).
+        roll_days: Rows over which each roll trade is spread (1 = on the roll row).
+        roll_cost: Factor on the cost of the roll leg (a calendar spread costs less than two outrights).
+        limit_pct: Daily limit of the roots as a return (e.g. 0.07): on a limit-move day the position cannot change.
+        slip_sigma: Slippage per unit traded, as a share of the trailing daily volatility (settlement vs close).
 
     Returns:
         The run (``result`` None when no asset has data).
 
     Raises:
-        ConfigError: If the signal is unknown or a parameter is invalid.
+        ConfigError: If the signal or ``sizing`` is unknown or a parameter is invalid.
     """
     name = signal.strip().lower()
     if name not in SIGNALS:
         raise ConfigError(f"unknown signal {signal!r}; expected one of {', '.join(SIGNALS)}")
+    _check_book_options(sizing, buffer, max_gross, limit_pct)
     data = asset_frames(settings, assets, depth)
     if not data.frames:
         return BacktestRun(None, None, [], data.skipped)
@@ -519,9 +622,25 @@ def backtest_run(
     if panel.pnl.empty:  # series exist but no row has a price (e.g. a depth beyond the stored contracts)
         return BacktestRun(None, None, [], data.skipped)
     window = lookback if lookback is not None else DEFAULT_LOOKBACK[name]
-    score = _score(name, panel, data.yields, window, skip, by, min_years)
-    positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
-    result = backtest(positions, panel, _costs(panel, data.spread_names, cost_bps))
+    score = None if name in FACTORS else _score(name, panel, data.yields, window, skip, by, min_years)
+    if sizing != "per_asset":
+        sig = factor_signal(name, panel, window) if score is None else ts_sign(score)
+        positions = portfolio_positions(sig, panel, sizing, target, cov_window)
+    elif score is None:
+        positions = factor_positions(name, panel, window, target, vol_window)
+    else:
+        positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
+    if buffer > 0:
+        positions = no_trade_band(positions, buffer)
+    if max_gross is not None:
+        positions = apply_limits(positions, panel, max_gross=max_gross)
+    costs: Any = _costs(panel, data.spread_names, cost_bps)
+    if slip_sigma:
+        costs = execution_costs(panel, costs, slip_sigma=slip_sigma)
+    if limit_pct is not None:
+        roots = {a: limit_pct for a in panel.pnl.columns if a not in data.spread_names}
+        positions = lock_positions(positions, limit_locked(panel, roots), panel.traded)
+    result = backtest(positions, panel, costs, roll_days=roll_days, roll_cost=roll_cost)
     return BacktestRun(result, performance(result), list(map(str, panel.pnl.columns)), data.skipped)
 
 
@@ -664,6 +783,19 @@ def surface_from_quotes(settings: Settings, quotes: pd.DataFrame, rate: float = 
     return vol_surface(quotes_with_vols(settings, quotes, rate=rate))
 
 
+logger = logging.getLogger(__name__)
+
+TAIL_METHODS: dict[str, tuple[str, ...]] = {
+    "all": ("historical", "normal", "fhs", "evt"),
+    "historical": ("historical",),
+    "normal": ("normal",),
+    "fhs": ("fhs",),
+    "evt": ("evt",),
+}
+#: Returns of every rolling estimate in the tail-risk backtest.
+TAIL_BACKTEST_WINDOW = 250
+#: Largest absolute weight of :func:`tail_risk_run` (a fraction of capital; leverage beyond this is a typo).
+MAX_TAIL_WEIGHT = 1e6
 RISK_METHODS: dict[str, tuple[str, ...]] = {
     "all": ("historical", "parametric", "mc"),
     "historical": ("historical",),
@@ -758,6 +890,236 @@ def risk_run(
                                       device=device),
     }  # fmt: skip
     return RiskRun(the_book, [run[m]() for m in RISK_METHODS[choice]], when)
+
+
+@dataclass(frozen=True)
+class TailRiskRun:
+    """Tail-risk VaR and ES of a weighted portfolio of roots, with the coverage tests of its rolling VaR.
+
+    Attributes:
+        results: One :class:`~commodities_quant.risk_models.TailRisk` per method (NaN with a note when not computable).
+        backtests: Method -> ``n``, ``exceptions``, ``expected``, ``kupiec_p``, ``independence_p``, ``cc_p`` of the
+            one-day rolling VaR (methods with a rolling form only; empty when the history is too short).
+        weights: Weight of each root (fraction of capital).
+        as_of: Last return date (None when no date has a return for every root).
+        n_returns: Common return dates used.
+    """
+
+    results: list[TailRisk]
+    backtests: dict[str, dict[str, float]]
+    weights: dict[str, float]
+    as_of: pd.Timestamp | None
+    n_returns: int
+
+
+def _evt_threshold(level: float) -> float:
+    return 0.95 if level > 0.96 else max(level * 0.9, 0.01)
+
+
+def _evt(port: pd.Series, level: float, horizon: int) -> TailRisk:
+    if level <= 0.5:  # a peaks-over-threshold tail needs the level above the median
+        note = "evt needs a level above 0.5"
+        logger.warning("evt: %s", note)
+        return TailRisk("evt", level, horizon, math.nan, math.nan, 0, math.nan, note)
+    return evt_var(port, level, _evt_threshold(level), horizon)
+
+
+def _tail_backtest(port: pd.Series, method: str, level: float) -> dict[str, float]:
+    """Coverage and independence tests of the one-day rolling VaR of ``method`` (empty when too short)."""
+    w = TAIL_BACKTEST_WINDOW
+    if len(port) < w + 30:
+        logger.warning("tail_risk_run: %d returns, need %d to backtest %s", len(port), w + 30, method)
+        return {}
+    var = rolling_var(port, method, level, window=w, refit=63)
+    ex = var_exceptions(port, var).to_numpy()[w:][np.isfinite(var.to_numpy(dtype=float)[w:])]  # days with a VaR only
+    if ex.size == 0:
+        logger.warning("tail_risk_run: %s gave no VaR to backtest", method)
+        return {}
+    pof, ind, cc = kupiec_pof(ex, level), christoffersen_independence(ex), christoffersen_cc(ex, level)
+    return {"n": float(pof.n), "exceptions": float(pof.exceptions), "expected": pof.n * (1.0 - level),
+            "kupiec_p": pof.pvalue, "independence_p": ind.pvalue, "cc_p": cc.pvalue}  # fmt: skip
+
+
+def tail_risk_run(
+    settings: Settings,
+    roots: list[str],
+    weights: Mapping[str, float] | None = None,
+    methods: str = "all",
+    level: float = 0.99,
+    horizon: int = 1,
+    window: int = 1000,
+    sims: int = 10_000,
+    seed: int = 0,
+    backtest: bool = True,
+) -> TailRiskRun:
+    """Tail-risk VaR and ES of a weighted portfolio of roots on their stored front continuous returns.
+
+    The portfolio return is the weighted sum of the roots' daily log returns on the dates where every root has one.
+    Each method gives the ``horizon``-day figure; the backtest is always the one-day rolling VaR (250-return
+    windows) tested for coverage (Kupiec) and independence (Christoffersen).
+
+    Args:
+        settings: Configuration.
+        roots: Roots (at least one; each needs a stored history, else ``DataNotFoundError``).
+        weights: Root -> fraction of capital; None = equal weights.
+        methods: ``all``, ``historical``, ``normal``, ``fhs`` or ``evt``.
+        level: Confidence level in (0, 1).
+        horizon: Days (>= 1).
+        window: Latest common return dates used (>= 2).
+        sims: Simulated paths of the ``fhs`` method (>= 1).
+        seed: Seed of the ``fhs`` simulation.
+        backtest: Also test the rolling VaR of the methods that have one.
+
+    Returns:
+        The run; a method that cannot be computed is NaN with a note, never an exception.
+
+    Raises:
+        ConfigError: On no roots, an unknown method or weight root, non-finite, huge or all-zero weights, or a bad
+            level, horizon, window or sims.
+    """
+    choice = methods.strip().lower()
+    if choice not in TAIL_METHODS:
+        raise ConfigError(f"unknown method {methods!r}; expected one of {', '.join(TAIL_METHODS)}")
+    if not roots:
+        raise ConfigError("need at least one root")
+    if not 0.0 < level < 1.0:
+        raise ConfigError(f"level must be in (0, 1), got {level}")
+    if horizon < 1 or window < 2 or sims < 1:
+        raise ConfigError(f"need horizon >= 1, window >= 2 and sims >= 1; got {horizon}, {window}, {sims}")
+    frames = {}
+    for root in dict.fromkeys(roots):
+        spec = settings.spec(root)
+        frames[spec.root] = continuous_series(stored_history(settings, spec.root), spec)
+    names = list(frames)
+    given = {k.strip().upper(): float(v) for k, v in (weights or {}).items()}
+    unknown = [k for k in given if k not in frames]
+    if unknown:
+        raise ConfigError(f"weights for unknown root(s): {', '.join(unknown)}")
+    w = {n: given.get(n, 0.0) if weights else 1.0 / len(names) for n in names}
+    if any(not math.isfinite(v) or abs(v) > MAX_TAIL_WEIGHT for v in w.values()):
+        raise ConfigError(f"weights must be finite and at most {MAX_TAIL_WEIGHT:g} in absolute value")
+    active = [n for n in names if abs(w[n]) > 0.0]  # a root with no weight must not restrict the dates
+    if not active:
+        raise ConfigError("the weights are all zero")
+    returns = risk_returns({n: frames[n] for n in active}, pd.Timestamp.max.normalize(), window=window)
+    wanted = TAIL_METHODS[choice]
+    if returns.empty:
+        note = "no date on which every root has a return"
+        nan = [TailRisk(m, level, horizon, math.nan, math.nan, 0, math.nan, note) for m in wanted]
+        return TailRiskRun(nan, {}, w, None, 0)
+    port = pd.Series(returns.to_numpy() @ np.array([w[n] for n in active]), index=returns.index)
+    run = {
+        "historical": lambda: historical_tail(port, level, horizon),
+        "normal": lambda: normal_tail(port, level, horizon),
+        "fhs": lambda: fhs_var(port, level, horizon, sims, seed),
+        "evt": lambda: _evt(port, level, horizon),
+    }
+    results = [run[m]() for m in wanted]
+    tests = {m: _tail_backtest(port, m, level) for m in wanted if backtest and m != "evt"}
+    return TailRiskRun(results, {m: t for m, t in tests.items() if t}, w, pd.Timestamp(port.index.max()), len(port))
+
+
+@dataclass(frozen=True)
+class VintageRun:
+    """A vintage table read as of one day.
+
+    Attributes:
+        vintages: The table (``observed``, ``vintage``, ``value``).
+        known: Value of each observation as known on ``when`` (empty before the first vintage).
+        stats: How much the series is revised after its first release.
+        when: The day (default: the latest vintage); None for an empty table.
+    """
+
+    vintages: pd.DataFrame
+    known: pd.Series
+    stats: RevisionStats
+    when: pd.Timestamp | None
+
+
+def vintage_run(
+    source: str | Path | pd.DataFrame, when: str | None = None, columns: Mapping[str, str] | None = None
+) -> VintageRun:
+    """Read a vintage file as of ``when`` and measure its revisions.
+
+    Args:
+        source: CSV path or frame with one row per publication of one observation.
+        when: The day to read it as of; None = the latest vintage.
+        columns: Our column name (``observed``, ``vintage``, ``value``) -> the file's name.
+
+    Returns:
+        The run (``ConfigError`` on a missing file or column).
+    """
+    table = load_vintages(source, columns)
+    day = pd.Timestamp(when) if when is not None else (pd.Timestamp(table["vintage"].max()) if len(table) else None)
+    known = as_of(table, day) if day is not None else pd.Series(dtype=float, name="value")
+    return VintageRun(table, known, revision_stats(table), day)
+
+
+@dataclass(frozen=True)
+class UniverseRun:
+    """A universe table read as of one day, with the survivorship bias on stored roots when asked.
+
+    Attributes:
+        universe: The table.
+        members: Roots tradable on ``when``.
+        survivors: Roots still listed on ``when``.
+        bias: Equal-weight return of the point-in-time members against the survivors (None without ``roots``).
+        when: The day (default: the latest date in the table).
+    """
+
+    universe: pd.DataFrame
+    members: list[str]
+    survivors: list[str]
+    bias: SurvivorshipBias | None
+    when: pd.Timestamp
+
+
+def _front_returns(settings: Settings, roots: list[str]) -> pd.DataFrame:
+    """Daily log returns of each root's front continuous series on the union of dates (NaN where missing)."""
+    cols: dict[str, pd.Series] = {}
+    for root in dict.fromkeys(roots):
+        spec = settings.spec(root)
+        frame = continuous_series(stored_history(settings, spec.root), spec)
+        last = pd.Series(frame["ret"].to_numpy(dtype=float), index=pd.DatetimeIndex(frame["base_date"]))
+        last = last.groupby(level=0).last()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            cols[spec.root] = pd.Series(np.log1p(last.to_numpy()), index=last.index)
+    table = pd.concat(cols, axis=1).sort_index()
+    return table.where(np.isfinite(table))
+
+
+def universe_run(
+    source: str | Path | pd.DataFrame,
+    settings: Settings | None = None,
+    roots: list[str] | None = None,
+    when: str | None = None,
+    lag: int = 1,
+    columns: Mapping[str, str] | None = None,
+) -> UniverseRun:
+    """Read a universe file as of ``when``; with ``roots``, measure the survivorship bias on their stored histories.
+
+    Args:
+        source: CSV path or frame with one row per listing spell (``root``, ``listed``, ``delisted``).
+        settings: Configuration (needed for ``roots``).
+        roots: Stored roots whose front returns measure the bias; None skips it.
+        when: The day; None = the latest date in the table up to today.
+        lag: Sessions between a listing and the first tradable day in the bias measure.
+        columns: Our column name -> the file's name.
+
+    Returns:
+        The run (``ConfigError`` on a missing file or column, a negative ``lag``, or ``roots`` without ``settings``).
+    """
+    table = load_universe(source, columns)
+    today = pd.Timestamp.today().normalize()
+    dates = pd.concat([table["listed"], table["delisted"]]).dropna()
+    dates = dates[dates <= today]  # a far-future delisting sentinel is not a day to ask about
+    day = pd.Timestamp(when) if when is not None else (pd.Timestamp(dates.max()) if len(dates) else today)
+    bias = None
+    if roots:
+        if settings is None:
+            raise ConfigError("measuring the bias on roots needs settings")
+        bias = survivorship_bias(_front_returns(settings, roots), table, lag)
+    return UniverseRun(table, members(table, day, lag), survivors(table, day), bias, day)
 
 
 #: Largest lead-lag window (rows) the services accept.

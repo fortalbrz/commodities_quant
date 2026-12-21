@@ -29,7 +29,38 @@ written.
   `backtest / sweep`; notebook 04.
   Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
-- [x] **M8 — Validation of backtests** (`feat/validation`, release 0.1.1): deflated Sharpe, p-value adjusters and the
+- [x] **M14 — Point-in-time revisions and a survivorship-aware universe** (`feat/infrastructure`, release 1.1.2): vintage
+  tables (`as_of`, `pit_series`, look-ahead gap, revision bias), universe membership and survivorship bias;
+  `vintage_run`, `universe_run`, commands `vintages` and `universe`; notebook 16. Paid providers, the order layer and
+  longer seed data are not done. Spec: [infrastructure](superpowers/specs/2026-12-20-infrastructure-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-infrastructure.md).
+- [x] **M13 — Tail-risk models** (`feat/risk-models`, release 1.1.2): GARCH and filtered simulation, EVT, Kupiec /
+  Christoffersen, stress windows and shocks, risk contributions and factor attribution; `tail_risk_run`, `tail-risk`,
+  `POST /v1/risk/tail`; notebook 15. Student-t and multivariate GARCH are not done.
+  Spec: [risk models](superpowers/specs/2026-12-20-risk-models-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-risk-models.md).
+- [x] **M12 — Option models** (`feat/options-models`, release 1.1.2): Bachelier, BAW + tree, SVI with arbitrage
+  checks, hedged P&L attribution, variance premium; `model` on the price route; notebook 14. SABR and
+  Bjerksund-Stensland are not done (SVI and BAW cover the use).
+  Spec: [options models](superpowers/specs/2026-12-20-options-models-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-options-models.md).
+- [x] **M11 — Execution realism** (`feat/execution-costs`, release 1.1.2): liquidity-aware cost frame with slippage,
+  roll spreading and roll cost, limit-move locks, FX conversion; `backtest` accepts `roll_days`, `roll_cost`,
+  `limit_pct`, `slip_sigma`; notebook 13.
+  Spec: [execution](superpowers/specs/2026-12-20-execution-costs-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-execution-costs.md).
+- [x] **M10 — Portfolio construction** (`feat/portfolio`, release 1.1.2): Ledoit-Wolf covariance, inverse-vol / risk
+  parity / HRP weights, book-level volatility targeting, no-trade bands, gross / margin limits, square-root impact
+  and capacity; `backtest` accepts `sizing`, `cov_window`, `buffer`, `max_gross`; notebook 12.
+  Spec: [portfolio](superpowers/specs/2026-12-20-portfolio-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-portfolio.md).
+- [x] **M9 — Commodity-specific signals** (`feat/commodity-signals`, release 1.1.2): curve factors and basis-momentum,
+  skewness / idiosyncratic volatility, Carver trend ensemble, HMM and CUSUM regimes, ridge signal with purged
+  walk-forward, COT / fundamentals / weather with the release-date rule; `backtest` accepts `skewness`, `idio_vol`,
+  `trend`; notebook 11.
+  Spec: [signals](superpowers/specs/2026-12-20-commodity-signals-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-commodity-signals.md).
+- [x] **M8 — Validation of backtests** (`feat/validation`, release 1.1.2): deflated Sharpe, p-value adjusters and the
   Harvey-Liu-Zhu haircut, White Reality Check and Hansen SPA, probability of backtest overfitting (CSCV), stationary
   bootstrap intervals, purged and embargoed K-fold and walk-forward splits, `validate_trials` with a verdict;
   `sweep_returns`, service `validate_run`, CLI `validate`, API `POST /v1/validate`.

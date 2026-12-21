@@ -381,9 +381,11 @@ SIGNALS = services.SIGNALS
 
 @app.command("backtest", rich_help_panel=RESEARCH)
 def backtest_command(
-    signal: Annotated[str, typer.Argument(help="momentum | carry | value | seasonal")],
+    signal: Annotated[str, typer.Argument(help="momentum | carry | value | seasonal | skewness | idio_vol | trend")],
     assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names.")],
-    lookback: Annotated[int | None, typer.Option(help="Window (default: momentum 252, value 1260, carry 1).")] = None,
+    lookback: Annotated[
+        int | None, typer.Option(help="Window (default: momentum, skewness, idio_vol 252; value 1260; carry 1).")
+    ] = None,
     skip: Annotated[int, typer.Option(help="Momentum: most recent rows left out.")] = 21,
     target: Annotated[float, typer.Option(help="Annual volatility per asset.")] = 0.10,
     vol_window: Annotated[int, typer.Option(help="Volatility window (rows).")] = 60,
@@ -391,6 +393,18 @@ def backtest_command(
     by: Annotated[str, typer.Option(help="Seasonal bucket: month | week | dayofyear.")] = "month",
     min_years: Annotated[int, typer.Option(help="Seasonal: earlier years required.")] = 3,
     depth: Annotated[int, typer.Option(help="Roll-cycle depth of every series.")] = 1,
+    sizing: Annotated[
+        str, typer.Option(help="per_asset | equal | inverse_vol | risk_parity | hrp (all but per_asset size the book).")
+    ] = "per_asset",
+    cov_window: Annotated[int, typer.Option(help="Covariance window (rows) of the portfolio sizings.")] = 252,
+    buffer: Annotated[float, typer.Option(help="No-trade band, relative to the target position (0 = off).")] = 0.0,
+    max_gross: Annotated[float | None, typer.Option(help="Largest sum |position| (multiple of capital).")] = None,
+    roll_days: Annotated[int, typer.Option(help="Rows over which each roll trade is spread (1 = at once).")] = 1,
+    roll_cost: Annotated[float, typer.Option(help="Factor on the cost of the roll leg (calendar spread < 1).")] = 1.0,
+    limit_pct: Annotated[
+        float | None, typer.Option(help="Daily limit of the roots (return): no fills on limit days.")
+    ] = None,
+    slip_sigma: Annotated[float, typer.Option(help="Slippage per unit traded, in daily volatilities.")] = 0.0,
     config: Config = None,
     output: Output = None,
 ) -> None:
@@ -405,7 +419,9 @@ def backtest_command(
         with _ui.status(f"backtesting {name} on {', '.join(assets)}"):
             run = services.backtest_run(
                 settings, name, assets, lookback=lookback, skip=skip, target=target, vol_window=vol_window,
-                cost_bps=cost_bps, by=by, min_years=min_years, depth=depth,
+                cost_bps=cost_bps, by=by, min_years=min_years, depth=depth, sizing=sizing, cov_window=cov_window,
+                buffer=buffer, max_gross=max_gross, roll_days=roll_days, roll_cost=roll_cost,
+                limit_pct=limit_pct, slip_sigma=slip_sigma,
             )  # fmt: skip
     except ContractError as exc:
         _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
@@ -889,6 +905,131 @@ def risk_command(
             _ui.warn(f"{res.method}: {res.note}")
     if all(res.note for res in results):
         raise typer.Exit(1)
+
+
+def _weights(text: str | None) -> dict[str, float] | None:
+    """``ZS=0.7,ZC=0.3`` -> ``{"ZS": 0.7, "ZC": 0.3}`` (None for no text)."""
+    if text is None:
+        return None
+    try:
+        return {k.strip().upper(): float(v) for k, v in (item.split("=") for item in text.split(",") if item.strip())}
+    except ValueError:
+        _fail(f"--weights must look like ZS=0.7,ZC=0.3, got {text!r}")
+
+
+@app.command("tail-risk", rich_help_panel=RISK)
+def tail_risk_command(
+    roots: Annotated[list[str], typer.Argument(help="Roots of the portfolio (e.g. ZS ZC CL).")],
+    method: Annotated[str, typer.Option(help="all | historical | normal | fhs | evt")] = "all",
+    level: Annotated[float, typer.Option(help="Confidence level.")] = 0.99,
+    horizon: Annotated[int, typer.Option(help="Days.")] = 1,
+    window: Annotated[int, typer.Option(help="Latest common return dates used.")] = 1000,
+    weights: Annotated[
+        str | None, typer.Option(help="Fractions of capital, e.g. ZS=0.7,ZC=0.3 (default: equal).")
+    ] = None,
+    sims: Annotated[int, typer.Option(help="Simulated paths of the fhs method.")] = 10_000,
+    seed: Annotated[int, typer.Option(help="Seed of the fhs simulation.")] = 0,
+    backtest: Annotated[bool, typer.Option("--backtest/--no-backtest", help="Test the rolling VaR.")] = True,
+    config: Config = None,
+) -> None:
+    """Tail-risk VaR and ES (historical, normal, filtered simulation, extreme value) of a weighted portfolio."""
+    settings = _settings(config)
+    for root in roots:
+        if root.strip().upper() not in settings.instruments:
+            _fail(f"unknown root {root!r} (see `instruments`)")
+    try:
+        with _data(settings.data_dir / "curves"), _ui.status("fitting the tail models"):
+            run = services.tail_risk_run(
+                settings, roots, _weights(weights), methods=method, level=level, horizon=horizon, window=window,
+                sims=sims, seed=seed, backtest=backtest,
+            )  # fmt: skip
+    except ConfigError as exc:
+        _fail(str(exc))
+    if run.as_of is None:
+        _ui.problem(run.results[0].note)
+        raise typer.Exit(1)
+    _ui.info(
+        f"{', '.join(run.weights)} as of {run.as_of.date()}, {run.n_returns} return dates, "
+        f"level {level}, horizon {horizon}"
+    )
+    table = pd.DataFrame({
+        "method": [r.method for r in run.results],
+        "VaR": ["nan" if r.note else f"{r.var:.2%}" for r in run.results],
+        "ES": ["nan" if r.note or r.es != r.es else f"{r.es:.2%}" for r in run.results],
+        "n": [r.n for r in run.results],
+    })  # fmt: skip
+    _ui.show(_ui.table(table, title="Tail risk (fraction of capital)"))
+    for res in run.results:
+        if res.note:
+            _ui.warn(f"{res.method}: {res.note}")
+    if run.backtests:
+        bt = pd.DataFrame({
+            "method": list(run.backtests),
+            "exceptions": [
+                f"{v['exceptions']:.0f} of {v['n']:.0f} (expected {v['expected']:.1f})" for v in run.backtests.values()
+            ],
+            "Kupiec p": [f"{v['kupiec_p']:.3f}" for v in run.backtests.values()],
+            "independence p": [f"{v['independence_p']:.3f}" for v in run.backtests.values()],
+        })  # fmt: skip
+        _ui.show(_ui.table(bt, title="One-day rolling VaR backtest (a small p rejects the model)"))
+    if all(res.note for res in run.results):
+        raise typer.Exit(1)
+
+
+@app.command("vintages", rich_help_panel=DATA)
+def vintages_command(
+    file: Annotated[Path, typer.Argument(help="CSV with observed, vintage, value (one row per publication).")],
+    as_of: Annotated[str | None, typer.Option("--as-of", help="Read as known on this day (default: latest).")] = None,
+) -> None:
+    """Read a revised series point in time and measure how much it is revised after the first release."""
+    try:
+        run = services.vintage_run(file, when=as_of)
+    except (ConfigError, ValueError) as exc:
+        _fail(str(exc))
+    if run.when is None:
+        _ui.problem("the file has no usable row")
+        raise typer.Exit(1)
+    known = run.known.rename("value").rename_axis("observed").reset_index()
+    _ui.show(_ui.table(known.tail(12), title=f"Latest observations known on {run.when.date()}"))
+    s = run.stats
+    if s.n:
+        _ui.info(
+            f"revisions: {s.n} observation(s) re-published; mean {s.mean:+.4g}, up {s.up_share:.0%}, "
+            f"t = {s.t_stat:.2f} (a large |t| means the first estimates are biased)"
+        )
+    else:
+        _ui.info("no observation was re-published: nothing is revised")
+
+
+@app.command("universe", rich_help_panel=DATA)
+def universe_command(
+    file: Annotated[Path, typer.Argument(help="CSV with root, listed, delisted (one row per listing spell).")],
+    as_of: Annotated[str | None, typer.Option("--as-of", help="Day (default: latest date in the file).")] = None,
+    roots: Annotated[list[str] | None, typer.Option("--roots", help="Stored roots to measure the bias on.")] = None,
+    lag: Annotated[int, typer.Option(help="Sessions between a listing and the first tradable day.")] = 1,
+    config: Config = None,
+) -> None:
+    """List who was tradable on a day and, with --roots, how much a survivors-only study overstates returns."""
+    settings = _settings(config) if roots else None
+    try:
+        with _data(settings.data_dir / "curves") if settings else contextlib.nullcontext():
+            run = services.universe_run(file, settings, roots, when=as_of, lag=lag)
+    except (ConfigError, ValueError) as exc:
+        _fail(str(exc))
+    _ui.info(
+        f"{run.when.date()}: {len(run.members)} tradable ({', '.join(run.members)}); "
+        f"still listed: {', '.join(run.survivors)}"
+    )
+    if run.bias is not None:
+        _ui.show(
+            _ui.table(
+                run.bias.table.rename_axis("year").reset_index(), title="Equal-weight return by year (sum of daily)"
+            )
+        )
+        _ui.info(
+            f"mean survivorship bias {run.bias.mean_bias:+.2%} a year"
+            + (f" ({run.bias.note})" if run.bias.note else "")
+        )
 
 
 @app.command("serve", rich_help_panel=SERVER)

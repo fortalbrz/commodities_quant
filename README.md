@@ -7,7 +7,10 @@
 > Machine-readable docs for LLMs and agents: [`llms.txt`](llms.txt), [`llms-full.txt`](llms-full.txt),
 > [`AGENTS.md`](AGENTS.md).
 
-*Status*: **alpha, 0.1.1**  ([changelog](CHANGELOG.md), [roadmap](docs/roadmap.md)). 
+**New here? Read the [SDK quick start](sdk_quick_start.md)**: every service with its context, the math behind it,
+runnable code and figures. What changed lately is in [What's new](#whats-new).
+
+*Status*: **alpha, 1.1.2**  ([changelog](CHANGELOG.md), [roadmap](docs/roadmap.md)). 
 
 - Futures curves for any listed product from free sources (Yahoo, B3), 
 - A generic constant-position backfill, roll schedules, tradable continuous
@@ -20,7 +23,14 @@ series, roll yield, spreads with unit conversion (crush, crack, FOB premium, cal
 - Black-76 options with implied vols and surfaces, 
 - VaR / ES of futures-and-options books, 
 - Lead-lag, unit-root and cointegration statistics (Johansen with bootstrap p-values, efficient hedge ratios), 
-- Seasonalization of series and of whole futures curves (a premium per delivery month)
+- Seasonalization of series and of whole futures curves (a premium per delivery month),
+- Strategy validation (deflated Sharpe, Reality Check / SPA, PBO, bootstrap intervals, purged splits),
+- Commodity signals (curve factors, basis-momentum, Carver trend, HMM / CUSUM regimes, ridge, COT / fundamentals / weather),
+- Portfolio construction (Ledoit-Wolf, risk parity, HRP, a book-level volatility target, no-trade bands, limits, capacity),
+- Execution realism (liquidity-aware costs, roll spreading, limit-locked days, BRL / USD),
+- Option models (Bachelier, American puts, SVI smiles, delta-hedged P&L, variance risk premium),
+- Tail risk (GARCH filtered simulation, generalised Pareto tails, VaR backtests, stress, risk contributions),
+- Data infrastructure (point-in-time vintages of revised data, a survivorship-aware universe),
 - CLI and a local HTTP API. 
 
 ![SB futures curve at several base dates](docs/img/zs-futures-curve-at-several-base-dates.png)
@@ -33,19 +43,97 @@ series, roll yield, spreads with unit conversion (crush, crack, FOB premium, cal
 
 ![walkthrough](docs/img/walkthrough_diagram.jpeg)
 
-Walkthroughs:
- - [01 - data layer](notebooks/01_data_layer.ipynb)
- - [02 - rolls and carry](notebooks/02_rolls_and_carry.ipynb)
- - [03 - spreads_and_seasonality](notebooks/03_spreads_and_seasonality.ipynb)
- - [04 - signals_and_backtest](notebooks/04_signals_and_backtest.ipynb)
- - [05 - options_and_risk](notebooks/05_options_and_risk.ipynb) 
- - [06 - http_api](notebooks/06_http_api.ipynb)
- - [07 - relationships](notebooks/07_relationships.ipynb)
- - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb)
+Walkthroughs (all run offline on the shipped seed data; `make nb-NN` rebuilds one, `make notebooks` all):
+ - [01 - data layer](notebooks/01_data_layer.ipynb): instruments as metadata, free providers, Parquet storage, curves and the constant-position backfill
+ - [02 - rolls and carry](notebooks/02_rolls_and_carry.ipynb): when to roll, the held contract, tradable continuous series and the roll yield
+ - [03 - spreads_and_seasonality](notebooks/03_spreads_and_seasonality.ipynb): units, spreads as metadata (crush, crack, FOB premium, calendar), seasonality without look-ahead and mean-reversion tests
+ - [04 - signals_and_backtest](notebooks/04_signals_and_backtest.ipynb): carry / momentum / value / seasonal signals, positions, the point-in-time backtest with roll costs and GPU-batched sweeps
+ - [05 - options_and_risk](notebooks/05_options_and_risk.ipynb): Black-76 prices, Greeks and implied vols, vol surfaces with arbitrage checks, VaR / ES of a futures-and-options book
+ - [06 - http_api](notebooks/06_http_api.ipynb): the local HTTP API (`serve`, `create_app`): every route calls the same service as the command line
+ - [07 - relationships](notebooks/07_relationships.ipynb): lead-lag and Granger, unit roots, cointegration (Johansen, hedge ratios)
+ - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb): a seasonal of a series in calendar time and a premium per delivery month across the whole curve
  - [09 - gallery](notebooks/09_gallery.ipynb): sample charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
  - [10 - validation](notebooks/10_validation.ipynb): is the best backtest more than luck? deflated Sharpe, multiple-testing, Reality Check / SPA, PBO, bootstrap intervals, purged splits (`make nb-10`)
+ - [11 - commodity signals](notebooks/11_commodity_signals.ipynb): curve factors and basis-momentum, skewness / idiosyncratic volatility, a Carver trend ensemble, HMM and CUSUM regimes, a ridge signal with purged walk-forward, COT / fundamentals / weather with the release-date rule (`make nb-11`)
+ - [12 - portfolio](notebooks/12_portfolio.ipynb): Ledoit-Wolf covariance, equal / inverse-vol / risk-parity / HRP weights, a book that holds its volatility target, no-trade bands, gross and margin limits, capacity under square-root impact (`make nb-12`)
+ - [13 - execution](notebooks/13_execution.ipynb): costs that follow liquidity, flat against liquidity-aware by signal speed, spreading the roll, limit-locked days, BRL against USD (`make nb-13`)
+ - [14 - option models](notebooks/14_option_models.ipynb): Bachelier for negative prices, American puts (Barone-Adesi-Whaley against a tree), SVI smiles with butterfly and calendar checks, delta-hedged P&L attribution, the variance risk premium (`make nb-14`)
+ - [15 - risk models](notebooks/15_risk_models.ipynb): a VaR that follows the volatility (GARCH filtered simulation), Kupiec and Christoffersen backtests, the generalised Pareto tail, stress windows and shocks, risk contributions and factor attribution (`make nb-15`)
+ - [16 - data infrastructure](notebooks/16_infrastructure.ipynb): revised fundamentals read point in time (vintages, look-ahead gap, revision bias) and a survivorship-aware universe (who was tradable when, what survivors-only hides) (`make nb-16`)
 
  
+## What's new
+
+Seven feature sets were added after the first release. Each is a library module (arrays in, arrays out, no I/O), a
+notebook with figures, and, where it fits, a service shared by the CLI and the HTTP API. The
+[SDK quick start](sdk_quick_start.md) has a section with the theory and runnable code for each.
+
+### Validation: is the best backtest more than luck? ([notebook 10](notebooks/10_validation.ipynb))
+
+`commodities_quant.validation`, `services.validate_run`, `commodities-quant validate`, `POST /v1/validate`. The best of
+a grid of backtests is mostly selection luck. The module computes the probabilistic and **deflated Sharpe ratio**
+(the Sharpe the best of N tries reaches on noise), White's **Reality Check** and Hansen's **SPA**, the **probability of
+backtest overfitting** (PBO), stationary **bootstrap** intervals and **purged k-fold / walk-forward** splits, and returns
+a verdict (`robust`, `overfit`, `inconclusive`). The best of 58 momentum combinations on pure noise reaches Sharpe 0.57.
+
+![The best of 58 combinations on noise and with a real trend](docs/img/validation_noise_vs_trend.png)
+
+### Commodity signals, regimes, ML and exogenous data ([notebook 11](notebooks/11_commodity_signals.ipynb))
+
+`signals` (curve slope / curvature / whole-curve carry, basis-momentum, skewness, idiosyncratic volatility, a Carver
+EWMAC **trend ensemble**), `regime` (a forward-filtered Gaussian **HMM** and **CUSUM**, no look-ahead), `ml` (a purged
+walk-forward **ridge** signal scored by its out-of-sample information coefficient) and `exogenous` (CFTC **COT**
+positioning, stocks-to-use, report surprises, degree days, ENSO; every number is usable from its **release date**, not
+the date it describes). `skewness`, `idio_vol` and `trend` are also `backtest` signals.
+
+![Three curve factors per root](docs/img/signals_curve_factors.png)
+
+### Portfolio construction ([notebook 12](notebooks/12_portfolio.ipynb))
+
+`portfolio`: **Ledoit-Wolf** shrinkage, inverse-vol, **risk parity** and **hierarchical risk parity** weights, a
+**book-level volatility target** that follows the correlations, **no-trade bands**, gross and margin limits, and
+**capacity** under square-root market impact. `backtest_run(sizing="risk_parity" | "hrp", buffer=, max_gross=)`, with the same options on the `backtest` command and
+route.
+
+![Risk parity and HRP](docs/img/portfolio_risk_parity_hrp.png)
+
+### Execution realism ([notebook 13](notebooks/13_execution.ipynb))
+
+`execution`: a **cost that follows liquidity** (volume-scaled, plus slippage in volatility units), **roll spreading**
+over several days, **limit-locked** days (no fill at the limit), and **BRL / USD** conversion for the B3 contracts.
+`backtest_run(roll_days=, limit_pct=, slip_sigma=)`. With no extra input nothing changes.
+
+![Spreading the roll](docs/img/execution_roll_spreading.png)
+
+### Option models ([notebook 14](notebooks/14_option_models.ipynb))
+
+`option_models`: **Bachelier** (prices below zero), **American** puts (Barone-Adesi-Whaley and a tree), arbitrage-aware
+**SVI** smiles (butterfly and calendar checks), **delta-hedged P&L** attribution and the **variance risk premium**.
+`POST /v1/options/price` takes `model` = `black76`, `bachelier` or `baw`.
+
+![SVI smiles](docs/img/options_svi_smiles.png)
+
+### Tail risk ([notebook 15](notebooks/15_risk_models.ipynb))
+
+`risk_models`, `services.tail_risk_run`, `commodities-quant tail-risk`, `POST /v1/risk/tail`: **GARCH(1,1)** with
+**filtered historical simulation**, **peaks-over-threshold EVT** (generalised Pareto), rolling **VaR backtests** (Kupiec,
+Christoffersen), **stress** by window and by shock, and Euler **risk contributions**. `risk_run` (historical, normal and
+Monte Carlo VaR of futures and options books) stays as it was.
+
+![A VaR that follows the volatility](docs/img/risk_filtered_var.png)
+
+### Data infrastructure ([notebook 16](notebooks/16_infrastructure.ipynb))
+
+`vintages`, `universe`, `services.vintage_run` / `universe_run`, `commodities-quant vintages` / `universe`. A figure
+that is revised after release is read **point in time** (what was known on each day, the look-ahead gap, the revision
+bias); a **survivorship-aware universe** says which roots were tradable when and what a survivors-only backtest hides.
+Both read files you bring: nothing is downloaded.
+
+![Survivorship bias](docs/img/infra_survivorship_bias.png)
+
+Not in the package by design: paid data providers, a paper / live order layer, longer seed data. See
+[future features](docs/future_features.md) for what is still open.
+
 ## Gallery
 
 
@@ -85,10 +173,11 @@ P&L.
 
 ## Contents
 
-1. [Why](#why)
-2. [Install](#install)
-3. [Quick start](#quick-start)
-4. [HTTP API](#http-api)
+1. [What's new](#whats-new)
+2. [Why](#why)
+3. [Install](#install)
+4. [Quick start](#quick-start) and the [SDK quick start](sdk_quick_start.md)
+5. [HTTP API](#http-api)
 
 ## Why
 
@@ -102,17 +191,20 @@ P&L.
 ## Install
 
 ```bash
-pip install "commodities-quant[all]   # core + CLI + stats + HTTP API
-pip install "commodities-quant[gpu]   # + CuPy (CUDA 13, driver >= 580)
+pip install "commodities-quant[all]"   # core + CLI + stats + HTTP API
+pip install "commodities-quant[gpu]"   # + CuPy (CUDA 13, driver >= 580)
 ```
 
 
 ```bash
-uv add "commodities-quant[all]   # core + CLI + stats + HTTP API
-uv add "commodities-quant[gpu]   # + CuPy (CUDA 13, driver >= 580)
+uv add "commodities-quant[all]"   # core + CLI + stats + HTTP API
+uv add "commodities-quant[gpu]"   # + CuPy (CUDA 13, driver >= 580)
 ```
 
 ## Quick start
+
+The samples below are the short version. The [SDK quick start](sdk_quick_start.md) walks through every service with
+context, theory, runnable code and figures.
 
 Products are metadata: corn, wheat, soybeans, soybean meal and oil, coffee, sugar, WTI, RBOB gasoline, NY Harbor
 ULSD, natural gas and gold ship built in, and any other root is a table in `config.toml` (see [development guide](docs/development.md#adding-an-instrument)).
@@ -130,8 +222,13 @@ commodities-quant seasonal crush --by month   # seasonal profile of a spread's p
 commodities-quant backtest momentum ZS ZC crush --lookback 252 --skip 21   # vol-targeted book into data/backtests/
 commodities-quant sweep momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # every combination, GPU-batched
 commodities-quant validate momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # is the best cell more than luck? DSR, PBO, SPA
+commodities-quant backtest trend ZS ZM CL --sizing risk_parity --buffer 0.2 --max-gross 3   # book-level sizing, no-trade band, gross cap
+commodities-quant backtest trend ZS ZM CL     # also: skewness, idio_vol (Carver EWMAC ensemble for trend)
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo
+commodities-quant vintages stocks.csv --as-of 2020-03-20  # a revised series as it was known that day; revision bias
+commodities-quant universe universe.csv --roots ZS --roots ZM  # who was tradable when; survivorship bias on stored roots
+commodities-quant tail-risk ZS ZM --weights ZS=0.6,ZM=0.4  # historical, normal, filtered simulation, extreme value; backtest
 commodities-quant leadlag ZS ZM               # who leads: prewhitened cross-correlation, Hayashi-Yoshida, Granger
 commodities-quant coint ZS ZM ZL              # Johansen (bootstrap p-values), hedge ratio, spread half-life
 commodities-quant unitroot ZS --on returns    # ADF, DF-GLS, PP, KPSS, Zivot-Andrews and a verdict
@@ -208,6 +305,15 @@ from commodities_quant.validation import validate_trials
 
 report = validate_trials(sweep_returns(panel, lookbacks=(63, 126, 252), skips=(0, 21), vol_windows=(20, 60)))
 print(report.verdict, report.dsr.dsr, report.pbo.pbo, report.spa.p_consistent)  # robust | overfit | inconclusive
+
+# commodity factors, regimes, an ML signal and exogenous data, all point in time
+from commodities_quant.signals import basis_momentum, curve_factors, trend_ensemble
+from commodities_quant.regime import hmm_filter
+from commodities_quant.ml import ridge_signal
+
+forecast = trend_ensemble(panel).forecast  # four EWMAC speeds, capped at +-20, scaled by the diversification multiplier
+prob = hmm_filter(panel.pnl["ZS"], fit_rows=756).prob  # P(calm / stressed) from data up to each row
+print(ridge_signal(panel).ic)  # out-of-sample information coefficient of a purged walk-forward ridge
 ```
 
 Options are European Black-76 on futures, vectorised on the GPU for large batches; risk revalues them in full.
@@ -257,7 +363,7 @@ curl -X POST http://127.0.0.1:8765/v1/options/price \
 
 GET `/v1/health`, `instruments`, `spreads`, `history/{root}`, `curves/{root}`, `continuous/{root}`, `carry/{root}`,
 `spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `sweep`, `validate`, `options/price`, `options/iv`,
-`options/surface`, `risk`, `leadlag`, `cointegration`, `unitroot`, `deseasonalize`, `curve-seasonality`. Frames come back as records with ISO dates and `null` for NaN; errors are
+`options/surface`, `risk`, `risk/tail`, `leadlag`, `cointegration`, `unitroot`, `deseasonalize`, `curve-seasonality`. Frames come back as records with ISO dates and `null` for NaN; errors are
 `{"error", "detail"}` with 400 / 404 (stored data absent) / 422 / 501 / 500. In Python, `create_app(settings)` returns
 the ASGI app (see [`06_http_api`](notebooks/06_http_api.ipynb)).
 

@@ -3,10 +3,49 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [0.1.1] — Unreleased
+## [1.1.2] — Unreleased
 
 ### Added
 
+- **SDK quick start** (`sdk_quick_start.md`): every service with its context, the math (LaTeX), runnable code on the seed
+  data and 23 figures from the notebooks in `docs/img/` (`scripts/export_doc_figures.py` renders them with a headless
+  Chrome or Edge). `tests/test_sdk_quick_start.py` runs its code blocks in order and checks its images and the README
+  links. README: a "What's new" section, every notebook linked in order, the install lines' quotes fixed; `llms.txt`,
+  `llms-full.txt`, `AGENTS.md` and `docs/README.md` brought up to date.
+- **Point-in-time revisions and a survivorship-aware universe** (`commodities_quant.vintages`, `commodities_quant.universe`):
+  a vintage table read as it was known on each day (`as_of`, `pit_series`, `lookahead_gap`, `revision_stats`); a universe
+  of listing spells with a membership grid, a position mask and a survivorship-bias measure. `services.vintage_run`,
+  `services.universe_run`, the `vintages` and `universe` commands. Notebook `16_infrastructure.ipynb` (`make nb-16`),
+  six figures. Paid providers and the paper/live order layer stay out.
+- **Tail-risk models** (`commodities_quant.risk_models`): Gaussian GARCH(1,1) and filtered historical simulation;
+  peaks-over-threshold extreme value VaR and ES; Kupiec and Christoffersen VaR backtests with a point-in-time rolling
+  VaR (historical, normal, EWMA, filtered); stress by hypothetical shock or historical window of the caller's own
+  returns; Euler risk contributions and factor attribution. `services.tail_risk_run`, the `tail-risk` command and
+  `POST /v1/risk/tail`. Notebook `15_risk_models.ipynb` (`make nb-15`), six figures.
+- **Option models** (`commodities_quant.option_models`): Bachelier price, Greeks and implied vol (negative prices
+  allowed); American options on futures (`baw_price`, `american_tree`); SVI slice fits with butterfly and calendar
+  arbitrage checks and a skew measure; delta-hedged P&L attribution (gamma, theta, vega, residual); a point-in-time
+  `iv_minus_rv` signal and the forward `variance_risk_premium` yardstick. `POST /v1/options/price` takes
+  `model` (`black76`, `bachelier`, `baw`). Notebook `14_option_models.ipynb` (`make nb-14`), six figures.
+- **Execution realism** (`commodities_quant.execution`): a cost per unit traded that follows volume (square-root
+  multiplier, bounded) with slippage against the settlement, limit-move locks (`limit_locked`, `lock_positions`) and
+  currency conversion (`fx_adjust`). `backtest` takes a date x asset cost frame, `roll_days` (roll trades spread over
+  several rows, causal) and `roll_cost`. `backtest_run`, the `backtest` command and `POST /v1/backtest` accept
+  `roll_days`, `roll_cost`, `limit_pct` and `slip_sigma`; defaults leave results bit-identical. Notebook
+  `13_execution.ipynb` (`make nb-13`), six figures.
+- **Portfolio construction** (`commodities_quant.portfolio`): Ledoit-Wolf covariance and a point-in-time rolling
+  covariance, inverse-volatility, risk-parity (equal risk contribution) and hierarchical-risk-parity weights,
+  `portfolio_positions` (sizes the whole book to a volatility target from the shrunk covariance, so correlated books
+  no longer over- or undershoot), no-trade bands, position / gross / margin limits, and square-root market-impact
+  drag with a capacity curve. `backtest_run`, the `backtest` command and `POST /v1/backtest` accept `sizing`,
+  `cov_window`, `buffer` and `max_gross`; the defaults leave existing results unchanged. Notebook
+  `12_portfolio.ipynb` (`make nb-12`), seven figures.
+- **Commodity-specific signals**: curve factors (slope, curvature, whole-curve carry) and basis-momentum, skewness and
+  idiosyncratic-volatility factors, a Carver-style trend ensemble (EWMAC speeds, expanding forecast scalars, forecast
+  diversification multiplier), a Gaussian HMM (EM in NumPy, forward-filtered) and a CUSUM detector (`regime`), a ridge
+  signal with purged walk-forward (`ml`), and COT / fundamentals / weather loaders and signals aligned as of their
+  release date (`exogenous`; nothing is downloaded). `backtest_run`, the `backtest` command and `POST /v1/backtest`
+  accept `skewness`, `idio_vol` and `trend`. Notebook `11_commodity_signals.ipynb` (`make nb-11`), eleven figures.
 - **Validation of backtests** (`commodities_quant.validation`): probabilistic and deflated Sharpe ratio, minimum track
   record, Bonferroni / Holm / BH / BHY adjusted p-values and the Harvey-Liu-Zhu haircut and hurdle, White's Reality
   Check and Hansen's SPA on a stationary bootstrap, bootstrap intervals of Sharpe and max drawdown, the probability of
@@ -23,7 +62,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- Version 0.1.1.
+- Version 1.1.2.
 
 ## [0.1.0] — Unreleased
 
@@ -53,5 +92,5 @@ First public release.
   `commodities-quant serve`), and `commodities_quant.services`, the orchestration both share.
 - GPU execution through CuPy (extra `gpu`) wherever a benchmark shows it pays; results do not depend on the device.
 
-[0.1.1]: https://github.com/fortalbrz/commodities_quant/releases/tag/v0.1.1
+[1.1.2]: https://github.com/fortalbrz/commodities_quant/releases/tag/v1.1.2
 [0.1.0]: https://github.com/fortalbrz/commodities_quant/releases/tag/v0.1.0
