@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [0.1.1] — Unreleased
+## [1.1.2] — Unreleased
 
 ### Added
 
@@ -57,7 +57,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- Version 0.1.1.
+- Version 1.1.2.
 
 ## [0.1.0] — Unreleased
 
@@ -87,5 +87,5 @@ First public release.
   `commodities-quant serve`), and `commodities_quant.services`, the orchestration both share.
 - GPU execution through CuPy (extra `gpu`) wherever a benchmark shows it pays; results do not depend on the device.
 
-[0.1.1]: https://github.com/fortalbrz/commodities_quant/releases/tag/v0.1.1
+[1.1.2]: https://github.com/fortalbrz/commodities_quant/releases/tag/v1.1.2
 [0.1.0]: https://github.com/fortalbrz/commodities_quant/releases/tag/v0.1.0
