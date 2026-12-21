@@ -29,6 +29,11 @@ written.
   `backtest / sweep`; notebook 04.
   Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
+- [x] **M14 — Point-in-time revisions and a survivorship-aware universe** (`feat/infrastructure`, release 0.1.1): vintage
+  tables (`as_of`, `pit_series`, look-ahead gap, revision bias), universe membership and survivorship bias;
+  `vintage_run`, `universe_run`, commands `vintages` and `universe`; notebook 16. Paid providers, the order layer and
+  longer seed data are not done. Spec: [infrastructure](superpowers/specs/2026-12-20-infrastructure-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-infrastructure.md).
 - [x] **M13 — Tail-risk models** (`feat/risk-models`, release 0.1.1): GARCH and filtered simulation, EVT, Kupiec /
   Christoffersen, stress windows and shocks, risk contributions and factor attribution; `tail_risk_run`, `tail-risk`,
   `POST /v1/risk/tail`; notebook 15. Student-t and multivariate GARCH are not done.

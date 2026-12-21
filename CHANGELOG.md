@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Point-in-time revisions and a survivorship-aware universe** (`commodities_quant.vintages`, `commodities_quant.universe`):
+  a vintage table read as it was known on each day (`as_of`, `pit_series`, `lookahead_gap`, `revision_stats`); a universe
+  of listing spells with a membership grid, a position mask and a survivorship-bias measure. `services.vintage_run`,
+  `services.universe_run`, the `vintages` and `universe` commands. Notebook `16_infrastructure.ipynb` (`make nb-16`),
+  six figures. Paid providers and the paper/live order layer stay out.
 - **Tail-risk models** (`commodities_quant.risk_models`): Gaussian GARCH(1,1) and filtered historical simulation;
   peaks-over-threshold extreme value VaR and ES; Kupiec and Christoffersen VaR backtests with a point-in-time rolling
   VaR (historical, normal, EWMA, filtered); stress by hypothetical shock or historical window of the caller's own

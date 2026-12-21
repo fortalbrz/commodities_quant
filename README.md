@@ -44,6 +44,7 @@ Walkthroughs:
  - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb)
  - [09 - gallery](notebooks/09_gallery.ipynb): sample charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
  - [10 - validation](notebooks/10_validation.ipynb): is the best backtest more than luck? deflated Sharpe, multiple-testing, Reality Check / SPA, PBO, bootstrap intervals, purged splits (`make nb-10`)
+ - [16 - data infrastructure](notebooks/16_infrastructure.ipynb): revised fundamentals read point in time (vintages, look-ahead gap, revision bias) and a survivorship-aware universe (who was tradable when, what survivors-only hides) (`make nb-16`)
  - [15 - risk models](notebooks/15_risk_models.ipynb): a VaR that follows the volatility (GARCH filtered simulation), Kupiec and Christoffersen backtests, the generalised Pareto tail, stress windows and shocks, risk contributions and factor attribution (`make nb-15`)
  - [14 - option models](notebooks/14_option_models.ipynb): Bachelier for negative prices, American puts (Barone-Adesi-Whaley against a tree), SVI smiles with butterfly and calendar checks, delta-hedged P&L attribution, the variance risk premium (`make nb-14`)
  - [13 - execution](notebooks/13_execution.ipynb): costs that follow liquidity, flat against liquidity-aware by signal speed, spreading the roll, limit-locked days, BRL against USD (`make nb-13`)
@@ -139,6 +140,8 @@ commodities-quant backtest trend ZS ZM CL --sizing risk_parity --buffer 0.2 --ma
 commodities-quant backtest trend ZS ZM CL     # also: skewness, idio_vol (Carver EWMAC ensemble for trend)
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo
+commodities-quant vintages stocks.csv --as-of 2020-03-20  # a revised series as it was known that day; revision bias
+commodities-quant universe universe.csv --roots ZS --roots ZM  # who was tradable when; survivorship bias on stored roots
 commodities-quant tail-risk ZS ZM --weights ZS=0.6,ZM=0.4  # historical, normal, filtered simulation, extreme value; backtest
 commodities-quant leadlag ZS ZM               # who leads: prewhitened cross-correlation, Hayashi-Yoshida, Granger
 commodities-quant coint ZS ZM ZL              # Johansen (bootstrap p-values), hedge ratio, spread half-life

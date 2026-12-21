@@ -976,6 +976,62 @@ def tail_risk_command(
         raise typer.Exit(1)
 
 
+@app.command("vintages", rich_help_panel=DATA)
+def vintages_command(
+    file: Annotated[Path, typer.Argument(help="CSV with observed, vintage, value (one row per publication).")],
+    as_of: Annotated[str | None, typer.Option("--as-of", help="Read as known on this day (default: latest).")] = None,
+) -> None:
+    """Read a revised series point in time and measure how much it is revised after the first release."""
+    try:
+        run = services.vintage_run(file, when=as_of)
+    except (ConfigError, ValueError) as exc:
+        _fail(str(exc))
+    if run.when is None:
+        _ui.problem("the file has no usable row")
+        raise typer.Exit(1)
+    known = run.known.rename("value").rename_axis("observed").reset_index()
+    _ui.show(_ui.table(known.tail(12), title=f"Latest observations known on {run.when.date()}"))
+    s = run.stats
+    if s.n:
+        _ui.info(
+            f"revisions: {s.n} observation(s) re-published; mean {s.mean:+.4g}, up {s.up_share:.0%}, "
+            f"t = {s.t_stat:.2f} (a large |t| means the first estimates are biased)"
+        )
+    else:
+        _ui.info("no observation was re-published: nothing is revised")
+
+
+@app.command("universe", rich_help_panel=DATA)
+def universe_command(
+    file: Annotated[Path, typer.Argument(help="CSV with root, listed, delisted (one row per listing spell).")],
+    as_of: Annotated[str | None, typer.Option("--as-of", help="Day (default: latest date in the file).")] = None,
+    roots: Annotated[list[str] | None, typer.Option("--roots", help="Stored roots to measure the bias on.")] = None,
+    lag: Annotated[int, typer.Option(help="Sessions between a listing and the first tradable day.")] = 1,
+    config: Config = None,
+) -> None:
+    """List who was tradable on a day and, with --roots, how much a survivors-only study overstates returns."""
+    settings = _settings(config) if roots else None
+    try:
+        with _data(settings.data_dir / "curves") if settings else contextlib.nullcontext():
+            run = services.universe_run(file, settings, roots, when=as_of, lag=lag)
+    except (ConfigError, ValueError) as exc:
+        _fail(str(exc))
+    _ui.info(
+        f"{run.when.date()}: {len(run.members)} tradable ({', '.join(run.members)}); "
+        f"still listed: {', '.join(run.survivors)}"
+    )
+    if run.bias is not None:
+        _ui.show(
+            _ui.table(
+                run.bias.table.rename_axis("year").reset_index(), title="Equal-weight return by year (sum of daily)"
+            )
+        )
+        _ui.info(
+            f"mean survivorship bias {run.bias.mean_bias:+.2%} a year"
+            + (f" ({run.bias.note})" if run.bias.note else "")
+        )
+
+
 @app.command("serve", rich_help_panel=SERVER)
 def serve_command(
     port: Annotated[

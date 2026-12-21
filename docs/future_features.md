@@ -66,7 +66,7 @@ Black-76 is European and assumes positive prices.
 - VaR backtests (Kupiec, Christoffersen), if not already present.
 - Factor-based risk attribution.
 
-## 7. Infrastructure
+## 7. Infrastructure — point-in-time revisions and the universe done in 0.1.1; the rest waits for the author
 
 - Paid providers (the open part of M1b; waits for the vendor choice).
 - Point-in-time handling of revised fundamentals.
