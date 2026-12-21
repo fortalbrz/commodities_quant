@@ -29,6 +29,12 @@ written.
   `backtest / sweep`; notebook 04.
   Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
+- [x] **M9 — Commodity-specific signals** (`feat/commodity-signals`, release 0.1.1): curve factors and basis-momentum,
+  skewness / idiosyncratic volatility, Carver trend ensemble, HMM and CUSUM regimes, ridge signal with purged
+  walk-forward, COT / fundamentals / weather with the release-date rule; `backtest` accepts `skewness`, `idio_vol`,
+  `trend`; notebook 11.
+  Spec: [signals](superpowers/specs/2026-12-20-commodity-signals-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-commodity-signals.md).
 - [x] **M8 — Validation of backtests** (`feat/validation`, release 0.1.1): deflated Sharpe, p-value adjusters and the
   Harvey-Liu-Zhu haircut, White Reality Check and Hansen SPA, probability of backtest overfitting (CSCV), stationary
   bootstrap intervals, purged and embargoed K-fold and walk-forward splits, `validate_trials` with a verdict;

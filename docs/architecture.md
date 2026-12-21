@@ -58,6 +58,10 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `backtest.py` | Point-in-time backtest: t+1 earnings, roll trades, per-asset costs, gap counting; `_run` kernel on `xp`. | M3 |
 | `performance.py` | `PerformanceStats`, `performance`; `_stats` on `(P, T)` arrays shared with the sweep. | M3 |
 | `sweep.py` | `momentum_sweep`: every (lookback, skip, vol window) at once on `xp`, chunked by memory; `sweep_returns`: their net daily returns. | M3, M8 |
+| `signals/curve.py`, `signals/factors.py`, `signals/trend.py` | Curve factors and basis-momentum; skewness and idiosyncratic volatility; Carver EWMAC ensemble with expanding scalars and FDM. | M9 |
+| `regime.py` | Gaussian HMM (EM, forward filter) and CUSUM. | M9 |
+| `ml.py` | Pooled ridge signal with purged walk-forward evaluation. | M9 |
+| `exogenous.py` | COT / fundamentals / weather from files, `align_release` (point in time). | M9 |
 | `validation.py` | Is the best of many trials more than luck: PSR / deflated Sharpe, p-value adjusters and the HLZ haircut, stationary bootstrap (Reality Check, SPA, intervals) by count-matrix matmul on `xp`, PBO (CSCV), purged K-fold and walk-forward splits, `validate_trials`. Per-replicate `SeedSequence` streams: device, chunk and worker invariant. | M8 |
 | `special.py` | `erfc`, `norm_cdf`, `norm_pdf`, `norm_ppf` on `xp` (no SciPy). | M4 |
 | `options.py` | Black-76 price and Greeks, implied vol (bracketed Newton on ln price, active-set loop) on `xp`; option quote files, forwards, `implied_vols`. | M4 |

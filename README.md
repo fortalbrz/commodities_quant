@@ -44,6 +44,7 @@ Walkthroughs:
  - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb)
  - [09 - gallery](notebooks/09_gallery.ipynb): sample charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
  - [10 - validation](notebooks/10_validation.ipynb): is the best backtest more than luck? deflated Sharpe, multiple-testing, Reality Check / SPA, PBO, bootstrap intervals, purged splits (`make nb-10`)
+ - [11 - commodity signals](notebooks/11_commodity_signals.ipynb): curve factors and basis-momentum, skewness / idiosyncratic volatility, a Carver trend ensemble, HMM and CUSUM regimes, a ridge signal with purged walk-forward, COT / fundamentals / weather with the release-date rule (`make nb-11`)
 
  
 ## Gallery
@@ -130,6 +131,7 @@ commodities-quant seasonal crush --by month   # seasonal profile of a spread's p
 commodities-quant backtest momentum ZS ZC crush --lookback 252 --skip 21   # vol-targeted book into data/backtests/
 commodities-quant sweep momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # every combination, GPU-batched
 commodities-quant validate momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # is the best cell more than luck? DSR, PBO, SPA
+commodities-quant backtest trend ZS ZM CL     # also: skewness, idio_vol (Carver EWMAC ensemble for trend)
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo
 commodities-quant leadlag ZS ZM               # who leads: prewhitened cross-correlation, Hayashi-Yoshida, Granger
@@ -208,6 +210,15 @@ from commodities_quant.validation import validate_trials
 
 report = validate_trials(sweep_returns(panel, lookbacks=(63, 126, 252), skips=(0, 21), vol_windows=(20, 60)))
 print(report.verdict, report.dsr.dsr, report.pbo.pbo, report.spa.p_consistent)  # robust | overfit | inconclusive
+
+# commodity factors, regimes, an ML signal and exogenous data, all point in time
+from commodities_quant.signals import basis_momentum, curve_factors, trend_ensemble
+from commodities_quant.regime import hmm_filter
+from commodities_quant.ml import ridge_signal
+
+forecast = trend_ensemble(panel).forecast  # four EWMAC speeds, capped at +-20, scaled by the diversification multiplier
+prob = hmm_filter(panel.pnl["ZS"], fit_rows=756).prob  # P(calm / stressed) from data up to each row
+print(ridge_signal(panel).ic)  # out-of-sample information coefficient of a purged walk-forward ridge
 ```
 
 Options are European Black-76 on futures, vectorised on the GPU for large batches; risk revalues them in full.

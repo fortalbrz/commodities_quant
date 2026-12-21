@@ -15,7 +15,7 @@ curves (a premium per delivery month, Sørensen two-factor model, constant-matur
 notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
 notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb,
-notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures).
+notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures).
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
 </summary>
 
@@ -351,6 +351,45 @@ validate_trials(returns, n_trials=None, n_boot=1000, mean_block=None, n_blocks=1
   "overfit" (none) or "inconclusive". Degenerate input (< 2 usable trials or < 2 * n_blocks rows) -> NaN report,
   never an exception. VALIDATION_GPU_PAYS = False until bench_validation.py is run on an idle machine.
 
+# --- commodity signals (signals/curve.py, signals/factors.py, signals/trend.py) ---
+curve_factors(history, spec, n=4) -> DataFrame (base_date, slope, curvature, carry_curve): slope = roll yield of contracts 1-2,
+  curvature = y(1,2) - y(2,3), carry_curve = mean of the consecutive roll yields (>= 2 finite). Missing contract -> NaN.
+curve_signal(factors, panel, column="slope", window=1) -> score frame (factors: asset -> curve_factors frame).
+basis_momentum(front, second, lookback=252, skip=0) -> momentum(front) - momentum(second) (Boons-Prado); second = a panel
+  built with continuous_series(depth=2).
+skewness(panel, window=252), idio_vol(panel, window=252) -> score frames, both NEGATED (high = long): minus the trailing
+  skewness; minus the residual volatility against the equal-weighted market of the other roots (spreads left out).
+trend_ensemble(panel, speeds=((8,32),(16,64),(32,128),(64,256)), vol_window=60, cap=20.0) -> TrendForecast(forecast, fdm, rules):
+  EWMAC rules / sigma, scaled with the expanding pooled mean |rule| to 10 (no look-ahead), capped, averaged, times the FDM
+  (1/sqrt(w'Hw) of the expanding pooled rule correlation, cap 2.5). Positions: vol_target(forecast / 10, panel).
+  Duplicate or invalid speeds, cap <= 0: ConfigError. Fewer than 252 usable pooled rows: all NaN (logged).
+
+# --- regimes (regime.py) ---
+hmm_filter(returns, n_states=2, fit_rows=756, n_iter=100) -> RegimeResult(prob, means, sigmas, trans, in_sample, loglik):
+  Gaussian HMM fitted by EM on the first fit_rows rows, then FORWARD-filtered on every row (row t uses data <= t);
+  states ordered by volatility; NaN probabilities (logged) when the fit window is short. 2 <= n_states <= 4.
+cusum(returns, k=0.5, h=5.0, min_rows=60) -> DataFrame (z, s_pos, s_neg, signal): two-sided CUSUM on returns standardised
+  with the expanding mean / std of the PREVIOUS rows; signal = +-1 on the alarm row, then the sums restart.
+
+# --- ml signal (ml.py) ---
+ridge_signal(panel, horizon=5, lookbacks=(21,63,126,252), train_rows=756, step=63, alpha=10.0) -> MLResult(pred, ic, rank_ic,
+  hit_rate, r2_oos, n_obs, coef, refits, train_end): pooled ridge of the next-horizon return / sigma on trailing returns /
+  (sigma sqrt(lookback)); windows from validation.walk_forward with the last horizon training rows purged; predictions only
+  on test windows (NaN before the first); r2_oos is against a zero forecast.
+
+# --- exogenous data (exogenous.py): files in, point in time out ---
+align_release(frame, index, value, date_col, release_col=None, lag_days=0, max_age_days=None) -> Series on index: the latest
+  value RELEASED on or before each date (release = release_col, else date + lag_days); NaN rows never replace a value.
+load_cot(source, columns=None) -> DataFrame (report_date, market, open_interest, prod_long, prod_short, mm_long, mm_short)
+  from a CFTC disaggregated CSV / frame (CFTC_DISAGGREGATED maps the column names); missing file / column: ConfigError.
+cot_pressure(cot, market) -> (report_date, hedging, speculative) = (long - short) / open interest.
+cot_signal(cot, panel, markets, column="hedging", window=156, lag_days=4, max_age_days=21) -> centred trailing percentile 2 pct - 1, usable
+  from the next trading day after the release (Tuesday report, Friday afternoon release, so +4 days); older than max_age_days:
+  NaN; unmatched asset: NaN + warning. The sign is left to the caller.
+stocks_to_use(stocks, use), seasonal_anomaly(series, years=5, tol_days=15), surprise_z(actual, expected, min_obs=12),
+  degree_days(temperature, base=18.3) -> (hdd, cdd), enso_regime(oni, threshold=0.5, min_run=5) -> +1 / -1 / 0 confirmed
+  after min_run consecutive periods. Nothing is downloaded; revised data is out of scope (pass first releases).
+
 # --- special functions (special.py) ---
 erfc(x, xp), norm_cdf(x, xp), norm_pdf(x, xp), norm_ppf(p, xp): elementwise on NumPy or CuPy, no SciPy. erfc is the
   power series (|x| < 1.5) + continued fraction (< 30) CPython's math module used: abs <= 1e-15, rel <= 1e-13 vs
@@ -524,7 +563,8 @@ commodities-quant seasonal TARGET [--by month|week|dayofyear] [--depth 1] [--con
   TARGET = a spread name (its pnl) or a root (front continuous log returns); prints the profile
 commodities-quant backtest SIGNAL ASSET... [--lookback N] [--skip 21] [--target 0.10] [--vol-window 60] [--cost-bps 2]
   [--by month] [--min-years 3] [--depth 1] [--config F] [--output F]   -> backtest_path(SIGNAL); prints the statistics
-  SIGNAL = momentum | carry | value | seasonal; ASSET = roots and/or spread names; positions = vol_target(ts_sign(score));
+  SIGNAL = momentum | carry | value | seasonal | skewness | idio_vol | trend (skewness / idio_vol: cs_rank positions; trend:
+  vol_target(forecast / 10); the others vol_target(ts_sign(score))); ASSET = roots and/or spread names; positions = vol_target(ts_sign(score));
   roots cost --cost-bps of notional per unit traded, spreads 0. An asset without data is skipped (1 if none has data).
 commodities-quant sweep momentum ASSET... [--lookbacks 63,126,252] [--skips 21] [--vol-windows 60] [--target 0.10]
   [--cost-bps 2] [--device cpu|gpu|auto] [--depth 1] [--config F] [--output F]   -> backtest_path("momentum_sweep");

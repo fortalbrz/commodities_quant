@@ -381,9 +381,11 @@ SIGNALS = services.SIGNALS
 
 @app.command("backtest", rich_help_panel=RESEARCH)
 def backtest_command(
-    signal: Annotated[str, typer.Argument(help="momentum | carry | value | seasonal")],
+    signal: Annotated[str, typer.Argument(help="momentum | carry | value | seasonal | skewness | idio_vol | trend")],
     assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names.")],
-    lookback: Annotated[int | None, typer.Option(help="Window (default: momentum 252, value 1260, carry 1).")] = None,
+    lookback: Annotated[
+        int | None, typer.Option(help="Window (default: momentum, skewness, idio_vol 252; value 1260; carry 1).")
+    ] = None,
     skip: Annotated[int, typer.Option(help="Momentum: most recent rows left out.")] = 21,
     target: Annotated[float, typer.Option(help="Annual volatility per asset.")] = 0.10,
     vol_window: Annotated[int, typer.Option(help="Volatility window (rows).")] = 60,

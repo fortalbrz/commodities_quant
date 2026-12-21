@@ -57,7 +57,18 @@ from commodities_quant.risk import (
     validate_portfolio,
 )
 from commodities_quant.seasonality import seasonal_profile
-from commodities_quant.signals import carry_signal, momentum, seasonal_signal, ts_sign, value, vol_target
+from commodities_quant.signals import (
+    carry_signal,
+    cs_rank,
+    idio_vol,
+    momentum,
+    seasonal_signal,
+    skewness,
+    trend_ensemble,
+    ts_sign,
+    value,
+    vol_target,
+)
 from commodities_quant.spreads import SpreadSpec, spread_series
 from commodities_quant.stats import CointResult, engle_granger
 from commodities_quant.storage import load_frame, load_history
@@ -362,9 +373,19 @@ def seasonal(
 
 # --- backtests and sweeps --------------------------------------------------------------------------------------------
 
-SIGNALS = ("momentum", "carry", "value", "seasonal")
-#: Default window per signal (rows); seasonal has none.
-DEFAULT_LOOKBACK = {"momentum": 252, "value": 1260, "carry": 1, "seasonal": 0}
+SIGNALS = ("momentum", "carry", "value", "seasonal", "skewness", "idio_vol", "trend")
+#: Panel-only factors, positioned by :func:`factor_positions` instead of a sign.
+FACTORS = ("skewness", "idio_vol", "trend")
+#: Default window per signal (rows); seasonal and trend (fixed EWMAC speeds) have none.
+DEFAULT_LOOKBACK = {
+    "momentum": 252,
+    "value": 1260,
+    "carry": 1,
+    "seasonal": 0,
+    "skewness": 252,
+    "idio_vol": 252,
+    "trend": 0,
+}
 
 
 @dataclass(frozen=True)
@@ -461,13 +482,35 @@ def asset_frames(settings: Settings, assets: list[str], depth: int = 1) -> Asset
 def _score(
     name: str, panel: AssetPanel, yields: dict[str, pd.DataFrame], lookback: int, skip: int, by: str, min_years: int
 ) -> pd.DataFrame:
-    if name == "momentum":
-        return momentum(panel, lookback, skip)
-    if name == "value":
-        return value(panel, lookback)
-    if name == "carry":
-        return carry_signal(yields, panel, window=lookback)
-    return seasonal_signal(panel, by=by, min_years=min_years)
+    scores = {
+        "momentum": lambda: momentum(panel, lookback, skip),
+        "value": lambda: value(panel, lookback),
+        "carry": lambda: carry_signal(yields, panel, window=lookback),
+        "seasonal": lambda: seasonal_signal(panel, by=by, min_years=min_years),
+    }
+    return scores[name]()
+
+
+def factor_positions(name: str, panel: AssetPanel, window: int, target: float, vol_window: int) -> pd.DataFrame:
+    """Vol-targeted positions of a panel-only factor.
+
+    ``skewness`` and ``idio_vol`` are ranked across assets (their scores are never signed: ``idio_vol`` is always
+    ``<= 0``, so a sign rule would be "short everything"); ``trend`` keeps the forecast size (``forecast / 10``).
+
+    Args:
+        name: ``skewness``, ``idio_vol`` or ``trend``.
+        panel: The assets.
+        window: Score window (rows); ignored by ``trend``.
+        target: Annual volatility per asset.
+        vol_window: Volatility window (rows).
+
+    Returns:
+        Position frame on the panel.
+    """
+    if name == "trend":
+        return vol_target(trend_ensemble(panel).forecast / 10.0, panel, target=target, window=vol_window)
+    score = skewness(panel, window) if name == "skewness" else idio_vol(panel, window)
+    return vol_target(cs_rank(score, panel), panel, target=target, window=vol_window)
 
 
 def _costs(panel: AssetPanel, spread_names: frozenset[str], cost_bps: float) -> dict[str, float]:
@@ -492,7 +535,7 @@ def backtest_run(
 
     Args:
         settings: Configuration.
-        signal: ``momentum``, ``carry``, ``value`` or ``seasonal``.
+        signal: One of :data:`SIGNALS` (``trend`` is the Carver EWMAC ensemble forecast; ``idio_vol`` needs two roots).
         assets: Roots and/or spread names.
         lookback: Signal window (default: :data:`DEFAULT_LOOKBACK`).
         skip: Momentum: most recent rows left out.
@@ -519,8 +562,11 @@ def backtest_run(
     if panel.pnl.empty:  # series exist but no row has a price (e.g. a depth beyond the stored contracts)
         return BacktestRun(None, None, [], data.skipped)
     window = lookback if lookback is not None else DEFAULT_LOOKBACK[name]
-    score = _score(name, panel, data.yields, window, skip, by, min_years)
-    positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
+    if name in FACTORS:
+        positions = factor_positions(name, panel, window, target, vol_window)
+    else:
+        score = _score(name, panel, data.yields, window, skip, by, min_years)
+        positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
     result = backtest(positions, panel, _costs(panel, data.spread_names, cost_bps))
     return BacktestRun(result, performance(result), list(map(str, panel.pnl.columns)), data.skipped)
 
