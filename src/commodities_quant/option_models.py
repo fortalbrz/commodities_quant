@@ -21,7 +21,7 @@ from commodities_quant.special import norm_cdf, norm_pdf
 logger = logging.getLogger(__name__)
 
 _IV_ITER = 100
-_BAW_ITER = 200
+_BAW_ITER = 60
 
 
 def _arrays(*values: Any) -> tuple[np.ndarray, ...]:
@@ -154,54 +154,40 @@ def bachelier_implied_vol(price: Any, f: Any, k: Any, t: Any, r: Any = 0.0, is_c
     return float(out) if out.ndim == 0 else out
 
 
-def _baw_scalar(f: float, k: float, t: float, sigma: float, r: float, call: bool) -> float:
-    eu = float(black76_price(f, k, t, sigma, r, call))
-    intrinsic = max(f - k, 0.0) if call else max(k - f, 0.0)
-    if t <= 0 or sigma <= 0:
-        return intrinsic
-    if r <= 0:
-        return eu  # without discounting an option on a future is never exercised early
+def _baw_live(
+    f: np.ndarray, k: np.ndarray, t: np.ndarray, sigma: np.ndarray, r: np.ndarray, phi: np.ndarray
+) -> np.ndarray:
+    """BAW prices of 1-D arrays with ``t, sigma, r > 0``: the critical price by vectorised bisection."""
+    call = phi > 0
+    eu = np.asarray(black76_price(f, k, t, sigma, r, call))
     df = np.exp(-r * t)
-    big_m, big_k = 2.0 * r / sigma**2, 1.0 - df
-    root = np.sqrt(1.0 + 4.0 * big_m / big_k)
+    root = np.sqrt(1.0 + 4.0 * (2.0 * r / sigma**2) / (1.0 - df))
+    q = 0.5 * (1.0 + phi * root)  # q2 for calls, q1 for puts
     sq = sigma * np.sqrt(t)
 
-    def d1(s: float) -> float:
+    def d1(s: np.ndarray) -> np.ndarray:
         return (np.log(s / k) + 0.5 * sigma**2 * t) / sq
 
-    if call:
-        q = 0.5 * (1.0 + root)
+    def h(s: np.ndarray) -> np.ndarray:
+        eu_s = np.asarray(black76_price(s, k, t, sigma, r, call))
+        return phi * (s - k) - eu_s - phi * (1.0 - df * norm_cdf(phi * d1(s), np)) * s / q
 
-        def h(s: float) -> float:
-            return s - k - float(black76_price(s, k, t, sigma, r, True)) - (1.0 - df * norm_cdf(d1(s), np)) * s / q
-
-        lo, hi = k, k * 4.0
-        while h(hi) < 0 and hi < 1e6 * k:
-            hi *= 2.0
-    else:
-        q = 0.5 * (1.0 - root)
-
-        def h(s: float) -> float:
-            return k - s - float(black76_price(s, k, t, sigma, r, False)) + (1.0 - df * norm_cdf(-d1(s), np)) * s / q
-
-        lo, hi = k * 1e-6, k
-    h_lo_positive = h(lo) > 0
+    lo = np.where(call, k, k * 1e-6)
+    hi = np.where(call, k * 4.0, k)
+    for _ in range(20):  # a call's upper bracket doubles until h >= 0
+        grow = call & (h(hi) < 0) & (hi < 1e6 * k)
+        if not grow.any():
+            break
+        hi = np.where(grow, hi * 2.0, hi)
+    lo_positive = h(lo) > 0
     for _ in range(_BAW_ITER):
         mid = 0.5 * (lo + hi)
-        if (h(mid) > 0) == h_lo_positive:
-            lo = mid
-        else:
-            hi = mid
+        same = (h(mid) > 0) == lo_positive
+        lo, hi = np.where(same, mid, lo), np.where(same, hi, mid)
     crit = 0.5 * (lo + hi)
-    if call:
-        if f >= crit:
-            return f - k
-        a2 = (crit / q) * (1.0 - df * norm_cdf(d1(crit), np))
-        return eu + a2 * (f / crit) ** q
-    if f <= crit:
-        return k - f
-    a1 = -(crit / q) * (1.0 - df * norm_cdf(-d1(crit), np))
-    return eu + a1 * (f / crit) ** q
+    premium = phi * (crit / q) * (1.0 - df * norm_cdf(phi * d1(crit), np)) * (f / crit) ** q
+    early = np.where(call, f >= crit, f <= crit)
+    return np.where(early, phi * (f - k), eu + premium)
 
 
 def baw_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: Any = True) -> Any:
@@ -230,14 +216,16 @@ def baw_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: Any = T
     if np.any(fs <= 0) or np.any(ks <= 0):
         raise ConfigError("forwards and strikes must be positive (use bachelier_price for negative prices)")
     cs = np.asarray(is_call, dtype=bool)
-    fs, ks, ts, ss, rs, cs = np.broadcast_arrays(fs, ks, ts, ss, rs, cs)
-    out = np.array(
-        [
-            _baw_scalar(*v)
-            for v in zip(fs.ravel(), ks.ravel(), ts.ravel(), ss.ravel(), rs.ravel(), cs.ravel(), strict=True)
-        ]
-    )
-    out = out.reshape(fs.shape)
+    shape = np.broadcast_shapes(fs.shape, ks.shape, ts.shape, ss.shape, rs.shape, cs.shape)
+    fs, ks, ts, ss, rs, cs = (np.broadcast_to(x, shape).ravel() for x in (fs, ks, ts, ss, rs, cs))
+    phi = np.where(cs, 1.0, -1.0)
+    out = np.maximum(phi * (fs - ks), 0.0)
+    live = (ts > 0) & (ss > 0) & (rs > 0)
+    european = (ts > 0) & (ss > 0) & ~live  # no discounting: no early-exercise premium
+    out[european] = np.asarray(black76_price(fs, ks, ts, ss, rs, cs))[european]
+    if live.any():
+        out[live] = _baw_live(fs[live], ks[live], ts[live], ss[live], rs[live], phi[live])
+    out = out.reshape(shape)
     return float(out) if out.ndim == 0 else out
 
 

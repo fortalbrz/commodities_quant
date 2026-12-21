@@ -67,3 +67,15 @@ def test_argument_errors() -> None:
         american_tree(100.0, 100.0, 1.0, 0.2, 0.05, steps=0)
     with pytest.raises(ConfigError, match="positive"):
         baw_price(-5.0, 100.0, 1.0, 0.2, 0.05)  # lognormal: a negative forward needs Bachelier
+
+
+def test_large_arrays_are_priced_in_one_vectorised_pass() -> None:
+    import time
+
+    n = 20_000
+    f = np.linspace(60.0, 140.0, n)
+    start = time.perf_counter()
+    out = baw_price(f, 100.0, 1.0, 0.3, 0.05, False)
+    assert time.perf_counter() - start < 5.0  # the scalar loop needed about 40 ms per element
+    assert out[0] == pytest.approx(baw_price(60.0, 100.0, 1.0, 0.3, 0.05, False))
+    assert out[-1] == pytest.approx(baw_price(140.0, 100.0, 1.0, 0.3, 0.05, False))
