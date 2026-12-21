@@ -21,3 +21,8 @@ look-ahead, no new dependencies, `exogenous.py` untouched, offline.
 ### Task 3: services `vintage_run`, `universe_run`; CLI `vintages`, `universe`
 ### Task 4: notebook 16, figure test, docs sync (README, llms.txt, llms-full.txt, CHANGELOG, architecture, roadmap M14, future_features section 7, Makefile nb-16)
 ### Task 5: gate, opus review, one fix pass, PR #23 (base feat/risk-models)
+
+## Changes made while executing
+- No API route: a route that reads server paths is a risk for no benefit (the service and commands take files).
+- Paid providers, the paper/live order layer and longer seed data stay undone (they need the author's vendor, risk and data decisions).
+- `members` takes a `lag` in calendar days (a date query); `membership` takes sessions of the given index.

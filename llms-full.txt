@@ -447,6 +447,20 @@ iv_minus_rv(iv, returns, window=21) -> point-in-time predictor; variance_risk_pr
 POST /v1/options/price accepts model = black76 (default) | bachelier | baw (no greeks). A failed svi_fit (ok False, NaN params) flows through
   svi_butterfly / svi_skew as NaN and is skipped by svi_calendar_violations.
 
+# --- vintages.py (revised fundamentals, point in time) and universe.py (survivorship-aware universe); data problems dropped + logged ---
+load_vintages(source, columns=None) -> DataFrame(observed, vintage, value) sorted by vintage; one row per publication; duplicates of
+  (observed, vintage) keep the last; ConfigError on a missing file or column.
+as_of(vintages, when) -> Series by observed: latest vintage published on or before `when`.
+pit_series(vintages, index, max_age_days=None) -> Series on a sorted naive DatetimeIndex: the newest observation known that day with its
+  latest revision known that day (NaN before the first publication; stale after max_age_days).
+first_release(vintages), final_values(vintages) -> Series by observed (the two naive reads); lookahead_gap(vintages, index) -> frame
+  pit, first, final, gap = final - pit.   revision_stats(vintages) -> RevisionStats(table, n, mean, std, up_share, t_stat).
+load_universe(source, columns=None) -> DataFrame(root, listed, delisted, reason): one row per listing spell (empty listed = before the
+  data, empty delisted = still listed); empty spells dropped.   membership(universe, index, lag=1) -> bool frame date x root (tradable
+  from listed + lag sessions, not on the delisting day);   members(universe, when, lag=0), survivors(universe, when) -> roots;
+  apply_membership(weights, member) zeroes positions outside the universe;
+  survivorship_bias(returns, universe, lag=1) -> SurvivorshipBias(table by year: pit, survivor, bias; mean_bias; note).
+
 # --- tail-risk models (risk_models.py): pure NumPy on a return series; losses positive; data problems NaN + note, bad arguments ConfigError ---
 garch_fit(returns) -> GarchFit(omega, alpha, beta, mean, loglik, sigma, resid, next_sigma2, n, ok)   Gaussian GARCH(1,1), variance targeting,
   vectorised grid + refinement (no optimiser library); < 100 finite returns or no variance: ok False, NaN, warning.
@@ -548,6 +562,10 @@ services.quotes_with_vols(settings, quotes, rate=0.0, device=None) -> implied_vo
 services.surface_from_quotes(settings, quotes, rate=0.0) -> VolSurface
 services.risk_run(settings, portfolio, methods="all", level=0.99, horizon=1, window=500, paths=100_000, seed=0,
   as_of=None, device=None) -> RiskRun(book | None, results, as_of | None)   (no common return date: NaN results + note)
+services.vintage_run(source, when=None, columns=None) -> VintageRun(vintages, known, stats, when)   a vintage file read as known on `when`
+  (default: the latest vintage); `stats` = RevisionStats (revision of last vs first release, mean, sd, share up, t)
+services.universe_run(source, settings=None, roots=None, when=None, lag=1, columns=None) -> UniverseRun(universe, members, survivors,
+  bias | None, when)   with `roots` (stored roots, needs settings) also the survivorship bias of their front returns
 services.tail_risk_run(settings, roots, weights=None, methods="all"|"historical"|"normal"|"fhs"|"evt", level=0.99, horizon=1, window=1000,
   sims=10000, seed=0, backtest=True) -> TailRiskRun(results [TailRisk], backtests {method: n, exceptions, expected, kupiec_p,
   independence_p, cc_p}, weights, as_of | None, n_returns)   portfolio return = weights . front log returns on common dates
@@ -652,6 +670,10 @@ commodities-quant iv QUOTES [--rate 0] [--config F] [--output F]   -> options_pa
   from the file come from the stored histories; prints the ATM vol of each (date, root, expiry); 1 when no quote is
   usable or no vol could be computed, 2 for a bad file
 commodities-quant serve [--port 8765] [--config F]   the HTTP API (see <http_api>)
+commodities-quant vintages FILE [--as-of D]   FILE = CSV observed, vintage, value (one row per publication): the series as known on D
+  (default: the latest vintage) and the revision statistics (mean, share up, t); 1 for an empty file, 2 for a bad file
+commodities-quant universe FILE [--as-of D] [--roots R]... [--lag 1] [--config F]   FILE = CSV root, listed, delisted[, reason]: roots
+  tradable and still listed on D; with --roots the survivorship bias (survivors only against tradable at the time) on stored roots
 commodities-quant tail-risk ROOTS... [--method all|historical|normal|fhs|evt] [--level 0.99] [--horizon 1] [--window 1000]
   [--weights ZS=0.7,ZC=0.3] [--sims 10000] [--seed 0] [--backtest/--no-backtest] [--config F]   VaR and ES of a weighted portfolio
   of roots (fractions of capital) and the Kupiec / Christoffersen tests of the one-day rolling VaR
