@@ -12,11 +12,13 @@ from typing import Any
 import numpy as np
 
 from commodities_quant.errors import ConfigError
+from commodities_quant.options import black76_price
 from commodities_quant.special import norm_cdf, norm_pdf
 
 logger = logging.getLogger(__name__)
 
 _IV_ITER = 100
+_BAW_ITER = 200
 
 
 def _arrays(*values: Any) -> tuple[np.ndarray, ...]:
@@ -147,3 +149,127 @@ def bachelier_implied_vol(price: Any, f: Any, k: Any, t: Any, r: Any = 0.0, is_c
             break
     out = np.where(ok, sigma, np.nan)
     return float(out) if out.ndim == 0 else out
+
+
+def _baw_scalar(f: float, k: float, t: float, sigma: float, r: float, call: bool) -> float:
+    eu = float(black76_price(f, k, t, sigma, r, call))
+    intrinsic = max(f - k, 0.0) if call else max(k - f, 0.0)
+    if t <= 0 or sigma <= 0:
+        return intrinsic
+    if r <= 0:
+        return eu  # without discounting an option on a future is never exercised early
+    df = np.exp(-r * t)
+    big_m, big_k = 2.0 * r / sigma**2, 1.0 - df
+    root = np.sqrt(1.0 + 4.0 * big_m / big_k)
+    sq = sigma * np.sqrt(t)
+
+    def d1(s: float) -> float:
+        return (np.log(s / k) + 0.5 * sigma**2 * t) / sq
+
+    if call:
+        q = 0.5 * (1.0 + root)
+
+        def h(s: float) -> float:
+            return s - k - float(black76_price(s, k, t, sigma, r, True)) - (1.0 - df * norm_cdf(d1(s), np)) * s / q
+
+        lo, hi = k, k * 4.0
+        while h(hi) < 0 and hi < 1e6 * k:
+            hi *= 2.0
+    else:
+        q = 0.5 * (1.0 - root)
+
+        def h(s: float) -> float:
+            return k - s - float(black76_price(s, k, t, sigma, r, False)) + (1.0 - df * norm_cdf(-d1(s), np)) * s / q
+
+        lo, hi = k * 1e-6, k
+    h_lo_positive = h(lo) > 0
+    for _ in range(_BAW_ITER):
+        mid = 0.5 * (lo + hi)
+        if (h(mid) > 0) == h_lo_positive:
+            lo = mid
+        else:
+            hi = mid
+    crit = 0.5 * (lo + hi)
+    if call:
+        if f >= crit:
+            return f - k
+        a2 = (crit / q) * (1.0 - df * norm_cdf(d1(crit), np))
+        return eu + a2 * (f / crit) ** q
+    if f <= crit:
+        return k - f
+    a1 = -(crit / q) * (1.0 - df * norm_cdf(-d1(crit), np))
+    return eu + a1 * (f / crit) ** q
+
+
+def baw_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: Any = True) -> Any:
+    """Barone-Adesi-Whaley (1987) price of American options on futures (cost of carry 0).
+
+    The critical price is found by bisection on the BAW condition; the early-exercise premium is added to the
+    Black-76 value. With ``r <= 0`` there is no early-exercise premium and the Black-76 value is returned.
+
+    Args:
+        f: Futures prices (> 0: a negative forward needs :func:`bachelier_price`).
+        k: Strikes (> 0).
+        t: Years to expiry (>= 0).
+        sigma: Lognormal volatilities (>= 0).
+        r: Continuously compounded rates.
+        is_call: True for calls, False for puts.
+
+    Returns:
+        Prices, broadcast (a float for all-scalar input); an expired or zero-vol option is worth its intrinsic value.
+
+    Raises:
+        ConfigError: If ``t`` or ``sigma`` is negative, or ``f`` or ``k`` is not positive.
+    """
+    fs, ks, ts, ss, rs = _arrays(f, k, t, sigma, r)
+    if np.any(ts < 0) or np.any(ss < 0):
+        raise ConfigError("need t >= 0 and sigma >= 0")
+    if np.any(fs <= 0) or np.any(ks <= 0):
+        raise ConfigError("forwards and strikes must be positive (use bachelier_price for negative prices)")
+    cs = np.asarray(is_call, dtype=bool)
+    fs, ks, ts, ss, rs, cs = np.broadcast_arrays(fs, ks, ts, ss, rs, cs)
+    out = np.array(
+        [
+            _baw_scalar(*v)
+            for v in zip(fs.ravel(), ks.ravel(), ts.ravel(), ss.ravel(), rs.ravel(), cs.ravel(), strict=True)
+        ]
+    )
+    out = out.reshape(fs.shape)
+    return float(out) if out.ndim == 0 else out
+
+
+def american_tree(
+    f: float, k: float, t: float, sigma: float, r: float = 0.0, is_call: bool = True, steps: int = 500
+) -> float:
+    """Cox-Ross-Rubinstein binomial price of an American option on a future (the check for :func:`baw_price`).
+
+    Args:
+        f: Futures price.
+        k: Strike.
+        t: Years to expiry.
+        sigma: Lognormal volatility.
+        r: Continuously compounded rate.
+        is_call: True for a call.
+        steps: Tree steps (>= 1).
+
+    Returns:
+        The price; intrinsic value when ``t <= 0`` or ``sigma <= 0``.
+
+    Raises:
+        ConfigError: If ``steps < 1``.
+    """
+    if steps < 1:
+        raise ConfigError(f"steps must be >= 1, got {steps}")
+    sgn = 1.0 if is_call else -1.0
+    if t <= 0 or sigma <= 0:
+        return max(sgn * (f - k), 0.0)
+    dt = t / steps
+    u = np.exp(sigma * np.sqrt(dt))
+    p = (1.0 - 1.0 / u) / (u - 1.0 / u)
+    disc = np.exp(-r * dt)
+    prices = f * u ** np.arange(steps, -steps - 1, -2, dtype=float)
+    value = np.maximum(sgn * (prices - k), 0.0)
+    for i in range(steps - 1, -1, -1):
+        prices = f * u ** np.arange(i, -i - 1, -2, dtype=float)
+        value = np.maximum(disc * (p * value[:-1] + (1.0 - p) * value[1:]), np.maximum(sgn * (prices - k), 0.0))
+    return float(value[0])
