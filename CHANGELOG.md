@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Option models** (`commodities_quant.option_models`): Bachelier price, Greeks and implied vol (negative prices
+  allowed); American options on futures (`baw_price`, `american_tree`); SVI slice fits with butterfly and calendar
+  arbitrage checks and a skew measure; delta-hedged P&L attribution (gamma, theta, vega, residual); a point-in-time
+  `iv_minus_rv` signal and the forward `variance_risk_premium` yardstick. `POST /v1/options/price` takes
+  `model` (`black76`, `bachelier`, `baw`). Notebook `14_option_models.ipynb` (`make nb-14`), six figures.
 - **Execution realism** (`commodities_quant.execution`): a cost per unit traded that follows volume (square-root
   multiplier, bounded) with slippage against the settlement, limit-move locks (`limit_locked`, `lock_positions`) and
   currency conversion (`fx_adjust`). `backtest` takes a date x asset cost frame, `roll_days` (roll trades spread over

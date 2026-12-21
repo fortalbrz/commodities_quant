@@ -44,6 +44,7 @@ Walkthroughs:
  - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb)
  - [09 - gallery](notebooks/09_gallery.ipynb): sample charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
  - [10 - validation](notebooks/10_validation.ipynb): is the best backtest more than luck? deflated Sharpe, multiple-testing, Reality Check / SPA, PBO, bootstrap intervals, purged splits (`make nb-10`)
+ - [14 - option models](notebooks/14_option_models.ipynb): Bachelier for negative prices, American puts (Barone-Adesi-Whaley against a tree), SVI smiles with butterfly and calendar checks, delta-hedged P&L attribution, the variance risk premium (`make nb-14`)
  - [13 - execution](notebooks/13_execution.ipynb): costs that follow liquidity, flat against liquidity-aware by signal speed, spreading the roll, limit-locked days, BRL against USD (`make nb-13`)
  - [12 - portfolio](notebooks/12_portfolio.ipynb): Ledoit-Wolf covariance, equal / inverse-vol / risk-parity / HRP weights, a book that holds its volatility target, no-trade bands, gross and margin limits, capacity under square-root impact (`make nb-12`)
  - [11 - commodity signals](notebooks/11_commodity_signals.ipynb): curve factors and basis-momentum, skewness / idiosyncratic volatility, a Carver trend ensemble, HMM and CUSUM regimes, a ridge signal with purged walk-forward, COT / fundamentals / weather with the release-date rule (`make nb-11`)

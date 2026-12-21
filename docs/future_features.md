@@ -50,7 +50,7 @@ Costs are a flat 2 bp today. Missing:
 - Intraday data.
 - BRL/USD effects for the B3 contracts.
 
-## 5. Options
+## 5. Options — done in 0.1.1 (`commodities_quant.option_models`; SABR and Bjerksund-Stensland not done)
 
 Black-76 is European and assumes positive prices.
 
