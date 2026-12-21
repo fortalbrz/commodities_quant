@@ -44,14 +44,14 @@ series, roll yield, spreads with unit conversion (crush, crack, FOB premium, cal
 ![walkthrough](docs/img/walkthrough_diagram.jpeg)
 
 Walkthroughs (all run offline on the shipped seed data; `make nb-NN` rebuilds one, `make notebooks` all):
- - [01 - data layer](notebooks/01_data_layer.ipynb)
- - [02 - rolls and carry](notebooks/02_rolls_and_carry.ipynb)
- - [03 - spreads_and_seasonality](notebooks/03_spreads_and_seasonality.ipynb)
- - [04 - signals_and_backtest](notebooks/04_signals_and_backtest.ipynb)
- - [05 - options_and_risk](notebooks/05_options_and_risk.ipynb) 
- - [06 - http_api](notebooks/06_http_api.ipynb)
- - [07 - relationships](notebooks/07_relationships.ipynb)
- - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb)
+ - [01 - data layer](notebooks/01_data_layer.ipynb): instruments as metadata, free providers, Parquet storage, curves and the constant-position backfill
+ - [02 - rolls and carry](notebooks/02_rolls_and_carry.ipynb): when to roll, the held contract, tradable continuous series and the roll yield
+ - [03 - spreads_and_seasonality](notebooks/03_spreads_and_seasonality.ipynb): units, spreads as metadata (crush, crack, FOB premium, calendar), seasonality without look-ahead and mean-reversion tests
+ - [04 - signals_and_backtest](notebooks/04_signals_and_backtest.ipynb): carry / momentum / value / seasonal signals, positions, the point-in-time backtest with roll costs and GPU-batched sweeps
+ - [05 - options_and_risk](notebooks/05_options_and_risk.ipynb): Black-76 prices, Greeks and implied vols, vol surfaces with arbitrage checks, VaR / ES of a futures-and-options book
+ - [06 - http_api](notebooks/06_http_api.ipynb): the local HTTP API (`serve`, `create_app`): every route calls the same service as the command line
+ - [07 - relationships](notebooks/07_relationships.ipynb): lead-lag and Granger, unit roots, cointegration (Johansen, hedge ratios)
+ - [08 - deseasonalization](notebooks/08_deseasonalization.ipynb): a seasonal of a series in calendar time and a premium per delivery month across the whole curve
  - [09 - gallery](notebooks/09_gallery.ipynb): sample charts (curves, carry, seasonality, backtests, lead-lag, volatility surfaces, VaR, deseasonalization)
  - [10 - validation](notebooks/10_validation.ipynb): is the best backtest more than luck? deflated Sharpe, multiple-testing, Reality Check / SPA, PBO, bootstrap intervals, purged splits (`make nb-10`)
  - [11 - commodity signals](notebooks/11_commodity_signals.ipynb): curve factors and basis-momentum, skewness / idiosyncratic volatility, a Carver trend ensemble, HMM and CUSUM regimes, a ridge signal with purged walk-forward, COT / fundamentals / weather with the release-date rule (`make nb-11`)
