@@ -393,6 +393,12 @@ def backtest_command(
     by: Annotated[str, typer.Option(help="Seasonal bucket: month | week | dayofyear.")] = "month",
     min_years: Annotated[int, typer.Option(help="Seasonal: earlier years required.")] = 3,
     depth: Annotated[int, typer.Option(help="Roll-cycle depth of every series.")] = 1,
+    sizing: Annotated[
+        str, typer.Option(help="per_asset | equal | inverse_vol | risk_parity | hrp (all but per_asset size the book).")
+    ] = "per_asset",
+    cov_window: Annotated[int, typer.Option(help="Covariance window (rows) of the portfolio sizings.")] = 252,
+    buffer: Annotated[float, typer.Option(help="No-trade band, relative to the target position (0 = off).")] = 0.0,
+    max_gross: Annotated[float | None, typer.Option(help="Largest sum |position| (multiple of capital).")] = None,
     config: Config = None,
     output: Output = None,
 ) -> None:
@@ -407,7 +413,8 @@ def backtest_command(
         with _ui.status(f"backtesting {name} on {', '.join(assets)}"):
             run = services.backtest_run(
                 settings, name, assets, lookback=lookback, skip=skip, target=target, vol_window=vol_window,
-                cost_bps=cost_bps, by=by, min_years=min_years, depth=depth,
+                cost_bps=cost_bps, by=by, min_years=min_years, depth=depth, sizing=sizing, cov_window=cov_window,
+                buffer=buffer, max_gross=max_gross,
             )  # fmt: skip
     except ContractError as exc:
         _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")

@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 Day = Annotated[dt.date | None, Query(description="ISO date, e.g. 2026-12-08.")]
 Depth = Annotated[int, Query(ge=1, le=MAX_DEPTH, description="Roll-cycle depth: 1 = front.")]
 Bucket = Literal["month", "week", "dayofyear"]
+Sizing = Literal["per_asset", "equal", "inverse_vol", "risk_parity", "hrp"]
 
 Device = Literal["cpu", "gpu", "auto"] | None
 
@@ -169,6 +170,10 @@ class BacktestBody(BaseModel):
     by: Bucket = "month"
     min_years: int = Field(3, ge=1, le=200)
     depth: BodyDepth = 1
+    sizing: Sizing = "per_asset"
+    cov_window: int = Field(252, ge=2, le=MAX_WINDOW)
+    buffer: float = Field(0.0, ge=0, lt=1)
+    max_gross: float | None = Field(None, gt=0)
     include_daily: bool = False
 
 

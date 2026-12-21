@@ -46,6 +46,7 @@ from commodities_quant.leadlag import CcfResult, GrangerResult, HyResult, cross_
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
 from commodities_quant.performance import PerformanceStats, performance
+from commodities_quant.portfolio import WEIGHTS, apply_limits, buffer as no_trade_band, portfolio_positions
 from commodities_quant.risk import (
     Book,
     RiskResult,
@@ -491,11 +492,27 @@ def _score(
     return scores[name]()
 
 
-def factor_positions(name: str, panel: AssetPanel, window: int, target: float, vol_window: int) -> pd.DataFrame:
-    """Vol-targeted positions of a panel-only factor.
+def factor_signal(name: str, panel: AssetPanel, window: int) -> pd.DataFrame:
+    """The sizing-neutral signal of a panel-only factor: ``trend`` the forecast over 10, the others ranked.
 
     ``skewness`` and ``idio_vol`` are ranked across assets (their scores are never signed: ``idio_vol`` is always
     ``<= 0``, so a sign rule would be "short everything"); ``trend`` keeps the forecast size (``forecast / 10``).
+
+    Args:
+        name: ``skewness``, ``idio_vol`` or ``trend``.
+        panel: The assets.
+        window: Score window (rows); ignored by ``trend``.
+
+    Returns:
+        Signal frame on the panel.
+    """
+    if name == "trend":
+        return trend_ensemble(panel).forecast / 10.0
+    return cs_rank(skewness(panel, window) if name == "skewness" else idio_vol(panel, window), panel)
+
+
+def factor_positions(name: str, panel: AssetPanel, window: int, target: float, vol_window: int) -> pd.DataFrame:
+    """Vol-targeted positions of a panel-only factor (see :func:`factor_signal`).
 
     Args:
         name: ``skewness``, ``idio_vol`` or ``trend``.
@@ -507,10 +524,7 @@ def factor_positions(name: str, panel: AssetPanel, window: int, target: float, v
     Returns:
         Position frame on the panel.
     """
-    if name == "trend":
-        return vol_target(trend_ensemble(panel).forecast / 10.0, panel, target=target, window=vol_window)
-    score = skewness(panel, window) if name == "skewness" else idio_vol(panel, window)
-    return vol_target(cs_rank(score, panel), panel, target=target, window=vol_window)
+    return vol_target(factor_signal(name, panel, window), panel, target=target, window=vol_window)
 
 
 def _costs(panel: AssetPanel, spread_names: frozenset[str], cost_bps: float) -> dict[str, float]:
@@ -530,6 +544,10 @@ def backtest_run(
     by: str = "month",
     min_years: int = 3,
     depth: int = 1,
+    sizing: str = "per_asset",
+    cov_window: int = 252,
+    buffer: float = 0.0,
+    max_gross: float | None = None,
 ) -> BacktestRun:
     """Backtest vol-targeted sign positions of a signal over roots and spreads.
 
@@ -539,22 +557,32 @@ def backtest_run(
         assets: Roots and/or spread names.
         lookback: Signal window (default: :data:`DEFAULT_LOOKBACK`).
         skip: Momentum: most recent rows left out.
-        target: Annual volatility per asset.
+        target: Annual volatility per asset (``per_asset``) or of the whole book (any other ``sizing``).
         vol_window: Volatility window (rows).
         cost_bps: Cost per unit of notional traded, roots (bp); spreads cost 0.
         by: Seasonal bucket.
         min_years: Seasonal: earlier years required.
         depth: Roll-cycle depth of every series.
+        sizing: ``per_asset`` (each asset to ``target``, split by count) or a :func:`portfolio_positions` method
+            (``equal``, ``inverse_vol``, ``risk_parity``, ``hrp``) that sizes the book to ``target`` using the
+            Ledoit-Wolf covariance of the trailing ``cov_window`` rows.
+        cov_window: Covariance window (rows), for the portfolio sizings.
+        buffer: No-trade band, relative to the target position (0 = off).
+        max_gross: Largest ``sum |position|`` as a multiple of capital (None = no limit).
 
     Returns:
         The run (``result`` None when no asset has data).
 
     Raises:
-        ConfigError: If the signal is unknown or a parameter is invalid.
+        ConfigError: If the signal or ``sizing`` is unknown or a parameter is invalid.
     """
     name = signal.strip().lower()
     if name not in SIGNALS:
         raise ConfigError(f"unknown signal {signal!r}; expected one of {', '.join(SIGNALS)}")
+    if sizing != "per_asset" and sizing not in WEIGHTS:
+        raise ConfigError(f"unknown sizing {sizing!r}; expected one of per_asset, {', '.join(WEIGHTS)}")
+    if not 0.0 <= buffer < 1.0 or (max_gross is not None and not max_gross > 0):
+        raise ConfigError(f"need 0 <= buffer < 1 (the band) and max_gross > 0; got {buffer}, {max_gross}")
     data = asset_frames(settings, assets, depth)
     if not data.frames:
         return BacktestRun(None, None, [], data.skipped)
@@ -562,11 +590,18 @@ def backtest_run(
     if panel.pnl.empty:  # series exist but no row has a price (e.g. a depth beyond the stored contracts)
         return BacktestRun(None, None, [], data.skipped)
     window = lookback if lookback is not None else DEFAULT_LOOKBACK[name]
-    if name in FACTORS:
+    score = None if name in FACTORS else _score(name, panel, data.yields, window, skip, by, min_years)
+    if sizing != "per_asset":
+        sig = factor_signal(name, panel, window) if score is None else ts_sign(score)
+        positions = portfolio_positions(sig, panel, sizing, target, cov_window)
+    elif score is None:
         positions = factor_positions(name, panel, window, target, vol_window)
     else:
-        score = _score(name, panel, data.yields, window, skip, by, min_years)
         positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
+    if buffer > 0:
+        positions = no_trade_band(positions, buffer)
+    if max_gross is not None:
+        positions = apply_limits(positions, panel, max_gross=max_gross)
     result = backtest(positions, panel, _costs(panel, data.spread_names, cost_bps))
     return BacktestRun(result, performance(result), list(map(str, panel.pnl.columns)), data.skipped)
 
