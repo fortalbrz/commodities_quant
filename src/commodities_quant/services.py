@@ -622,7 +622,7 @@ def backtest_run(
         costs = execution_costs(panel, costs, slip_sigma=slip_sigma)
     if limit_pct is not None:
         roots = {a: limit_pct for a in panel.pnl.columns if a not in data.spread_names}
-        positions = lock_positions(positions, limit_locked(panel, roots))
+        positions = lock_positions(positions, limit_locked(panel, roots), panel.traded)
     result = backtest(positions, panel, costs, roll_days=roll_days, roll_cost=roll_cost)
     return BacktestRun(result, performance(result), list(map(str, panel.pnl.columns)), data.skipped)
 

@@ -111,6 +111,8 @@ def _cost_array(panel: AssetPanel, costs: Mapping[str, float] | pd.DataFrame | N
     n_nan = int(np.isnan(arr).sum())
     if n_nan:
         logger.warning("backtest: %d NaN cost cell(s) (missing assets or rows) counted as 0", n_nan)
+    if np.isinf(arr).any() or (arr < 0).any():
+        raise ConfigError("cost must be finite and >= 0 in every cell")
     arr = np.nan_to_num(arr, nan=0.0)
     if not (np.isfinite(arr).all() and (arr >= 0).all()):
         raise ConfigError("cost must be finite and >= 0 in every cell")
@@ -146,8 +148,9 @@ def backtest(
         ConfigError: On a position or cost for an asset not in the panel, a bad cost, ``roll_days < 1`` or
             ``roll_cost < 0``.
     """
-    if roll_days < 1 or not roll_cost >= 0:
-        raise ConfigError(f"need roll_days >= 1 and roll_cost >= 0; got {roll_days}, {roll_cost}")
+    if not (float(roll_days).is_integer() and roll_days >= 1 and math.isfinite(roll_cost) and roll_cost >= 0):
+        raise ConfigError(f"need an integer roll_days >= 1 and a finite roll_cost >= 0; got {roll_days}, {roll_cost}")
+    roll_days = int(roll_days)
     unknown = sorted(set(map(str, positions.columns)) - set(map(str, panel.pnl.columns)))
     if unknown:
         raise ConfigError(f"positions for unknown asset(s) {unknown}")

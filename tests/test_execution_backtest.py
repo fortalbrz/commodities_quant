@@ -101,3 +101,14 @@ def test_nan_cost_is_zero_with_a_warning(caplog) -> None:
     out = backtest(_pos(panel), panel, cost).frame
     assert np.isfinite(out["cost"]).all()
     assert "cost" in caplog.text
+
+
+def test_review_inf_cost_cells_and_bad_roll_arguments_are_config_errors() -> None:
+    panel = _panel(roll_rows=(), names=("A",))
+    inf = pd.DataFrame({"A": np.where(np.arange(N) == 5, np.inf, 1e-4)}, index=panel.pnl.index)
+    with pytest.raises(ConfigError, match="cost"):
+        backtest(_pos(panel), panel, inf)
+    with pytest.raises(ConfigError, match="roll_cost"):
+        backtest(_pos(panel), panel, roll_cost=float("inf"))
+    with pytest.raises(ConfigError, match="roll_days"):
+        backtest(_pos(panel), panel, roll_days=2.5)  # type: ignore[arg-type]

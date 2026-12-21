@@ -93,7 +93,7 @@ def execution_costs(
     cols = panel.pnl.columns
     if isinstance(base, pd.DataFrame):
         _check_assets(set(map(str, base.columns)), panel, "base")
-        cost = base.reindex(index=panel.pnl.index, columns=cols).astype(float).to_numpy()
+        cost = base.reindex(index=panel.pnl.index, columns=cols).to_numpy(dtype=float, copy=True)
     else:
         _check_assets(set(map(str, base)), panel, "base")
         cost = np.tile(np.array([float(base.get(str(c), 0.0)) for c in cols]), (len(panel.pnl), 1))
@@ -132,17 +132,21 @@ def limit_locked(panel: AssetPanel, limit: float | Mapping[str, float], tol: flo
     return pd.DataFrame(hit, index=panel.pnl.index, columns=cols)
 
 
-def lock_positions(positions: pd.DataFrame, locked: pd.DataFrame) -> pd.DataFrame:
-    """Keep the previous position on locked rows (the order could not fill), as on a market holiday.
+def lock_positions(positions: pd.DataFrame, locked: pd.DataFrame, traded: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Keep the last tradable position on locked rows (the order could not fill), as on a market holiday.
 
     Args:
         positions: Date x asset positions.
         locked: Boolean frame from :func:`limit_locked` (reindexed to ``positions``; missing = open).
+        traded: The panel's ``traded`` mask. Pass it when positions are NaN on closed rows: a locked row then keeps
+            the last position of a row the market was open and unlocked, never the NaN of a closed row (= flat).
 
     Returns:
         A new frame.
     """
     open_ = ~locked.reindex(index=positions.index, columns=positions.columns).fillna(False).astype(bool)
+    if traded is not None:
+        open_ &= traded.reindex(index=positions.index, columns=positions.columns).fillna(False).astype(bool)
     return carry_untraded(positions, open_)
 
 
@@ -178,8 +182,11 @@ def fx_adjust(
         lv = level.reindex(panel.pnl.index.union(level.index)).sort_index().ffill().reindex(panel.pnl.index)
         if (lv.dropna() <= 0).any():
             raise ConfigError(f"fx level for {ccy!r} must be > 0")
-        if panel.kinds[asset] == "return":
-            pnl[asset] = (1.0 + pnl[asset]) * lv / lv.shift(1) - 1.0
+        if (
+            panel.kinds[asset] == "return"
+        ):  # against the level at the asset's previous TRADED row: closed days keep their move
+            prev = lv.where(panel.traded[asset]).ffill().shift(1)
+            pnl[asset] = (1.0 + pnl[asset]) * lv / prev - 1.0
         else:
             pnl[asset] *= lv
         missing += int(lv.isna().sum())

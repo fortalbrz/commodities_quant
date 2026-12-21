@@ -147,3 +147,46 @@ def test_fx_adjust_returns_and_prices() -> None:
         fx_adjust(panel, {"BRL": fx}, {"ZZ": "BRL"})
     with pytest.raises(ConfigError, match="fx"):
         fx_adjust(panel, {"BRL": -fx}, {"BRLROOT": "BRL"})
+
+
+def test_review_lock_does_not_sell_out_when_the_asset_was_closed_the_row_before() -> None:
+    keep = np.ones(N, dtype=bool)
+    keep[30] = False
+    rng = np.random.default_rng(2)
+    frames = {
+        "A": pd.DataFrame({"base_date": DAYS[keep], "ret": rng.normal(0, 0.001, keep.sum())}),
+        "B": pd.DataFrame({"base_date": DAYS, "ret": rng.normal(0, 0.001, N)}),
+    }
+    panel = asset_panel(frames)
+    pnl = panel.pnl.copy()
+    pnl.loc[DAYS[31], "A"] = 0.08
+    panel = type(panel)(pnl, panel.rolled, panel.traded, panel.kinds)
+    pos = pd.DataFrame(1.0, index=panel.pnl.index, columns=panel.pnl.columns).where(
+        panel.traded
+    )  # NaN on A's closed row
+    locked = limit_locked(panel, 0.07)
+    assert locked["A"].iloc[31]
+    out = lock_positions(pos, locked, panel.traded)
+    assert out["A"].iloc[31] == 1.0  # keeps the last position it could have traded, not NaN = flat
+
+
+def test_review_frame_base_with_slippage_or_volume_does_not_crash() -> None:
+    panel = _panel()
+    quote = pd.DataFrame(np.full((N, 2), 2e-4), index=DAYS, columns=["A", "B"])  # one float block
+    out = execution_costs(panel, quote, volume=_volume(), slip_sigma=0.5)
+    assert np.isfinite(out.to_numpy()).all()
+    assert quote.to_numpy().max() == 2e-4  # the caller's frame is not modified
+
+
+def test_review_fx_keeps_the_move_over_a_day_the_asset_did_not_trade() -> None:
+    days = DAYS[:6]
+    keep = np.array([True, True, False, True, True, True])
+    frames = {
+        "BRL": pd.DataFrame({"base_date": days[keep], "ret": 0.0}),
+        "USD": pd.DataFrame({"base_date": days, "ret": 0.0}),
+    }
+    panel = asset_panel(frames)
+    fx = pd.Series(0.2 * 1.01 ** np.arange(6), index=days)
+    out = fx_adjust(panel, {"BRL": fx}, {"BRL": "BRL"})
+    growth = float(np.prod(1 + out.pnl["BRL"].dropna().to_numpy()))
+    assert growth == pytest.approx(1.01**5, rel=1e-12)  # the closed day's 1 % is in the next traded return
