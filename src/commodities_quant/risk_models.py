@@ -472,3 +472,215 @@ def rolling_var(
     else:
         _roll_fhs(r, out, level, window, refit)
     return pd.Series(out, index=series.index, name=f"{method}_var")
+
+
+#: Named historical windows (public dates; the P&L comes from the return history the caller supplies).
+STRESS_WINDOWS: dict[str, tuple[str, str]] = {
+    "lehman_2008": ("2008-09-15", "2008-12-31"),
+    "covid_2020": ("2020-02-20", "2020-04-21"),
+    "oil_negative_2020": ("2020-04-01", "2020-04-30"),
+    "us_drought_2012": ("2012-06-01", "2012-08-31"),
+}
+#: Fewest aligned rows for a factor regression, beyond the number of factors.
+MIN_FACTOR_ROWS = 20
+
+
+@dataclass(frozen=True)
+class StressResult:
+    """Stress P&L of a set of exposures.
+
+    Attributes:
+        pnl: Total P&L (NaN when the window is not covered by the data).
+        by_asset: P&L of each exposure.
+        worst_day_pnl: Worst single-day P&L inside a historical window (NaN for a hypothetical shock).
+        covered_days: Return dates of the window found in the data.
+        note: What is missing, else empty.
+    """
+
+    pnl: float
+    by_asset: Any
+    worst_day_pnl: float
+    covered_days: int
+    note: str = ""
+
+
+def shock_stress(exposures: Any, shocks: Any) -> StressResult:
+    """P&L of exposures under a hypothetical shock: ``exposure * shock`` per root (assets without a shock: 0).
+
+    Args:
+        exposures: Series of signed money exposures by root.
+        shocks: Mapping root -> simple return (``-0.3`` for a 30 % fall).
+
+    Returns:
+        The stress result; ``covered_days`` is 0 and ``worst_day_pnl`` NaN.
+
+    Raises:
+        ConfigError: If a shock names a root without an exposure.
+    """
+    import pandas as pd
+
+    exp = pd.Series(exposures, dtype=float)
+    unknown = [a for a in shocks if a not in exp.index]
+    if unknown:
+        raise ConfigError(f"shock for unknown exposure(s): {', '.join(map(str, unknown))}")
+    by = exp * pd.Series({a: shocks.get(a, 0.0) for a in exp.index}, dtype=float)
+    return StressResult(float(by.sum()), by, math.nan, 0)
+
+
+def window_stress(returns: Any, exposures: Any, start: Any, end: Any) -> StressResult:
+    """P&L of exposures over a historical window of the caller's own log returns.
+
+    Each root's window return is ``expm1`` of its summed log returns; the worst day is the lowest daily P&L.
+
+    Args:
+        returns: Date x root frame of daily log returns.
+        exposures: Series of signed money exposures by root (all must be columns of ``returns``).
+        start: First date of the window (inclusive).
+        end: Last date of the window (inclusive).
+
+    Returns:
+        The stress result; the part of the window the data covers is used (with a note); a window with no data
+        gives NaN, a note and a warning.
+
+    Raises:
+        ConfigError: If ``start`` is after ``end`` or an exposure is not a column of ``returns``.
+    """
+    import pandas as pd
+
+    lo, hi = pd.Timestamp(start), pd.Timestamp(end)
+    if lo > hi:
+        raise ConfigError(f"start {lo.date()} is after end {hi.date()}")
+    exp = pd.Series(exposures, dtype=float)
+    unknown = [a for a in exp.index if a not in returns.columns]
+    if unknown:
+        raise ConfigError(f"unknown root(s) in the exposures: {', '.join(map(str, unknown))}")
+    win = returns.loc[lo:hi, list(exp.index)].fillna(0.0)
+    if win.empty:
+        note = f"stress window {lo.date()} to {hi.date()} is not in the data"
+        logger.warning("%s", note)
+        return StressResult(math.nan, exp * math.nan, math.nan, 0, note)
+    by = np.expm1(win.sum()) * exp
+    daily = (np.expm1(win) * exp).sum(axis=1)
+    first, last = win.index.min(), win.index.max()
+    note = ""
+    if first - lo > pd.Timedelta(days=7) or hi - last > pd.Timedelta(days=7):
+        note = f"the data covers {first.date()} to {last.date()} of the window {lo.date()} to {hi.date()}"
+    return StressResult(float(by.sum()), by, float(daily.min()), len(win), note)
+
+
+@dataclass(frozen=True)
+class RiskContribution:
+    """Euler decomposition of a portfolio volatility.
+
+    Attributes:
+        volatility: ``sqrt(w' S w)``.
+        contribution: ``w_i (S w)_i / volatility`` per asset; adds up to the volatility.
+        share: ``contribution / volatility``; adds up to 1 (NaN for a zero-risk portfolio).
+    """
+
+    volatility: float
+    contribution: np.ndarray
+    share: np.ndarray
+
+
+def risk_contributions(cov: Any, weights: Any) -> RiskContribution:
+    """Volatility contribution of each position (Euler: ``w_i d vol / d w_i``).
+
+    Args:
+        cov: Covariance matrix of the asset returns (N x N).
+        weights: Positions (N), any unit consistent with ``cov``.
+
+    Returns:
+        The decomposition; NaN contributions when the portfolio has no risk.
+
+    Raises:
+        ConfigError: If the shapes do not match.
+    """
+    c, w = np.asarray(cov, dtype=float), np.asarray(weights, dtype=float).ravel()
+    if c.shape != (w.size, w.size):
+        raise ConfigError(f"cov shape {c.shape} does not match {w.size} weights")
+    vol = math.sqrt(max(float(w @ c @ w), 0.0))
+    if vol <= 0.0:
+        nan = np.full(w.size, math.nan)
+        return RiskContribution(vol, nan, nan.copy())
+    contrib = w * (c @ w) / vol
+    return RiskContribution(vol, contrib, contrib / vol)
+
+
+@dataclass(frozen=True)
+class FactorAttribution:
+    """Regression of a portfolio return on factor returns.
+
+    Attributes:
+        betas: Exposure to each factor.
+        shares: Share of the portfolio variance explained by each factor (adds up to ``r2``).
+        idiosyncratic: Share left unexplained (``1 - r2``).
+        r2: Explained share of the variance.
+        alpha: Intercept (per day).
+        n: Aligned rows used.
+    """
+
+    betas: Any
+    shares: Any
+    idiosyncratic: float
+    r2: float
+    alpha: float
+    n: int
+
+
+def factor_attribution(asset_returns: Any, weights: Any, factors: Any) -> FactorAttribution:
+    """Split a portfolio's variance into factor and idiosyncratic parts by an OLS on factor returns.
+
+    The portfolio return is ``asset_returns[weights.index] @ weights``; the share of factor ``k`` is
+    ``beta_k cov(f_k, p) / var(p)`` (the shares add up to R squared).
+
+    Args:
+        asset_returns: Date x root frame of returns.
+        weights: Series of portfolio weights by root.
+        factors: Date x factor frame (e.g. :func:`sector_factors`).
+
+    Returns:
+        The attribution; NaN (with a warning) when fewer than ``20 + number of factors`` aligned rows exist or the
+        portfolio return is constant.
+    """
+    import pandas as pd
+
+    w = pd.Series(weights, dtype=float)
+    port = (asset_returns[list(w.index)] * w).sum(axis=1, min_count=len(w))
+    table = pd.concat([port.rename("_p"), factors], axis=1, join="inner").dropna()
+    names = list(factors.columns)
+    nan = pd.Series(math.nan, index=names)
+    if len(table) < MIN_FACTOR_ROWS + len(names) or float(table["_p"].var()) <= 0.0:
+        logger.warning("factor_attribution: %d usable row(s) or no variance; no attribution", len(table))
+        return FactorAttribution(nan, nan.copy(), math.nan, math.nan, math.nan, len(table))
+    p = table["_p"].to_numpy()
+    x = np.column_stack([np.ones(len(table)), table[names].to_numpy()])
+    coef = np.linalg.lstsq(x, p, rcond=None)[0]
+    var_p = float(np.var(p, ddof=1))
+    shares = np.array([coef[i + 1] * float(np.cov(table[n].to_numpy(), p)[0, 1]) / var_p for i, n in enumerate(names)])
+    r2 = float(shares.sum())
+    return FactorAttribution(
+        pd.Series(coef[1:], index=names), pd.Series(shares, index=names), 1.0 - r2, r2, float(coef[0]), len(table)
+    )
+
+
+def sector_factors(returns: Any, sectors: Any) -> Any:
+    """Equal-weight return of each sector (roots without a sector are ignored).
+
+    Args:
+        returns: Date x root frame of returns.
+        sectors: Mapping root -> sector name.
+
+    Returns:
+        Date x sector frame (sectors sorted by name).
+
+    Raises:
+        ConfigError: If a root of ``sectors`` is not a column of ``returns``.
+    """
+    import pandas as pd
+
+    unknown = [a for a in sectors if a not in returns.columns]
+    if unknown:
+        raise ConfigError(f"unknown root(s) in the sector map: {', '.join(map(str, unknown))}")
+    names = sorted(set(sectors.values()))
+    return pd.DataFrame({n: returns[[a for a, s in sectors.items() if s == n]].mean(axis=1) for n in names})
