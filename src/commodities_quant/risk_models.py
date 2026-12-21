@@ -180,12 +180,12 @@ def fhs_var(returns: Any, level: float = 0.99, horizon: int = 1, n_sims: int = 1
         :class:`TailRisk`; NaN with a note when the GARCH cannot be fitted.
 
     Raises:
-        ConfigError: If ``level`` is outside (0, 1), ``horizon`` or ``n_sims`` is below 1, or ``n_sims * horizon``
-            exceeds 10^7.
+        ConfigError: If ``level`` is outside (0, 1), ``horizon`` or ``n_sims`` is below 1, ``seed`` is negative, or
+            ``n_sims * horizon`` exceeds 10^7.
     """
     _check(level, horizon)
-    if n_sims < 1:
-        raise ConfigError(f"n_sims must be >= 1, got {n_sims}")
+    if n_sims < 1 or seed < 0:
+        raise ConfigError(f"n_sims must be >= 1 and seed >= 0, got {n_sims} and {seed}")
     if n_sims * horizon > MAX_FHS_CELLS:
         raise ConfigError(f"n_sims * horizon = {n_sims * horizon} cells; at most {MAX_FHS_CELLS}")
     fit = garch_fit(returns)
@@ -264,6 +264,10 @@ def evt_var(returns: Any, level: float = 0.99, threshold_q: float = 0.95, horizo
     if not (math.isfinite(xi) and beta > 0.0):
         return _nan_tail("evt", level, horizon, int(exceed.size), "the exceedances do not fit a Pareto tail")
     ratio = n / exceed.size * (1.0 - level)
+    if ratio >= 1.0:  # many losses tie at the threshold: the level lies below it, the formula would extrapolate down
+        return _nan_tail(
+            "evt", level, horizon, int(exceed.size), "too many tied losses at the threshold for this level"
+        )
     var = u + beta * math.log(1.0 / ratio) if abs(xi) < 1e-9 else u + beta / xi * (ratio ** (-xi) - 1.0)
     es = var / (1.0 - xi) + (beta - xi * u) / (1.0 - xi) if xi < 1.0 else math.nan
     scale = math.sqrt(horizon)
@@ -525,11 +529,12 @@ def shock_stress(exposures: Any, shocks: Any) -> StressResult:
     import pandas as pd
 
     exp = pd.Series(exposures, dtype=float)
+    shocks = dict(shocks)
     unknown = [a for a in shocks if a not in exp.index]
     if unknown:
         raise ConfigError(f"shock for unknown exposure(s): {', '.join(map(str, unknown))}")
     by = exp * pd.Series({a: shocks.get(a, 0.0) for a in exp.index}, dtype=float)
-    return StressResult(float(by.sum()), by, math.nan, 0)
+    return StressResult(float(by.sum(skipna=False)), by, math.nan, 0)
 
 
 def window_stress(returns: Any, exposures: Any, start: Any, end: Any) -> StressResult:
@@ -559,18 +564,27 @@ def window_stress(returns: Any, exposures: Any, start: Any, end: Any) -> StressR
     unknown = [a for a in exp.index if a not in returns.columns]
     if unknown:
         raise ConfigError(f"unknown root(s) in the exposures: {', '.join(map(str, unknown))}")
-    win = returns.loc[lo:hi, list(exp.index)].fillna(0.0)
+    win = returns.loc[lo:hi, list(exp.index)]
     if win.empty:
         note = f"stress window {lo.date()} to {hi.date()} is not in the data"
         logger.warning("%s", note)
         return StressResult(math.nan, exp * math.nan, math.nan, 0, note)
-    by = np.expm1(win.sum()) * exp
-    daily = (np.expm1(win) * exp).sum(axis=1)
+    by = np.expm1(win.sum(min_count=1)) * exp  # a root with no return in the window is NaN, never 0
+    gaps = int(win.loc[:, win.notna().any()].isna().to_numpy().sum())
+    daily = (np.expm1(win.fillna(0.0)) * exp).sum(axis=1)  # a missing day counts as 0 in the daily path only
     first, last = win.index.min(), win.index.max()
-    note = ""
+    notes = []
     if first - lo > pd.Timedelta(days=7) or hi - last > pd.Timedelta(days=7):
-        note = f"the data covers {first.date()} to {last.date()} of the window {lo.date()} to {hi.date()}"
-    return StressResult(float(by.sum()), by, float(daily.min()), len(win), note)
+        notes.append(f"the data covers {first.date()} to {last.date()} of the window {lo.date()} to {hi.date()}")
+    absent = [str(a) for a in by.index[by.isna()]]
+    if absent:
+        notes.append(f"no return in the window for {', '.join(absent)}")
+    if gaps:
+        notes.append(f"{gaps} missing return(s) inside the window counted as 0")
+    note = "; ".join(notes)
+    if absent:
+        logger.warning("window_stress: %s", note)
+    return StressResult(float(by.sum(skipna=False)), by, math.nan if absent else float(daily.min()), len(win), note)
 
 
 @dataclass(frozen=True)

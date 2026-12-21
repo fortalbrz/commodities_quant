@@ -791,6 +791,8 @@ TAIL_METHODS: dict[str, tuple[str, ...]] = {
 }
 #: Returns of every rolling estimate in the tail-risk backtest.
 TAIL_BACKTEST_WINDOW = 250
+#: Largest absolute weight of :func:`tail_risk_run` (a fraction of capital; leverage beyond this is a typo).
+MAX_TAIL_WEIGHT = 1e6
 RISK_METHODS: dict[str, tuple[str, ...]] = {
     "all": ("historical", "parametric", "mc"),
     "historical": ("historical",),
@@ -911,6 +913,14 @@ def _evt_threshold(level: float) -> float:
     return 0.95 if level > 0.96 else max(level * 0.9, 0.01)
 
 
+def _evt(port: pd.Series, level: float, horizon: int) -> TailRisk:
+    if level <= 0.5:  # a peaks-over-threshold tail needs the level above the median
+        note = "evt needs a level above 0.5"
+        logger.warning("evt: %s", note)
+        return TailRisk("evt", level, horizon, math.nan, math.nan, 0, math.nan, note)
+    return evt_var(port, level, _evt_threshold(level), horizon)
+
+
 def _tail_backtest(port: pd.Series, method: str, level: float) -> dict[str, float]:
     """Coverage and independence tests of the one-day rolling VaR of ``method`` (empty when too short)."""
     w = TAIL_BACKTEST_WINDOW
@@ -918,7 +928,10 @@ def _tail_backtest(port: pd.Series, method: str, level: float) -> dict[str, floa
         logger.warning("tail_risk_run: %d returns, need %d to backtest %s", len(port), w + 30, method)
         return {}
     var = rolling_var(port, method, level, window=w, refit=63)
-    ex = var_exceptions(port, var).to_numpy()[w:]
+    ex = var_exceptions(port, var).to_numpy()[w:][np.isfinite(var.to_numpy(dtype=float)[w:])]  # days with a VaR only
+    if ex.size == 0:
+        logger.warning("tail_risk_run: %s gave no VaR to backtest", method)
+        return {}
     pof, ind, cc = kupiec_pof(ex, level), christoffersen_independence(ex), christoffersen_cc(ex, level)
     return {"n": float(pof.n), "exceptions": float(pof.exceptions), "expected": pof.n * (1.0 - level),
             "kupiec_p": pof.pvalue, "independence_p": ind.pvalue, "cc_p": cc.pvalue}  # fmt: skip
@@ -958,7 +971,8 @@ def tail_risk_run(
         The run; a method that cannot be computed is NaN with a note, never an exception.
 
     Raises:
-        ConfigError: On no roots, an unknown method or weight root, or a bad level, horizon, window or sims.
+        ConfigError: On no roots, an unknown method or weight root, non-finite, huge or all-zero weights, or a bad
+            level, horizon, window or sims.
     """
     choice = methods.strip().lower()
     if choice not in TAIL_METHODS:
@@ -979,18 +993,23 @@ def tail_risk_run(
     if unknown:
         raise ConfigError(f"weights for unknown root(s): {', '.join(unknown)}")
     w = {n: given.get(n, 0.0) if weights else 1.0 / len(names) for n in names}
-    returns = risk_returns(frames, pd.Timestamp.max.normalize(), window=window)
+    if any(not math.isfinite(v) or abs(v) > MAX_TAIL_WEIGHT for v in w.values()):
+        raise ConfigError(f"weights must be finite and at most {MAX_TAIL_WEIGHT:g} in absolute value")
+    active = [n for n in names if abs(w[n]) > 0.0]  # a root with no weight must not restrict the dates
+    if not active:
+        raise ConfigError("the weights are all zero")
+    returns = risk_returns({n: frames[n] for n in active}, pd.Timestamp.max.normalize(), window=window)
     wanted = TAIL_METHODS[choice]
     if returns.empty:
         note = "no date on which every root has a return"
         nan = [TailRisk(m, level, horizon, math.nan, math.nan, 0, math.nan, note) for m in wanted]
         return TailRiskRun(nan, {}, w, None, 0)
-    port = pd.Series(returns.to_numpy() @ np.array([w[n] for n in names]), index=returns.index)
+    port = pd.Series(returns.to_numpy() @ np.array([w[n] for n in active]), index=returns.index)
     run = {
         "historical": lambda: historical_tail(port, level, horizon),
         "normal": lambda: normal_tail(port, level, horizon),
         "fhs": lambda: fhs_var(port, level, horizon, sims, seed),
-        "evt": lambda: evt_var(port, level, _evt_threshold(level), horizon),
+        "evt": lambda: _evt(port, level, horizon),
     }
     results = [run[m]() for m in wanted]
     tests = {m: _tail_backtest(port, m, level) for m in wanted if backtest and m != "evt"}
