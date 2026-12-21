@@ -40,7 +40,7 @@ Volatility targeting exists. Missing:
 - Trade buffering (no-trade bands) to cut turnover.
 - Margin and leverage limits, position limits, capacity and market-impact estimates.
 
-## 4. Execution realism
+## 4. Execution realism — done in 0.1.1 (`commodities_quant.execution`; intraday data stays out of scope)
 
 Costs are a flat 2 bp today. Missing:
 

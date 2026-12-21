@@ -29,6 +29,11 @@ written.
   `backtest / sweep`; notebook 04.
   Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
+- [x] **M11 — Execution realism** (`feat/execution-costs`, release 0.1.1): liquidity-aware cost frame with slippage,
+  roll spreading and roll cost, limit-move locks, FX conversion; `backtest` accepts `roll_days`, `roll_cost`,
+  `limit_pct`, `slip_sigma`; notebook 13.
+  Spec: [execution](superpowers/specs/2026-12-20-execution-costs-design.md) ·
+  plan: [plan](superpowers/plans/2026-12-20-execution-costs.md).
 - [x] **M10 — Portfolio construction** (`feat/portfolio`, release 0.1.1): Ledoit-Wolf covariance, inverse-vol / risk
   parity / HRP weights, book-level volatility targeting, no-trade bands, gross / margin limits, square-root impact
   and capacity; `backtest` accepts `sizing`, `cov_window`, `buffer`, `max_gross`; notebook 12.

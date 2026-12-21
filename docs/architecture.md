@@ -63,6 +63,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `ml.py` | Pooled ridge signal with purged walk-forward evaluation. | M9 |
 | `exogenous.py` | COT / fundamentals / weather from files, `align_release` (point in time). | M9 |
 | `portfolio.py` | Ledoit-Wolf covariance, inverse-vol / risk-parity / HRP weights, book-level `portfolio_positions`, no-trade bands, gross / margin limits, square-root impact and capacity curve. Pure and point in time. | M10 |
+| `execution.py` | Liquidity-aware cost frame (volume multiplier, slippage), limit-move locks, FX conversion of unit pnl; `backtest` takes the cost frame, `roll_days`, `roll_cost`. | M11 |
 | `validation.py` | Is the best of many trials more than luck: PSR / deflated Sharpe, p-value adjusters and the HLZ haircut, stationary bootstrap (Reality Check, SPA, intervals) by count-matrix matmul on `xp`, PBO (CSCV), purged K-fold and walk-forward splits, `validate_trials`. Per-replicate `SeedSequence` streams: device, chunk and worker invariant. | M8 |
 | `special.py` | `erfc`, `norm_cdf`, `norm_pdf`, `norm_ppf` on `xp` (no SciPy). | M4 |
 | `options.py` | Black-76 price and Greeks, implied vol (bracketed Newton on ln price, active-set loop) on `xp`; option quote files, forwards, `implied_vols`. | M4 |
