@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Portfolio construction** (`commodities_quant.portfolio`): Ledoit-Wolf covariance and a point-in-time rolling
+  covariance, inverse-volatility, risk-parity (equal risk contribution) and hierarchical-risk-parity weights,
+  `portfolio_positions` (sizes the whole book to a volatility target from the shrunk covariance, so correlated books
+  no longer over- or undershoot), no-trade bands, position / gross / margin limits, and square-root market-impact
+  drag with a capacity curve. `backtest_run`, the `backtest` command and `POST /v1/backtest` accept `sizing`,
+  `cov_window`, `buffer` and `max_gross`; the defaults leave existing results unchanged. Notebook
+  `12_portfolio.ipynb` (`make nb-12`), seven figures.
 - **Commodity-specific signals**: curve factors (slope, curvature, whole-curve carry) and basis-momentum, skewness and
   idiosyncratic-volatility factors, a Carver-style trend ensemble (EWMAC speeds, expanding forecast scalars, forecast
   diversification multiplier), a Gaussian HMM (EM in NumPy, forward-filtered) and a CUSUM detector (`regime`), a ridge

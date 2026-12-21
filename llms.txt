@@ -67,6 +67,7 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [notebooks/08_deseasonalization.ipynb](notebooks/08_deseasonalization.ipynb): deseasonalizing series and futures curves
 - [notebooks/09_gallery.ipynb](notebooks/09_gallery.ipynb): a gallery of 14 plotly figures, one small analysis per SDK area (seed and seeded synthetic data)
 - [notebooks/10_validation.ipynb](notebooks/10_validation.ipynb): 11 plotly figures: the same momentum grid on noise and on a trend, deflated Sharpe, adjusted p-values, SPA, PBO, bootstrap intervals, purged splits, and the seed data
+- [notebooks/12_portfolio.ipynb](notebooks/12_portfolio.ipynb): 7 plotly figures: Ledoit-Wolf shrinkage, risk weights (equal / inverse-vol / risk parity / HRP), a book at its volatility target, no-trade bands, gross and margin limits, capacity under square-root impact, the service options on seed data
 - [notebooks/11_commodity_signals.ipynb](notebooks/11_commodity_signals.ipynb): 11 plotly figures: curve factors, basis-momentum, skewness / idiosyncratic volatility, the trend ensemble, HMM and CUSUM, a ridge signal, COT / fundamentals / weather and the release-date rule
 
 ## Optional
