@@ -7,6 +7,8 @@ Pure NumPy (the arrays are small, no GPU path pays). Prices are discounted by ``
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -273,3 +275,197 @@ def american_tree(
         prices = f * u ** np.arange(i, -i - 1, -2, dtype=float)
         value = np.maximum(disc * (p * value[:-1] + (1.0 - p) * value[1:]), np.maximum(sgn * (prices - k), 0.0))
     return float(value[0])
+
+
+@dataclass(frozen=True)
+class SviParams:
+    """Raw SVI total-variance parameters: ``w(k) = a + b (rho (k - m) + sqrt((k - m)^2 + sigma^2))``.
+
+    Attributes:
+        a: Level.
+        b: Wing slope scale (>= 0).
+        rho: Skew in [-1, 1].
+        m: Horizontal shift.
+        sigma: Smile width (> 0).
+    """
+
+    a: float
+    b: float
+    rho: float
+    m: float
+    sigma: float
+
+
+@dataclass(frozen=True)
+class SviFit:
+    """A fitted SVI slice and its arbitrage report.
+
+    Attributes:
+        params: Fitted parameters (NaN when ``ok`` is False).
+        rmse: Root mean squared error in total variance (NaN when ``ok`` is False).
+        min_g: Smallest butterfly density factor ``g(k)`` on the check grid (>= 0 means no butterfly arbitrage).
+        butterfly_ok: ``min_g >= -1e-8``.
+        n: Points used.
+        ok: True when a fit was produced.
+    """
+
+    params: SviParams
+    rmse: float
+    min_g: float
+    butterfly_ok: bool
+    n: int
+    ok: bool
+
+
+_SVI_MIN_POINTS = 5
+_G_TOL = -1e-8
+
+
+def svi_total_variance(params: SviParams, k: Any) -> Any:
+    """Raw SVI total implied variance at log-moneyness ``k``.
+
+    Args:
+        params: SVI parameters.
+        k: Log-moneyness ``ln(K / F)``.
+
+    Returns:
+        ``w(k)`` (float for scalar ``k``).
+
+    Raises:
+        ConfigError: If ``sigma <= 0``, ``b < 0`` or ``rho`` is outside [-1, 1].
+    """
+    if not params.sigma > 0:
+        raise ConfigError(f"SVI sigma must be > 0, got {params.sigma}")
+    if not (-1.0 <= params.rho <= 1.0) or params.b < 0:
+        raise ConfigError(f"SVI needs b >= 0 and rho in [-1, 1], got b={params.b}, rho={params.rho}")
+    x = np.asarray(k, dtype=float) - params.m
+    out = params.a + params.b * (params.rho * x + np.sqrt(x * x + params.sigma**2))
+    return float(out) if out.ndim == 0 else out
+
+
+def svi_butterfly(params: SviParams, k: Any = None) -> float:
+    """Smallest Gatheral-Jacquier density factor ``g(k)`` of a slice (>= 0: no butterfly arbitrage).
+
+    ``g = (1 - k w' / 2w)^2 - w'^2 / 4 (1 / w + 1 / 4) + w'' / 2``; the risk-neutral density is ``g / sqrt(2 pi w)``
+    times a positive factor.
+
+    Args:
+        params: SVI parameters.
+        k: Check grid; default ``linspace(-2, 2, 801)`` around the shift ``m``.
+
+    Returns:
+        ``min g(k)`` over the grid (-inf where ``w <= 0``). Parameters are validated as in
+        :func:`svi_total_variance`.
+    """
+    grid = params.m + np.linspace(-2.0, 2.0, 801) if k is None else np.asarray(k, dtype=float)
+    w = np.asarray(svi_total_variance(params, grid))
+    x = grid - params.m
+    r = np.sqrt(x * x + params.sigma**2)
+    w1 = params.b * (params.rho + x / r)
+    w2 = params.b * params.sigma**2 / r**3
+    with np.errstate(divide="ignore", invalid="ignore"):
+        g = (1.0 - grid * w1 / (2.0 * w)) ** 2 - w1**2 / 4.0 * (1.0 / w + 0.25) + w2 / 2.0
+    g = np.where(w > 0, g, -np.inf)
+    return float(np.min(g))
+
+
+def _svi_inner(k: np.ndarray, w: np.ndarray, m: float, s: float) -> tuple[float, SviParams]:
+    """Zeliade reduction: for fixed ``(m, sigma)`` the other three parameters solve a linear least squares."""
+    y = (k - m) / s
+    r = np.sqrt(y * y + 1.0)
+    design = np.column_stack([np.ones_like(y), y, r])
+    _, d, c = np.linalg.lstsq(design, w, rcond=None)[0]
+    c = float(np.clip(c, 0.0, 2.0 * s))  # c = b sigma; Lee's wing bound b (1 + |rho|) <= 2
+    dmax = min(c, 2.0 * s - c)
+    d = float(np.clip(d, -dmax, dmax))
+    a = float(np.mean(w - d * y - c * r))
+    rho = d / c if c > 0 else 0.0
+    a = max(a, -c * np.sqrt(1.0 - rho * rho) + 1e-12)  # keeps min w positive
+    resid = a + d * y + c * r - w
+    return float(np.sum(resid * resid)), SviParams(a, c / s, rho, m, s)
+
+
+def svi_fit(k: Any, w: Any) -> SviFit:
+    """Fit a raw SVI slice to total variances by Zeliade's reduction (grid over ``(m, sigma)``, linear solve inside).
+
+    The linear part is projected on ``0 <= b sigma <= 2 sigma``, ``|rho| <= 1`` and Lee's wing bound
+    ``b (1 + |rho|) <= 2``, and the level is lifted so that the minimum variance stays positive. The density
+    condition is not imposed: it is measured (``min_g``) and reported, never assumed.
+
+    Args:
+        k: Log-moneyness points.
+        w: Total variances ``sigma_impl^2 t`` at those points.
+
+    Returns:
+        :class:`SviFit`; ``ok`` False (NaN parameters, one warning) with fewer than 5 finite points.
+
+    Raises:
+        ConfigError: If ``k`` and ``w`` differ in length.
+    """
+    ka, wa = np.asarray(k, dtype=float), np.asarray(w, dtype=float)
+    if ka.shape != wa.shape or ka.ndim != 1:
+        raise ConfigError(f"k and w must be 1-D with the same length, got {ka.shape} and {wa.shape}")
+    keep = np.isfinite(ka) & np.isfinite(wa) & (wa > 0)
+    ka, wa = ka[keep], wa[keep]
+    nan = float("nan")
+    if ka.size < _SVI_MIN_POINTS or np.ptp(ka) <= 0:
+        logger.warning("svi_fit: %d usable point(s), need %d; no fit", ka.size, _SVI_MIN_POINTS)
+        return SviFit(SviParams(nan, nan, nan, nan, nan), nan, nan, False, int(ka.size), False)
+    span = float(np.ptp(ka))
+    m_lo, m_hi = float(ka.min() - 0.5 * span), float(ka.max() + 0.5 * span)
+    s_lo, s_hi = 0.01 * span, 2.0 * span
+    best = (np.inf, SviParams(nan, nan, nan, nan, nan))
+    for _ in range(8):
+        for m in np.linspace(m_lo, m_hi, 21):
+            for s in np.geomspace(s_lo, s_hi, 21):
+                cand = _svi_inner(ka, wa, float(m), float(s))
+                if cand[0] < best[0]:
+                    best = cand
+        m0, s0 = best[1].m, best[1].sigma
+        dm, f = (m_hi - m_lo) / 10.0, (s_hi / s_lo) ** 0.1
+        m_lo, m_hi, s_lo, s_hi = m0 - dm, m0 + dm, s0 / f, s0 * f
+    params = best[1]
+    rmse = float(np.sqrt(best[0] / ka.size))
+    grid = np.linspace(ka.min() - 0.5 * span, ka.max() + 0.5 * span, 801)
+    min_g = svi_butterfly(params, grid)
+    return SviFit(params, rmse, min_g, min_g >= _G_TOL, int(ka.size), True)
+
+
+def svi_calendar_violations(slices: Any, k: Any = None) -> float:
+    """Largest fall of total variance from one expiry to the next, over a log-moneyness grid (0: none).
+
+    Calendar arbitrage-free slices ordered by expiry have ``w`` non-decreasing at every ``k``.
+
+    Args:
+        slices: :class:`SviParams` ordered by increasing expiry.
+        k: Check grid; default ``linspace(-1, 1, 401)``.
+
+    Returns:
+        ``min over k and neighbouring expiries of (w_next - w_prev)``, capped at 0 (so a clean surface gives 0.0).
+        Parameters are validated as in :func:`svi_total_variance`.
+    """
+    grid = np.linspace(-1.0, 1.0, 401) if k is None else np.asarray(k, dtype=float)
+    ws = [np.asarray(svi_total_variance(p, grid)) for p in slices]
+    gaps = [float(np.min(nxt - prev)) for prev, nxt in pairwise(ws)]
+    return min([0.0, *gaps])
+
+
+def svi_skew(params: SviParams, t: float, k: float = 0.1) -> float:
+    """Skew of a slice: implied vol at ``-k`` minus implied vol at ``+k`` (positive: puts richer than calls).
+
+    Args:
+        params: SVI parameters.
+        t: Years to expiry (> 0).
+        k: Log-moneyness distance (> 0).
+
+    Returns:
+        The vol difference in vol units.
+
+    Raises:
+        ConfigError: If ``t <= 0`` or ``k <= 0``.
+    """
+    if not (t > 0 and k > 0):
+        raise ConfigError(f"need t > 0 and k > 0, got t={t}, k={k}")
+    lo = np.sqrt(float(svi_total_variance(params, -k)) / t)
+    hi = np.sqrt(float(svi_total_variance(params, k)) / t)
+    return float(lo - hi)
