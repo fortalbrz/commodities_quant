@@ -24,6 +24,8 @@ MIN_GARCH = 100
 #: Fewest tail exceedances for a generalised Pareto fit.
 MIN_EXCEEDANCES = 20
 _PERSISTENCE_MAX = 0.9999
+#: Largest ``n_sims * horizon`` of :func:`fhs_var` (the simulation holds that many shocks).
+MAX_FHS_CELLS = 10**7
 
 
 @dataclass(frozen=True)
@@ -178,11 +180,14 @@ def fhs_var(returns: Any, level: float = 0.99, horizon: int = 1, n_sims: int = 1
         :class:`TailRisk`; NaN with a note when the GARCH cannot be fitted.
 
     Raises:
-        ConfigError: If ``level`` is outside (0, 1) or ``horizon``, ``n_sims`` is below 1.
+        ConfigError: If ``level`` is outside (0, 1), ``horizon`` or ``n_sims`` is below 1, or ``n_sims * horizon``
+            exceeds 10^7.
     """
     _check(level, horizon)
     if n_sims < 1:
         raise ConfigError(f"n_sims must be >= 1, got {n_sims}")
+    if n_sims * horizon > MAX_FHS_CELLS:
+        raise ConfigError(f"n_sims * horizon = {n_sims * horizon} cells; at most {MAX_FHS_CELLS}")
     fit = garch_fit(returns)
     if not fit.ok:
         return _nan_tail("fhs", level, horizon, fit.n, f"GARCH needs {MIN_GARCH} finite returns with variance")

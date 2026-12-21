@@ -114,3 +114,10 @@ def test_evt_degenerate_cases(monkeypatch) -> None:
     assert np.isnan(evt_var(np.random.default_rng(0).normal(size=40), 0.99).var)  # too few exceedances
     with pytest.raises(ConfigError, match="threshold"):
         evt_var(np.random.default_rng(0).normal(size=1000), 0.9, threshold_q=0.95)
+
+
+def test_fhs_caps_paths_times_horizon() -> None:
+    r = _garch_path(400, seed=9)
+    with pytest.raises(ConfigError, match="cells"):
+        fhs_var(r, 0.99, 1000, 100_000)
+    assert np.isfinite(fhs_var(r, 0.99, 250, 4000).var)  # 10^6 cells: fine

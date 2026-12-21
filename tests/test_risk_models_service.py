@@ -140,3 +140,9 @@ def test_cli_and_api(seeded, cfg, client) -> None:
     assert client.post("/v1/risk/tail", json={"roots": ["ZS"], "level": 1.5}).status_code == 422
     assert client.post("/v1/risk/tail", json={"roots": ["ZS"], "weights": {"XX": 1}}).status_code == 400
     assert client.post("/v1/risk/tail", json={"roots": []}).status_code == 422
+
+
+def test_api_rejects_paths_times_horizon_beyond_the_cap(client) -> None:
+    big = client.post("/v1/risk/tail", json={"roots": ["ZS"], "method": "fhs", "sims": 100_000, "horizon": 1000})
+    assert big.status_code == 422
+    assert "cells" in big.text

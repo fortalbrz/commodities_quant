@@ -33,6 +33,7 @@ from commodities_quant.errors import (
     DataNotFoundError,
     DependencyError,
 )
+from commodities_quant.risk_models import MAX_FHS_CELLS
 from commodities_quant.rolls import MAX_DEPTH
 from commodities_quant.services import MAX_BOOTSTRAP, MAX_K_AR_DIFF, MAX_LAG
 from commodities_quant.validation import MAX_BLOCKS
@@ -313,6 +314,12 @@ class TailRiskBody(BaseModel):
     sims: int = Field(10_000, ge=1, le=MAX_TAIL_SIMS)
     seed: int = Field(0, ge=0)
     backtest: bool = True
+
+    @model_validator(mode="after")
+    def _cells(self) -> TailRiskBody:
+        if self.method in {"all", "fhs"} and self.sims * self.horizon > MAX_FHS_CELLS:
+            raise ValueError(f"sims * horizon = {self.sims * self.horizon} cells; at most {MAX_FHS_CELLS}")
+        return self
 
 
 class RiskBody(BaseModel):
