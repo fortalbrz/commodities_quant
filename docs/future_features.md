@@ -32,6 +32,9 @@ All three have free sources. Factors that need no new data:
 Also: trend ensembles with a forecast-diversification multiplier (Carver-style), regime detection (HMM,
 change-point), machine learning with purged cross-validation.
 
+**Not done:** regime detection (HMM, change-point) and the ML signals are library-only (no service, CLI or API). The
+COT, EIA, WASDE, NOAA and ENSO data are not fetched: they enter as files you supply.
+
 ## 3. Portfolio construction — done in 1.1.2 (`commodities_quant.portfolio`, `backtest --sizing / --buffer / --max-gross`)
 
 Volatility targeting exists. Missing:
@@ -50,6 +53,9 @@ Costs are a flat 2 bp today. Missing:
 - Intraday data.
 - BRL/USD effects for the B3 contracts.
 
+**Not done:** intraday data. Deferred minors: slippage is 0 during the volatility warm-up; a limit lock after
+`max_gross` is not handled.
+
 ## 5. Options — done in 1.1.2 (`commodities_quant.option_models`; SABR and Bjerksund-Stensland not done)
 
 Black-76 is European and assumes positive prices.
@@ -59,6 +65,9 @@ Black-76 is European and assumes positive prices.
 - SVI or SABR surface fits with arbitrage-free constraints.
 - Variance-risk-premium and skew strategies; delta-hedged P&L attribution.
 
+**Not done:** SABR, Bjerksund-Stensland, a `style` field on the API and an option-pricing command. BAW can miss a fine
+binomial tree by several percent on long, high-carry options (documented).
+
 ## 6. Risk — done in 1.1.2 (`commodities_quant.risk_models`; no Student-t or multivariate GARCH)
 
 - Filtered historical simulation (GARCH) and extreme value theory for the tails.
@@ -66,12 +75,31 @@ Black-76 is European and assumes positive prices.
 - VaR backtests (Kupiec, Christoffersen), if not already present.
 - Factor-based risk attribution.
 
+**Not done:** Student-t and multivariate GARCH. Deferred minors: the GARCH grid cannot reach very reactive series
+(alpha above about 0.41); a constant factor in `factor_attribution` splits the intercept.
+
 ## 7. Infrastructure — point-in-time revisions and the universe done in 1.1.2; the rest waits for the author
 
 - Paid providers (the open part of M1b; waits for the vendor choice).
 - Point-in-time handling of revised fundamentals.
 - Paper and live trading with an order layer.
 - A survivorship-aware universe; seed data longer than the current 1-2 years.
+
+**Done:** vintage tables and the survivorship-aware universe (`commodities_quant.vintages`, `commodities_quant.universe`,
+commands `vintages` and `universe`). **Not done:** no API route for either (a route that reads server paths is a risk
+for no benefit); `survivorship_bias` averages partial first and last years.
+
+## Still open
+
+Everything left needs a decision or a resource only the author has:
+
+- **Paid data providers** (the open part of M1b): waits for the vendor choice.
+- **Paper and live trading with an order layer:** needs the risk and broker decisions.
+- **Seed data longer than 1-2 years:** nothing offline can create it; needs a real data source or a history file.
+- **`scripts/bench_validation.py`** has never been run: it needs an idle machine, and `VALIDATION_GPU_PAYS` stays
+  unset until it is. Run it, then set the flag with a dated note.
+- **Version label:** 1.1.2 was applied literally (the earlier releases were 0.1.0 and 0.1.1); if 0.1.2 was meant, it is
+  a one-line change per file.
 
 ## Suggested order
 
