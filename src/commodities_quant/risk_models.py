@@ -684,3 +684,49 @@ def sector_factors(returns: Any, sectors: Any) -> Any:
         raise ConfigError(f"unknown root(s) in the sector map: {', '.join(map(str, unknown))}")
     names = sorted(set(sectors.values()))
     return pd.DataFrame({n: returns[[a for a, s in sectors.items() if s == n]].mean(axis=1) for n in names})
+
+
+def historical_tail(returns: Any, level: float = 0.99, horizon: int = 1) -> TailRisk:
+    """Historical VaR and ES of the ``horizon``-day return (overlapping sums of the daily returns).
+
+    Args:
+        returns: Daily returns of the book.
+        level: Confidence level in (0, 1).
+        horizon: Days (>= 1).
+
+    Returns:
+        :class:`TailRisk`; NaN with a note when fewer than ``horizon + 1`` finite returns exist. A ``level`` outside
+        (0, 1) or ``horizon < 1`` is a ``ConfigError``.
+    """
+    _check(level, horizon)
+    r = _finite(returns)
+    if r.size <= horizon:
+        return _nan_tail("historical", level, horizon, int(r.size), f"{r.size} finite return(s) for {horizon} day(s)")
+    c = np.r_[0.0, np.cumsum(r)]
+    var, es = var_es(c[horizon:] - c[:-horizon], level)
+    return TailRisk("historical", level, horizon, var, es, int(r.size - horizon + 1))
+
+
+def normal_tail(returns: Any, level: float = 0.99, horizon: int = 1) -> TailRisk:
+    """Gaussian VaR and ES of the ``horizon``-day return (mean times ``horizon``, volatility times ``sqrt(horizon)``).
+
+    Args:
+        returns: Daily returns of the book.
+        level: Confidence level in (0, 1).
+        horizon: Days (>= 1).
+
+    Returns:
+        :class:`TailRisk`; NaN with a note for fewer than 30 finite returns or no variance. A ``level`` outside
+        (0, 1) or ``horizon < 1`` is a ``ConfigError``.
+    """
+    from commodities_quant.special import norm_pdf, norm_ppf
+
+    _check(level, horizon)
+    r = _finite(returns)
+    if r.size < 30 or float(np.std(r)) <= 0.0:
+        return _nan_tail("normal", level, horizon, int(r.size), "need 30 finite returns with variance")
+    mu, sd = float(r.mean()) * horizon, float(r.std(ddof=1)) * math.sqrt(horizon)
+    z = float(norm_ppf(level, np))
+    var = -mu + z * sd
+    es = -mu + sd * float(norm_pdf(z, np)) / (1.0 - level)
+    return TailRisk("normal", level, horizon, var, es, int(r.size))

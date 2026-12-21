@@ -907,6 +907,75 @@ def risk_command(
         raise typer.Exit(1)
 
 
+def _weights(text: str | None) -> dict[str, float] | None:
+    """``ZS=0.7,ZC=0.3`` -> ``{"ZS": 0.7, "ZC": 0.3}`` (None for no text)."""
+    if text is None:
+        return None
+    try:
+        return {k.strip().upper(): float(v) for k, v in (item.split("=") for item in text.split(",") if item.strip())}
+    except ValueError:
+        _fail(f"--weights must look like ZS=0.7,ZC=0.3, got {text!r}")
+
+
+@app.command("tail-risk", rich_help_panel=RISK)
+def tail_risk_command(
+    roots: Annotated[list[str], typer.Argument(help="Roots of the portfolio (e.g. ZS ZC CL).")],
+    method: Annotated[str, typer.Option(help="all | historical | normal | fhs | evt")] = "all",
+    level: Annotated[float, typer.Option(help="Confidence level.")] = 0.99,
+    horizon: Annotated[int, typer.Option(help="Days.")] = 1,
+    window: Annotated[int, typer.Option(help="Latest common return dates used.")] = 1000,
+    weights: Annotated[
+        str | None, typer.Option(help="Fractions of capital, e.g. ZS=0.7,ZC=0.3 (default: equal).")
+    ] = None,
+    sims: Annotated[int, typer.Option(help="Simulated paths of the fhs method.")] = 10_000,
+    seed: Annotated[int, typer.Option(help="Seed of the fhs simulation.")] = 0,
+    backtest: Annotated[bool, typer.Option("--backtest/--no-backtest", help="Test the rolling VaR.")] = True,
+    config: Config = None,
+) -> None:
+    """Tail-risk VaR and ES (historical, normal, filtered simulation, extreme value) of a weighted portfolio."""
+    settings = _settings(config)
+    for root in roots:
+        if root.strip().upper() not in settings.instruments:
+            _fail(f"unknown root {root!r} (see `instruments`)")
+    try:
+        with _data(settings.data_dir / "curves"), _ui.status("fitting the tail models"):
+            run = services.tail_risk_run(
+                settings, roots, _weights(weights), methods=method, level=level, horizon=horizon, window=window,
+                sims=sims, seed=seed, backtest=backtest,
+            )  # fmt: skip
+    except ConfigError as exc:
+        _fail(str(exc))
+    if run.as_of is None:
+        _ui.problem(run.results[0].note)
+        raise typer.Exit(1)
+    _ui.info(
+        f"{', '.join(run.weights)} as of {run.as_of.date()}, {run.n_returns} return dates, "
+        f"level {level}, horizon {horizon}"
+    )
+    table = pd.DataFrame({
+        "method": [r.method for r in run.results],
+        "VaR": ["nan" if r.note else f"{r.var:.2%}" for r in run.results],
+        "ES": ["nan" if r.note or r.es != r.es else f"{r.es:.2%}" for r in run.results],
+        "n": [r.n for r in run.results],
+    })  # fmt: skip
+    _ui.show(_ui.table(table, title="Tail risk (fraction of capital)"))
+    for res in run.results:
+        if res.note:
+            _ui.warn(f"{res.method}: {res.note}")
+    if run.backtests:
+        bt = pd.DataFrame({
+            "method": list(run.backtests),
+            "exceptions": [
+                f"{v['exceptions']:.0f} of {v['n']:.0f} (expected {v['expected']:.1f})" for v in run.backtests.values()
+            ],
+            "Kupiec p": [f"{v['kupiec_p']:.3f}" for v in run.backtests.values()],
+            "independence p": [f"{v['independence_p']:.3f}" for v in run.backtests.values()],
+        })  # fmt: skip
+        _ui.show(_ui.table(bt, title="One-day rolling VaR backtest (a small p rejects the model)"))
+    if all(res.note for res in run.results):
+        raise typer.Exit(1)
+
+
 @app.command("serve", rich_help_panel=SERVER)
 def serve_command(
     port: Annotated[
