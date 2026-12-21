@@ -21,3 +21,9 @@ no new dependencies, `risk.py` untouched.
 ### Task 5: service `tail_risk_run`, CLI `tail-risk`, API `POST /v1/risk/tail`
 ### Task 6: notebook 15, figure test, docs sync
 ### Task 7: gate, review, one fix pass, PR (base feat/options-models)
+
+## Changes made while executing
+- `STRESS_WINDOWS` holds dates only; the P&L is computed from the caller's returns (no hand-typed crisis numbers).
+- The service uses one weighted portfolio return (no multivariate model); the backtest needs 280 returns.
+- Security review: `fhs_var` and the route cap `n_sims * horizon` at 10^7.
+- Seed-data section of the notebook uses soybeans alone: the shipped roots share too few common return dates.

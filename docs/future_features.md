@@ -59,7 +59,7 @@ Black-76 is European and assumes positive prices.
 - SVI or SABR surface fits with arbitrage-free constraints.
 - Variance-risk-premium and skew strategies; delta-hedged P&L attribution.
 
-## 6. Risk
+## 6. Risk — done in 0.1.1 (`commodities_quant.risk_models`; no Student-t or multivariate GARCH)
 
 - Filtered historical simulation (GARCH) and extreme value theory for the tails.
 - Stress scenarios (2008, 2020, drought years).

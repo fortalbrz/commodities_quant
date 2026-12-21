@@ -69,6 +69,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `option_models.py` | Bachelier, Barone-Adesi-Whaley and binomial American prices, SVI fit with butterfly / calendar checks, delta-hedged P&L attribution, variance-premium signal. NumPy only. | M12 |
 | `options.py` | Black-76 price and Greeks, implied vol (bracketed Newton on ln price, active-set loop) on `xp`; option quote files, forwards, `implied_vols`. | M4 |
 | `surface.py` | `VolSurface` (linear in k, linear in total variance across expiries), `vol_surface`, `arbitrage()`. | M4 |
+| `risk_models.py` | GARCH(1,1), filtered historical simulation, extreme value VaR / ES, Kupiec and Christoffersen tests, rolling VaR, stress windows and shocks, risk contributions, factor attribution. NumPy only. | M13 |
 | `risk.py` | `Book`, `book`, `risk_returns`, `revalue`, `var_es`; historical, parametric and Monte Carlo VaR/ES. | M4 |
 | `services.py` | Orchestration shared by the CLI and the API: stored data by `Settings`, panels, risk dates; `DataNotFoundError` for absent stored data. | M5 |
 | `api.py` | FastAPI app on 127.0.0.1 (`api` extra): `/v1` routes over `services`, records JSON, error mapping, request limits. | M5, M6, M7 |
