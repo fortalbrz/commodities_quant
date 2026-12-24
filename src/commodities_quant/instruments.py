@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-import sys
+import tomllib
 from collections.abc import Mapping
 from importlib.resources import files
 from types import MappingProxyType
@@ -18,11 +18,6 @@ from typing import Any
 
 from commodities_quant.contracts import DEFAULT_ROLL, ContractSpec, ExpiryRule, Mirror, RollRule, parse_months
 from commodities_quant.errors import ConfigError, ContractError
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - exercised on Python 3.10 only
-    import tomli as tomllib
 
 _REQUIRED = ("exchange", "calendar", "months", "expiry", "unit")
 _OPTIONAL = ("name", "currency", "symbols", "providers", "backfill", "position_prefix", "mirror", "roll", "roll_months")

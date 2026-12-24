@@ -35,7 +35,7 @@ _HTTP_OK = 200
 
 
 def _utc_now() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+    return dt.datetime.now(dt.UTC)
 
 
 class YahooProvider:
