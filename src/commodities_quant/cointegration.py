@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from commodities_quant.backend import array_module, to_numpy
+from commodities_quant.backend import array_module, resolve_device, to_numpy
 from commodities_quant.errors import ConfigError, DependencyError
 from commodities_quant.leadlag import var_order
 from commodities_quant.stats import MIN_PAIRS, half_life
@@ -478,7 +478,7 @@ def _johansen_fit(
     crit_max = np.array([tables.c_sja(m - i, det_order) for i in range(m)], dtype=float)
     rank_asymptotic = _rank(trace, crit_trace[:, _LEVELS[level]])
     if bootstrap:
-        xp = array_module(device if device is not None else ("auto" if JOHANSEN_GPU_PAYS else "cpu"))
+        xp = array_module(resolve_device(device, gpu_pays=JOHANSEN_GPU_PAYS))
         pvalues, rank = _bootstrap_rank(_detrend(data, det_order), vectors, trace, det_order, k, bootstrap, seed,
                                         level, xp)  # fmt: skip
     beta = vectors / vectors[0]

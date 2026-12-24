@@ -61,6 +61,25 @@ def array_module(device: str | None = None) -> ModuleType:
     return np
 
 
+def resolve_device(device: str | None, *, gpu_pays: bool) -> str:
+    """Device of a routine whose default comes from a benchmark, for :func:`array_module`.
+
+    Args:
+        device: The caller's choice; always wins.
+        gpu_pays: Whether the recorded benchmark favours the GPU for this call.
+
+    Returns:
+        ``device`` if given, else ``COMMODITIES_QUANT_DEVICE`` when it names a device (not ``"auto"``), else ``"auto"``
+        if ``gpu_pays``, ``"cpu"`` otherwise.
+    """
+    if device is not None:
+        return device
+    forced = (os.environ.get(DEVICE_ENV) or "auto").strip().lower()
+    if forced != "auto":
+        return forced
+    return "auto" if gpu_pays else "cpu"
+
+
 def is_device_array(array: Any) -> bool:
     """Return True for a CuPy (device) array, without importing CuPy.
 

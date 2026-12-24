@@ -35,7 +35,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from commodities_quant.backend import array_module, to_numpy
+from commodities_quant.backend import array_module, resolve_device, to_numpy
 from commodities_quant.contracts import ContractSpec, listed_contracts, parse_code
 from commodities_quant.errors import ConfigError, DependencyError
 
@@ -78,7 +78,7 @@ class PremiumFit:
 
 
 def _device(device: str | None) -> str:
-    return device if device is not None else ("auto" if CURVE_SEASON_GPU_PAYS else "cpu")
+    return resolve_device(device, gpu_pays=CURVE_SEASON_GPU_PAYS)
 
 
 def curve_points(history: pd.DataFrame, spec: ContractSpec, max_tau: float = 2.0) -> pd.DataFrame:

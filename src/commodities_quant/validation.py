@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from commodities_quant.backend import array_module, to_numpy
+from commodities_quant.backend import array_module, resolve_device, to_numpy
 from commodities_quant.errors import ConfigError
 from commodities_quant.performance import PERIODS_PER_YEAR, cummax
 from commodities_quant.special import erfc, norm_cdf, norm_ppf
@@ -365,9 +365,7 @@ def hlz_hurdle(n_tests: int, level: float = 0.05) -> float:
 
 def _resolve_bootstrap(device: str | None, cells: int) -> ModuleType:
     """Array module of :func:`bootstrap_ci`: by default the GPU only for ``cells`` (rows x replicates) that repay it."""
-    if device is None:
-        device = "auto" if VALIDATION_GPU_PAYS and cells >= VALIDATION_GPU_MIN_CELLS else "cpu"
-    return array_module(device)
+    return array_module(resolve_device(device, gpu_pays=VALIDATION_GPU_PAYS and cells >= VALIDATION_GPU_MIN_CELLS))
 
 
 def _check_seed(seed: int) -> None:
@@ -573,7 +571,7 @@ def reality_check(
         return _nan_spa(n_boot, block, n, k)
     d = sample.values
     dbar = d.mean(axis=0)
-    means = _boot_means(d, n_boot, block, seed, array_module("cpu" if device is None else device), max_bytes)
+    means = _boot_means(d, n_boot, block, seed, array_module(resolve_device(device, gpu_pays=False)), max_bytes)
     root = math.sqrt(n)
     z = root * (means - dbar)  # the bootstrap null of root-n times the mean
     omega = z.std(axis=0, ddof=1)
@@ -814,7 +812,7 @@ def pbo(
         logger.warning("pbo: %d usable trial(s) and %d row(s) for %d blocks; the result is NaN", k, n, n_blocks)
         nan, none = math.nan, np.empty(0)
         return PBOResult(nan, nan, none, none, none, count, n_blocks, k)
-    xp = array_module("cpu" if device is None else device)
+    xp = array_module(resolve_device(device, gpu_pays=False))
     m = n // n_blocks
     blocks = sample.values[n - m * n_blocks :].reshape(n_blocks, m, k)
     s1, s2 = xp.asarray(blocks.sum(axis=1)), xp.asarray((blocks**2).sum(axis=1))

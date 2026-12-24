@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from commodities_quant.backend import array_module, to_numpy
+from commodities_quant.backend import array_module, resolve_device, to_numpy
 from commodities_quant.backtest import _run, cost_vector
 from commodities_quant.errors import ConfigError
 from commodities_quant.panel import AssetPanel, carry_index, own_index
@@ -109,9 +109,7 @@ def _chunk(
 
 
 def _resolve(device: str | None) -> ModuleType:
-    if device is None:
-        return array_module("auto" if SWEEP_GPU_PAYS else "cpu")
-    return array_module(device)
+    return array_module(resolve_device(device, gpu_pays=SWEEP_GPU_PAYS))
 
 
 def momentum_sweep(

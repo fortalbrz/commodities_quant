@@ -38,6 +38,8 @@ cq.array_module(device: str | None = None) -> module
   Array namespace to compute with: `cupy` on GPU, `numpy` on CPU.
   device: "auto" (GPU if usable, else CPU) | "cpu" | "gpu" (GPU or raise); case-insensitive.
   None -> env COMMODITIES_QUANT_DEVICE -> "auto". Precedence: argument > env > "auto".
+  Routines with a benchmarked default (sweeps, options, Monte Carlo, bootstraps, ...): argument > env "cpu" / "gpu" >
+  the *_GPU_PAYS default.
   Raises BackendError: unknown device name, or "gpu" requested while no GPU is usable.
 
 cq.gpu_available() -> bool

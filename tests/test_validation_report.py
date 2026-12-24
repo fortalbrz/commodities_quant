@@ -172,9 +172,10 @@ def test_bootstrap_ci_default_device_depends_on_the_size(monkeypatch) -> None:
     bootstrap_ci(returns, n_boot=19)
     bootstrap_ci(returns, n_boot=20)
     bootstrap_ci(returns, n_boot=19, device="gpu")  # an explicit device always wins
+    bootstrap_ci(returns, n_boot=20, device="cpu")
     monkeypatch.setattr(validation, "VALIDATION_GPU_PAYS", False)
     bootstrap_ci(returns, n_boot=20)
-    assert seen == ["cpu", "auto", "gpu", "cpu"]
+    assert seen == ["cpu", "auto", "gpu", "cpu", "cpu"]
 
 
 def test_reality_check_and_pbo_default_to_the_cpu(monkeypatch) -> None:
@@ -183,5 +184,12 @@ def test_reality_check_and_pbo_default_to_the_cpu(monkeypatch) -> None:
     frame = pd.DataFrame(np.random.default_rng(0).normal(0.0, 0.01, (100, 4)))
     reality_check(frame, n_boot=20)
     pbo(frame, n_blocks=4)
+    reality_check(frame, n_boot=20, device="gpu")
     pbo(frame, n_blocks=4, device="gpu")
-    assert seen == ["cpu", "cpu", "gpu"]
+    assert seen == ["cpu", "cpu", "gpu", "gpu"]
+
+
+def test_validate_trials_passes_the_device_to_every_routine(monkeypatch) -> None:
+    seen = _requested(monkeypatch)
+    validate_trials(_trials(0, rows=100, cols=4), n_boot=20, n_blocks=4, device="gpu")
+    assert seen == ["gpu", "gpu", "gpu"]

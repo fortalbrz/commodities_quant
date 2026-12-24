@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from commodities_quant.backend import array_module, to_numpy
+from commodities_quant.backend import array_module, resolve_device, to_numpy
 from commodities_quant.errors import DependencyError
 from commodities_quant.stats import MIN_PAIRS
 
@@ -41,7 +41,7 @@ MAX_ORDER = 10
 
 
 def _device(device: str | None) -> str:
-    return device if device is not None else ("auto" if LEADLAG_GPU_PAYS else "cpu")
+    return resolve_device(device, gpu_pays=LEADLAG_GPU_PAYS)
 
 
 def _clean(x: Any) -> pd.Series:
