@@ -36,10 +36,16 @@ logger = logging.getLogger(__name__)
 #: Euler-Mascheroni constant (expected maximum of normal trials).
 EULER_GAMMA = 0.5772156649015329
 
-#: Whether the GPU beats the CPU end to end for the bootstrap. NOT YET MEASURED: ``scripts/bench_validation.py`` has to
-#: be run on an idle machine and this set from its result, with a dated note as in ``sweep.py``. ``device=None`` runs on
-#: ``"auto"`` when True, on ``"cpu"`` otherwise.
-VALIDATION_GPU_PAYS = False
+#: Whether the GPU beats the CPU end to end for :func:`bootstrap_ci` in the recorded benchmark
+#: (``scripts/bench_validation.py``; T=5000 rows, B=2000 replicates; 2026-12-24, idle RTX 5060 Ti: CPU 0.77 s, GPU
+#: 0.22 s, x3.5, equal within 1e-8). With ``device=None``, :func:`reality_check` (0.21 s against 0.22 s, a tie) and
+#: :func:`pbo` (0.06 s against 0.03 s, too little to gain) stay on the CPU.
+VALIDATION_GPU_PAYS = True
+
+#: Fewest resampled values (rows x replicates) :func:`bootstrap_ci` sends to the GPU when ``device=None``. The first GPU
+#: call of a process costs 0.6 to 0.9 s more, so a one-off call (the CLI) breaks even near 10^7 values (T=5000, B=2000:
+#: CPU 1.75 s, GPU 1.39 s; T=2500, B=4000: 1.44 s against 1.51 s). Once the GPU is warm it already wins at 10^6.
+VALIDATION_GPU_MIN_CELLS = 10_000_000
 
 #: Memory budget (bytes) of one chunk of bootstrap replicates; results do not depend on it.
 _BYTES_BUDGET = 2**28
@@ -357,9 +363,10 @@ def hlz_hurdle(n_tests: int, level: float = 0.05) -> float:
 # --- the stationary bootstrap -------------------------------------------------------------------------------------
 
 
-def _resolve(device: str | None) -> ModuleType:
+def _resolve_bootstrap(device: str | None, cells: int) -> ModuleType:
+    """Array module of :func:`bootstrap_ci`: by default the GPU only for ``cells`` (rows x replicates) that repay it."""
     if device is None:
-        return array_module("auto" if VALIDATION_GPU_PAYS else "cpu")
+        device = "auto" if VALIDATION_GPU_PAYS and cells >= VALIDATION_GPU_MIN_CELLS else "cpu"
     return array_module(device)
 
 
@@ -538,7 +545,7 @@ def reality_check(
         n_boot: Bootstrap replicates (>= 2).
         mean_block: Mean block length (default ``max(2, round(n ** (1/3)))``).
         seed: Seed of the bootstrap (the same indices on every device).
-        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`VALIDATION_GPU_PAYS` else ``"cpu"``.
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"cpu"`` (the GPU gains too little here).
         max_bytes: Memory budget of one chunk of replicates.
 
     Returns:
@@ -566,7 +573,7 @@ def reality_check(
         return _nan_spa(n_boot, block, n, k)
     d = sample.values
     dbar = d.mean(axis=0)
-    means = _boot_means(d, n_boot, block, seed, _resolve(device), max_bytes)
+    means = _boot_means(d, n_boot, block, seed, array_module("cpu" if device is None else device), max_bytes)
     root = math.sqrt(n)
     z = root * (means - dbar)  # the bootstrap null of root-n times the mean
     omega = z.std(axis=0, ddof=1)
@@ -668,7 +675,8 @@ def bootstrap_ci(
         level: Confidence level in (0, 1).
         seed: Seed of the bootstrap (the same indices on every device).
         periods: Periods per year for the annualised Sharpe ratio.
-        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`VALIDATION_GPU_PAYS` else ``"cpu"``.
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` from :data:`VALIDATION_GPU_MIN_CELLS` resampled
+            values up, ``"cpu"`` below.
         max_bytes: Memory budget of one chunk of replicates.
 
     Returns:
@@ -697,7 +705,7 @@ def bootstrap_ci(
     root = math.sqrt(periods)
     cum = np.cumsum(r)
     point_dd = float((np.maximum(np.maximum.accumulate(cum), 0.0) - cum).max())
-    xp = _resolve(device)
+    xp = _resolve_bootstrap(device, n * n_boot)
     rx = xp.asarray(r)
     moments = xp.asarray(np.column_stack([r, r * r]))
     sharpe_s: list[np.ndarray] = []
@@ -788,7 +796,7 @@ def pbo(
     Args:
         returns: Daily net returns, one column per trial.
         n_blocks: Even number of blocks, 4 to :data:`MAX_BLOCKS`.
-        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`VALIDATION_GPU_PAYS` else ``"cpu"``.
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"cpu"`` (the GPU gains too little here).
         max_bytes: Memory budget of one chunk of combinations.
 
     Returns:
@@ -806,7 +814,7 @@ def pbo(
         logger.warning("pbo: %d usable trial(s) and %d row(s) for %d blocks; the result is NaN", k, n, n_blocks)
         nan, none = math.nan, np.empty(0)
         return PBOResult(nan, nan, none, none, none, count, n_blocks, k)
-    xp = _resolve(device)
+    xp = array_module("cpu" if device is None else device)
     m = n // n_blocks
     blocks = sample.values[n - m * n_blocks :].reshape(n_blocks, m, k)
     s1, s2 = xp.asarray(blocks.sum(axis=1)), xp.asarray((blocks**2).sum(axis=1))
@@ -1018,7 +1026,8 @@ def validate_trials(
         n_blocks: Blocks of the cross-validation of :func:`pbo` (even, 4 to :data:`MAX_BLOCKS`).
         seed: Seed of the bootstrap.
         periods: Periods per year.
-        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = ``"auto"`` if :data:`VALIDATION_GPU_PAYS` else ``"cpu"``.
+        device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = the default of each routine (the GPU only for a large
+            :func:`bootstrap_ci`).
 
     Returns:
         The report.

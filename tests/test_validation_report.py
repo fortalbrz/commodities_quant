@@ -10,10 +10,9 @@ import pandas as pd
 import pytest
 
 from commodities_quant import validation
-from commodities_quant.backend import array_module
 from commodities_quant.panel import asset_panel
 from commodities_quant.sweep import sweep_returns
-from commodities_quant.validation import ValidationReport, _verdict, validate_trials
+from commodities_quant.validation import ValidationReport, _verdict, bootstrap_ci, pbo, reality_check, validate_trials
 from tests.helpers import synthetic_frames
 
 TABLE_COLUMNS = ["annual_sharpe", "psr", "pvalue", "p_holm", "p_bhy", "haircut_holm", "haircut_bhy"]
@@ -147,9 +146,42 @@ def test_verdict_rules(dsr, pbo, p, expected) -> None:
     assert _verdict(dsr, pbo, p) == expected
 
 
-def test_validation_gpu_default_recorded(monkeypatch) -> None:
-    assert isinstance(validation.VALIDATION_GPU_PAYS, bool)
+def test_validation_gpu_default_recorded() -> None:
+    # 2026-12-24, idle RTX 5060 Ti: bootstrap_ci x3.5, but a new process pays 0.6 to 0.9 s for its first GPU call, so
+    # the GPU breaks even near 10^7 resampled values (rows x replicates).
+    assert validation.VALIDATION_GPU_PAYS is True
+    assert validation.VALIDATION_GPU_MIN_CELLS == 10_000_000
+
+
+def _requested(monkeypatch) -> list[str]:
+    """Record the devices asked for; everything is computed on the CPU."""
+    seen: list[str] = []
+
+    def fake(device: str = "auto"):
+        seen.append(device)
+        return np
+
+    monkeypatch.setattr(validation, "array_module", fake)
+    return seen
+
+
+def test_bootstrap_ci_default_device_depends_on_the_size(monkeypatch) -> None:
+    seen = _requested(monkeypatch)
+    returns = np.random.default_rng(0).normal(0.0, 0.01, 100)
+    monkeypatch.setattr(validation, "VALIDATION_GPU_MIN_CELLS", 2000)
+    bootstrap_ci(returns, n_boot=19)
+    bootstrap_ci(returns, n_boot=20)
+    bootstrap_ci(returns, n_boot=19, device="gpu")  # an explicit device always wins
     monkeypatch.setattr(validation, "VALIDATION_GPU_PAYS", False)
-    assert validation._resolve(None) is array_module("cpu")
-    monkeypatch.setattr(validation, "VALIDATION_GPU_PAYS", True)
-    assert validation._resolve(None) is array_module("auto")
+    bootstrap_ci(returns, n_boot=20)
+    assert seen == ["cpu", "auto", "gpu", "cpu"]
+
+
+def test_reality_check_and_pbo_default_to_the_cpu(monkeypatch) -> None:
+    seen = _requested(monkeypatch)
+    monkeypatch.setattr(validation, "VALIDATION_GPU_MIN_CELLS", 1)
+    frame = pd.DataFrame(np.random.default_rng(0).normal(0.0, 0.01, (100, 4)))
+    reality_check(frame, n_boot=20)
+    pbo(frame, n_blocks=4)
+    pbo(frame, n_blocks=4, device="gpu")
+    assert seen == ["cpu", "cpu", "gpu"]

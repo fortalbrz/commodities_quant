@@ -136,6 +136,10 @@ Positions are `vol_target(ts_sign(score), panel)` or `vol_target(cs_rank(risk_ad
   10^6 quotes CPU 28.04 s, GPU 1.65 s (x17, equal within 1e-10); `monte_carlo_var` 100 000 paths x 210 positions
   CPU 50.97 s, GPU 1.97 s (x26, equal within 1e-9); hence `OPTIONS_GPU_PAYS = MC_GPU_PAYS = True`. `implied_vol`
   crosses over near 10^5 quotes (65 536: CPU 0.53 s, GPU 0.83 s), so `OPTIONS_GPU_MIN_SIZE = 131_072`.
+- Recorded 2026-12-24: `uv run python scripts/bench_validation.py` (idle RTX 5060 Ti, T=5000 rows, K=100 trials, B=2000
+  replicates, equal within 1e-8): `bootstrap_ci` CPU 0.77 s, GPU 0.22 s (x3.5); `pbo` 0.06 s, 0.03 s (x2.5); `reality_check`
+  0.21 s, 0.22 s (a tie). The first GPU call of a process costs 0.6 to 0.9 s more, so a one-off `bootstrap_ci` breaks even near 10^7 rows x replicates; hence `VALIDATION_GPU_PAYS = True` with
+  `VALIDATION_GPU_MIN_CELLS = 10_000_000`, for `bootstrap_ci` only.
 
 ## Releasing
 - The version lives only in `src/commodities_quant/__init__.py` (`__version__`); hatch reads it. Add the release's

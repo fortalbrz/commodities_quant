@@ -96,8 +96,6 @@ Everything left needs a decision or a resource only the author has:
 - **Paid data providers** (the open part of M1b): waits for the vendor choice.
 - **Paper and live trading with an order layer:** needs the risk and broker decisions.
 - **Seed data longer than 1-2 years:** nothing offline can create it; needs a real data source or a history file.
-- **`scripts/bench_validation.py`** has never been run: it needs an idle machine, and `VALIDATION_GPU_PAYS` stays
-  unset until it is. Run it, then set the flag with a dated note.
 - **Version label:** 1.1.2 was applied literally (the earlier releases were 0.1.0 and 0.1.1); if 0.1.2 was meant, it is
   a one-line change per file.
 
