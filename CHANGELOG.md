@@ -66,6 +66,12 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - Version 1.1.2.
+- A plain `uv sync` installs the `notebooks` group too: the tests run a notebook's cells.
+
+### Fixed
+
+- Universe and vintage tables: with pandas 2, a date beyond 2262 (a `9999-12-31` "still listed" sentinel) dropped its row;
+  it is now clipped, as with pandas 3.
 
 ## [0.1.0] — Unreleased
 
