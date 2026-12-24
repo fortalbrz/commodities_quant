@@ -7,7 +7,8 @@ make check                   # format → lint → typecheck → test (CI order)
 make help                    # every task
 ```
 
-`uv` only (never bare `pip`); commit `uv.lock`. Python ≥ 3.10.
+`uv` only (never bare `pip`); commit `uv.lock`. Python ≥ 3.12; `.python-version` pins the development
+environment to 3.12.
 
 ## Conventions
 - Absolute imports, Google docstrings, lazy `%` logging, no `print` outside the CLI — enforced by `ruff.toml`.

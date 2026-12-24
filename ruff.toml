@@ -1,7 +1,7 @@
 # ==============================================================================
 # Global Settings
 # ==============================================================================
-target-version = "py310" # minimum supported Python
+target-version = "py312" # minimum supported Python
 line-length = 120        # Standard modern line length (often chosen between 88 and 120)
 show-fixes = true        # Explain what was automatically fixed
 
@@ -110,7 +110,6 @@ ignore = [
     "function-call-in-parameter-default",   # typer.Argument/Option in defaults is the canonical Typer CLI pattern
     "hardcoded-bind-all-interfaces",   # 0.0.0.0 binding is intentional in server defaults (CLI exposes --host)
     "hardcoded-password-string",   # Default placeholder "CHANGE_ME_IN_PRODUCTION" is not a real credential
-    "non-pep695-generic-function",  # type-parameter syntax requires Python 3.12; keep TypeVar for compat
     "too-many-parameters",# CLI commands and API handlers legitimately exceed 5 args
     "too-many-positional-parameters",# Same as PLR0913
     "too-many-statements",# Flask/FastAPI factory functions are long by nature

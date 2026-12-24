@@ -11,7 +11,7 @@
 > tail risk (GARCH FHS, EVT, VaR backtests) and data infrastructure (point-in-time vintages, survivorship-aware universe).
 
 Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"`
-(Python >= 3.10); extras `cli`, `stats`, `api`, `all`, `gpu`.
+(Python >= 3.12); extras `cli`, `stats`, `api`, `all`, `gpu`.
 
 ## Docs
 

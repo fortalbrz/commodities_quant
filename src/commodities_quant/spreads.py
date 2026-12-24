@@ -14,6 +14,7 @@ import dataclasses
 import datetime as dt
 import logging
 import math
+import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.resources import files
@@ -26,7 +27,7 @@ import pandas as pd
 from commodities_quant.continuous import actual_prices
 from commodities_quant.contracts import ROLL_CHECK_YEARS, ContractSpec, parse_code, parse_months
 from commodities_quant.errors import ConfigError, ContractError
-from commodities_quant.instruments import load_instruments, tomllib
+from commodities_quant.instruments import load_instruments
 from commodities_quant.rolls import held_contract, held_contracts
 from commodities_quant.units import parse_price_unit, price_factor
 

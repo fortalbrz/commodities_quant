@@ -21,12 +21,12 @@ notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
 notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb,
 notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures), notebooks/12_portfolio.ipynb (7), notebooks/13_execution.ipynb (6), notebooks/14_option_models.ipynb (6), notebooks/15_risk_models.ipynb (6), notebooks/16_infrastructure.ipynb (6).
-Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.10
+Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.12
 </summary>
 
 <install>
 pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # PyPI: 1.1.2 pending
-core: numpy, pandas, pyarrow, requests (+ tomli on Python 3.10).  extras: cli (typer, rich), stats (statsmodels>=0.15, arch>=9),
+core: numpy, pandas, pyarrow, requests.  extras: cli (typer, rich), stats (statsmodels>=0.15, arch>=9),
 api (fastapi>=0.115, uvicorn>=0.32), all (cli, stats, api), gpu (cupy-cuda13x[ctk]; NVIDIA GPU, CUDA 13, driver >= 580; not in `all`;
 skipped on macOS). Dependencies are added only when code uses them.
 </install>

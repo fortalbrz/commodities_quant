@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import tomllib
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,7 @@ from typer.testing import CliRunner
 
 from commodities_quant import __version__, cli
 from commodities_quant.cli import app, main
-from commodities_quant.instruments import load_instruments, tomllib
+from commodities_quant.instruments import load_instruments
 from commodities_quant.providers import PROVIDERS
 from commodities_quant.storage import load_frame, load_history, save_history
 

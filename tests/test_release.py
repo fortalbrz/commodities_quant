@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from commodities_quant import __version__
-from commodities_quant.instruments import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT = ROOT / "pyproject.toml"
@@ -37,6 +37,19 @@ def test_metadata() -> None:
     assert {"options", "implied-volatility", "value-at-risk", "fastapi"} <= set(project["keywords"])
     assert not {"ipykernel", "nbclient", "nbformat", "plotly"} & {d.split(">")[0] for d in project["dependencies"]}
     assert "commodities-quant[cli,stats,api]" in project["optional-dependencies"]["all"]
+
+
+def test_python_floor_is_3_12() -> None:
+    project = _project()["project"]
+    assert project["requires-python"] == ">=3.12"
+    versions = [
+        c.rsplit(" ", 1)[1] for c in project["classifiers"] if c.startswith("Programming Language :: Python :: 3")
+    ]
+    assert versions == ["3.12", "3.13"]
+    assert not [d for d in project["dependencies"] if d.startswith("tomli")]  # tomllib is in the standard library
+    ruff = tomllib.loads((ROOT / "ruff.toml").read_text(encoding="utf-8"))
+    assert ruff["target-version"] == "py312"
+    assert (ROOT / ".python-version").read_text(encoding="utf-8").strip() == "3.12"
 
 
 def test_plain_sync_installs_what_the_tests_import() -> None:

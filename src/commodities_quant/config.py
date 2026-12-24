@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,7 +19,7 @@ from typing import Any
 from commodities_quant.backend import DEVICE_ENV, DEVICES
 from commodities_quant.contracts import ContractSpec
 from commodities_quant.errors import ConfigError, ContractError
-from commodities_quant.instruments import get_spec, load_instruments, tomllib
+from commodities_quant.instruments import get_spec, load_instruments
 from commodities_quant.spreads import SpreadSpec, get_spread, load_spreads
 
 CONFIG_ENV = "COMMODITIES_QUANT_CONFIG"
