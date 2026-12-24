@@ -16,6 +16,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -29,6 +30,17 @@ VINTAGE_COLUMNS = ("observed", "vintage", "value")
 _MIN_T = 3
 
 
+def _far_bound(value: Any, lo: pd.Timestamp, hi: pd.Timestamp) -> Any:
+    """The bound for a readable date outside ``lo``..``hi``, NaT for anything else."""
+    try:
+        year = pd.Timestamp(value).year
+    except (TypeError, ValueError):  # not a date
+        return pd.NaT
+    if year > hi.year:
+        return hi
+    return lo if year < lo.year else pd.NaT
+
+
 def parse_dates(values: pd.Series) -> pd.Series:
     """Dates of mixed formats and time zones as naive UTC datetimes (NaT where unparsable).
 
@@ -36,7 +48,11 @@ def parse_dates(values: pd.Series) -> pd.Series:
     """
     raw = pd.to_datetime(values, errors="coerce", format="mixed", utc=True).dt.tz_convert(None)
     lo, hi = pd.Timestamp("1678-01-01"), pd.Timestamp("2261-12-31")
-    return raw.mask(raw > hi, hi).mask(raw < lo, lo).dt.as_unit("ns")
+    out = raw.mask(raw > hi, hi).mask(raw < lo, lo).dt.as_unit("ns").copy()
+    rejected = out.isna() & values.notna()  # pandas 2 also rejects the dates beyond the nanosecond range
+    if rejected.any():
+        out[rejected] = pd.to_datetime([_far_bound(v, lo, hi) for v in values[rejected]])
+    return out
 
 
 def read_table(source: str | Path | pd.DataFrame, what: str) -> pd.DataFrame:

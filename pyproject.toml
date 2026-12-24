@@ -63,6 +63,10 @@ notebooks = [
     "plotly>=7.2.0",
 ]
 
+# A plain `uv sync` (CI too) installs both groups: the tests run the cells of a notebook.
+[tool.uv]
+default-groups = ["dev", "notebooks"]
+
 [project.urls]
 Homepage = "https://github.com/fortalbrz/commodities_quant"
 Documentation = "https://github.com/fortalbrz/commodities_quant#readme"

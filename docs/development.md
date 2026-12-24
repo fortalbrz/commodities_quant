@@ -1,7 +1,7 @@
 # Development guide
 
 ```bash
-uv sync --all-extras         # core + dev group + extras
+uv sync --all-extras         # core + dev and notebooks groups + extras
 cp .env.example .env         # secrets; .env is git-ignored
 make check                   # format → lint → typecheck → test (CI order)
 make help                    # every task

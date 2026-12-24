@@ -66,6 +66,12 @@ All notable changes to this project are documented here. The format follows
 - **Python 3.12 is the minimum** (it was 3.10). CI runs 3.12 and 3.13, `.python-version` pins the development environment
   to 3.12, and the `tomli` backport is gone. The lock file keeps one version of each library, so CI no longer covers
   pandas 2.x or NumPy below 2.5, which the dependency ranges still allow.
+- A plain `uv sync` installs the `notebooks` group too: the tests run a notebook's cells.
+
+### Fixed
+
+- Universe and vintage tables: with pandas 2, a date beyond 2262 (a `9999-12-31` "still listed" sentinel) dropped its row;
+  it is now clipped, as with pandas 3.
 
 ## [0.1.0] — Unreleased
 

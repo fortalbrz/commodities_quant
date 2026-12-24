@@ -52,6 +52,11 @@ def test_python_floor_is_3_12() -> None:
     assert (ROOT / ".python-version").read_text(encoding="utf-8").strip() == "3.12"
 
 
+def test_plain_sync_installs_what_the_tests_import() -> None:
+    # tests/test_gallery_notebook.py runs the notebook's cells, so CI (`uv sync` without --group) needs plotly too.
+    assert _project()["tool"]["uv"]["default-groups"] == ["dev", "notebooks"]
+
+
 def test_sdist_excludes() -> None:
     sdist = _project()["tool"]["hatch"]["build"]["targets"]["sdist"]
     assert sdist["only-include"] == ["src", "tests", "README.md", "LICENSE", "CHANGELOG.md", "pyproject.toml"]
