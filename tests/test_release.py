@@ -68,7 +68,8 @@ def test_workflows() -> None:
     assert "branches: [main]" in ci
     assert "tags" not in ci
     assert "--extra cli --extra stats --extra api" in ci
-    assert all(v in ci for v in ('"3.10"', '"3.13"', "ubuntu-latest", "windows-latest"))
+    assert 'python: ["3.12", "3.13"]' in ci
+    assert all(v in ci for v in ("ubuntu-latest", "windows-latest"))
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert 'tags: ["v*"]' in release
     assert "pypa/gh-action-pypi-publish" in release
