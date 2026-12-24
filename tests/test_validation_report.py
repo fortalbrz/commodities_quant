@@ -147,7 +147,7 @@ def test_verdict_rules(dsr, pbo, p, expected) -> None:
 
 
 def test_validation_gpu_default_recorded() -> None:
-    # 2026-12-24, idle RTX 5060 Ti: bootstrap_ci x3.5, but a new process pays 0.6 to 0.9 s for its first GPU call, so
+    # 2026-12-24, RTX 5060 Ti: bootstrap_ci x3.1 to x3.9, but a new process pays 0.5 to 0.8 s for its first GPU call, so
     # the GPU breaks even near 10^7 resampled values (rows x replicates).
     assert validation.VALIDATION_GPU_PAYS is True
     assert validation.VALIDATION_GPU_MIN_CELLS == 10_000_000

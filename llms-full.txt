@@ -359,8 +359,8 @@ validate_trials(returns, n_trials=None, n_boot=1000, mean_block=None, n_blocks=1
   p_holm, p_bhy, haircut_holm, haircut_bhy. verdict "robust" (dsr >= 0.95 and pbo < 0.5 and spa.p_consistent < 0.05),
   "overfit" (none) or "inconclusive". Degenerate input (< 2 usable trials or < 2 * n_blocks rows) -> NaN report,
   never an exception. device None: bootstrap_ci uses the GPU from
-  VALIDATION_GPU_MIN_CELLS = 10,000,000 rows x replicates up (VALIDATION_GPU_PAYS = True: benchmarked x3.5; a new process
-  pays 0.6 to 0.9 s for its first GPU call); reality_check (tie) and pbo stay on the CPU.
+  VALIDATION_GPU_MIN_CELLS = 10,000,000 rows x replicates up (VALIDATION_GPU_PAYS = True: benchmarked x3.1-x3.9; a new
+  process pays 0.5 to 0.8 s for its first GPU call); reality_check (tie) and pbo stay on the CPU.
 
 # --- commodity signals (signals/curve.py, signals/factors.py, signals/trend.py) ---
 curve_factors(history, spec, n=4) -> DataFrame (base_date, slope, curvature, carry_curve): slope = roll yield of contracts 1-2,

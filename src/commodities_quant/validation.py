@@ -37,14 +37,14 @@ logger = logging.getLogger(__name__)
 EULER_GAMMA = 0.5772156649015329
 
 #: Whether the GPU beats the CPU end to end for :func:`bootstrap_ci` in the recorded benchmark
-#: (``scripts/bench_validation.py``; T=5000 rows, B=2000 replicates; 2026-12-24, idle RTX 5060 Ti: CPU 0.77 s, GPU
-#: 0.22 s, x3.5, equal within 1e-8). With ``device=None``, :func:`reality_check` (0.21 s against 0.22 s, a tie) and
-#: :func:`pbo` (0.06 s against 0.03 s, too little to gain) stay on the CPU.
+#: (``scripts/bench_validation.py``; T=5000 rows, B=2000 replicates; 2026-12-24, RTX 5060 Ti, GPU already warm: CPU
+#: 0.77 s, GPU 0.22 s; x3.1 to x3.9 over four runs, equal within 1e-8). With ``device=None``, :func:`reality_check` (a
+#: tie) and :func:`pbo` (0.06 s against 0.03 s, too little to gain) stay on the CPU.
 VALIDATION_GPU_PAYS = True
 
 #: Fewest resampled values (rows x replicates) :func:`bootstrap_ci` sends to the GPU when ``device=None``. The first GPU
-#: call of a process costs 0.6 to 0.9 s more, so a one-off call (the CLI) breaks even near 10^7 values (T=5000, B=2000:
-#: CPU 1.75 s, GPU 1.39 s; T=2500, B=4000: 1.44 s against 1.51 s). Once the GPU is warm it already wins at 10^6.
+#: call of a process costs 0.5 to 0.8 s more, so in a new process the devices tie at 10^7 values (T=5000, B=2000: 0.84 s
+#: each) and the GPU wins above (B=4000: CPU 2.26 s, GPU 1.35 s). Once the GPU is warm it wins from about 2.5 x 10^6.
 VALIDATION_GPU_MIN_CELLS = 10_000_000
 
 #: Memory budget (bytes) of one chunk of bootstrap replicates; results do not depend on it.
