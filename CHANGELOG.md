@@ -72,6 +72,8 @@ All notable changes to this project are documented here. The format follows
 
 - Universe and vintage tables: with pandas 2, a date beyond 2262 (a `9999-12-31` "still listed" sentinel) dropped its row;
   it is now clipped, as with pandas 3.
+- `COMMODITIES_QUANT_DEVICE` (`cpu` or `gpu`) now decides in every routine called without `device`. Sweeps, option
+  pricing, Monte Carlo and deseasonalization used the GPU even with `cpu` set.
 
 ## [0.1.0] — Unreleased
 
