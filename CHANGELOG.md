@@ -33,6 +33,9 @@ All notable changes to this project are documented here. The format follows
   several rows, causal) and `roll_cost`. `backtest_run`, the `backtest` command and `POST /v1/backtest` accept
   `roll_days`, `roll_cost`, `limit_pct` and `slip_sigma`; defaults leave results bit-identical. Notebook
   `13_execution.ipynb` (`make nb-13`), six figures.
+- **GPU default of the validation bootstrap**: with `device=None`, `bootstrap_ci` uses the GPU from 10 million resampled
+  values (rows x replicates) up, where the 2026-12-24 benchmark shows that it repays its start-up; `reality_check` and
+  `pbo` stay on the CPU. The devices agree to rounding (1e-8).
 - **Portfolio construction** (`commodities_quant.portfolio`): Ledoit-Wolf covariance and a point-in-time rolling
   covariance, inverse-volatility, risk-parity (equal risk contribution) and hierarchical-risk-parity weights,
   `portfolio_positions` (sizes the whole book to a volatility target from the shrunk covariance, so correlated books
@@ -63,6 +66,14 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - Version 1.1.2.
+- A plain `uv sync` installs the `notebooks` group too: the tests run a notebook's cells.
+
+### Fixed
+
+- Universe and vintage tables: with pandas 2, a date beyond 2262 (a `9999-12-31` "still listed" sentinel) dropped its row;
+  it is now clipped, as with pandas 3.
+- `COMMODITIES_QUANT_DEVICE` (`cpu` or `gpu`) now decides in every routine called without `device`. Sweeps, option
+  pricing, Monte Carlo and deseasonalization used the GPU even with `cpu` set.
 
 ## [0.1.0] — Unreleased
 

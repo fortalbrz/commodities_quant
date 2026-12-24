@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from commodities_quant.backend import array_module, to_numpy
+from commodities_quant.backend import array_module, resolve_device, to_numpy
 from commodities_quant.errors import ConfigError, DependencyError
 
 logger = logging.getLogger(__name__)
@@ -114,7 +114,7 @@ def _check(on: str, harmonics: int | None, max_harmonics: int) -> int:
 
 
 def _device(device: str | None) -> str:
-    return device if device is not None else ("auto" if DESEASON_GPU_PAYS else "cpu")
+    return resolve_device(device, gpu_pays=DESEASON_GPU_PAYS)
 
 
 def _design(

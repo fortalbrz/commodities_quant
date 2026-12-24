@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import asdict
 from typing import Any
 
 import numpy as np
@@ -95,7 +96,7 @@ def test_full_run_on_long_history(long_settings) -> None:
         assert 0.0 <= stats["kupiec_p"] <= 1.0
         assert stats["exceptions"] >= 0
     again = services.tail_risk_run(long_settings, ["ZS", "ZC"], level=0.99, window=900, sims=2000)
-    assert again.results == run.results
+    np.testing.assert_equal([asdict(r) for r in again.results], [asdict(r) for r in run.results])  # xi is NaN
     short = services.tail_risk_run(long_settings, ["ZS", "ZC"], methods="fhs", window=900, sims=500, backtest=False)
     assert [r.method for r in short.results] == ["fhs"]
     assert short.backtests == {}

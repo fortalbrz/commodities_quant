@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from commodities_quant.backend import array_module, to_numpy
+from commodities_quant.backend import array_module, resolve_device, to_numpy
 from commodities_quant.backtest import BacktestResult
 from commodities_quant.errors import ConfigError
 from commodities_quant.options import DAYS_PER_YEAR, _black76, black76_greeks
@@ -471,7 +471,7 @@ def monte_carlo_var(
         n = x.shape[0]
         return _nan_result("monte_carlo", book_, level, horizon, n, f"needs at least {MIN_DATES} dates, has {n}")
     a = _sqrt_cov(np.atleast_2d(np.cov(x.T, ddof=1)) * horizon)
-    xp = array_module(("auto" if MC_GPU_PAYS else "cpu") if device is None else device)
+    xp = array_module(resolve_device(device, gpu_pays=MC_GPU_PAYS))
     # revalue keeps about MC_BYTES_PER_POSITION bytes per path and position alive (measured with tracemalloc)
     rows = max(1, max_bytes // (8 * a.shape[0] + MC_BYTES_PER_POSITION * len(book_.forward)))
     parts = []

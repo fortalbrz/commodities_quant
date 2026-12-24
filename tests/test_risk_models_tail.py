@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 import numpy as np
 import pytest
 
@@ -59,7 +61,7 @@ def test_fhs_var_follows_todays_volatility_while_historical_does_not() -> None:
 def test_fhs_horizon_seed_and_es() -> None:
     r = _garch_path(1500, seed=3)
     one, ten = fhs_var(r, 0.99, 1, 5000, seed=7), fhs_var(r, 0.99, 10, 5000, seed=7)
-    assert fhs_var(r, 0.99, 1, 5000, seed=7) == one
+    np.testing.assert_equal(asdict(fhs_var(r, 0.99, 1, 5000, seed=7)), asdict(one))  # xi is NaN
     assert one.es >= one.var > 0
     assert ten.var > 1.5 * one.var
     assert one.method == "fhs"

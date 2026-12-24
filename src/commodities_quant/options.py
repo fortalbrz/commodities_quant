@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from commodities_quant.backend import array_module, is_device_array, to_numpy
+from commodities_quant.backend import array_module, is_device_array, resolve_device, to_numpy
 from commodities_quant.errors import ConfigError
 from commodities_quant.special import norm_cdf, norm_pdf
 
@@ -41,11 +41,9 @@ def _module(arrays: tuple[Any, ...], device: str | None) -> tuple[ModuleType, bo
         return array_module("gpu"), False
     if device is not None:
         return array_module(device), True
-    if OPTIONS_GPU_PAYS:
-        size = int(np.prod(np.broadcast_shapes(*(np.shape(a) for a in arrays))))
-        if size >= OPTIONS_GPU_MIN_SIZE:
-            return array_module("auto"), True
-    return np, True
+    size = int(np.prod(np.broadcast_shapes(*(np.shape(a) for a in arrays))))
+    choice = resolve_device(None, gpu_pays=OPTIONS_GPU_PAYS and size >= OPTIONS_GPU_MIN_SIZE)
+    return (np if choice == "cpu" else array_module(choice)), True
 
 
 def _as(xp: ModuleType, value: Any, dtype: Any) -> Any:
