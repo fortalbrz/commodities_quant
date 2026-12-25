@@ -54,6 +54,21 @@ All notable changes to this project are documented here. The format follows
 - `special.student_t_pdf`, `student_t_sf` and `student_t_ppf` (no SciPy needed).
 - **Configuration guide** (`configuration.md`): every table and key of `config.toml`, with its default, valid values,
   meaning, recipes and error messages. A test compares it with the package.
+- **`price-option` command**: price and Greeks of one option on a future, or its implied vol when `--price` is given instead
+  of `--vol`. Models: `black76`, `bachelier` (European), `baw`, `bjs`, `tree` (American); `--style american` alone picks
+  `baw`. Defaults in `[parameters.price_option]`. In Python: `price_option`, `option_vol`, `resolve_model`.
+- **Bjerksund-Stensland 2002** (`bjs_price`): a lower bound of the American price, so it may underprice. Against a tree the
+  shortfall within 20 % of the money is at most 0.16 % of the strike up to half a year, 0.21 % up to one year and 0.73 %
+  up to three; deep in the money, before the exercise trigger, it reaches about 3.2 % of the price (5.1 % of the strike)
+  at a vol of 60 % and three years. `baw` errs less on average up to about two years, `bjs` is usually closer at three.
+- **Greeks and implied vol of the American models** (`american_greeks`, `american_implied_vol`), by central differences and
+  a bracketed root search.
+- **SABR smiles** (Hagan 2002): `sabr_vol` (lognormal), `sabr_normal_vol` (beta 0, prices at or below zero), `sabr_fit`
+  with `beta` chosen by the caller, `sabr_density`. A fit that allows a butterfly arbitrage, inside or beyond the quoted
+  strikes, says so and lists the strikes; so does a search that stops before it settles.
+- `norm_cdf2`, the bivariate normal distribution function, in `commodities_quant.special` (absolute error below 1e-11;
+  small probabilities keep their relative accuracy).
+- Notebook 14 has a section on the two American formulas and the SABR smile (three figures).
 
 ### Changed
 
@@ -68,6 +83,10 @@ All notable changes to this project are documented here. The format follows
   - `fhs_var`, `rolling_var("fhs")` and `tail-risk` follow, and the change can be large: up to about 27 % of the VaR in
     either direction on simulated series. In 10,000 rolling VaR days of 8 persistent series (250-day window), 6 % of the
     days changed and 0.4 % moved by more than 5 %.
+- **`POST /v1/options/price`** takes the models `bjs` and `tree` (`steps`), and `style` = `european` or `american`. A model
+  that does not price the style is refused (422). `baw` now returns Greeks when asked (it used to refuse them). The answer
+  also names the `model` and `style` used. With Greeks the American formulas take at most 12,500 elements a request
+  (100,000 without). Requests without the new fields give the same prices.
 
 ### Fixed
 

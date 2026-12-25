@@ -58,7 +58,7 @@ Costs are a flat 2 bp today. Missing:
 **Not done:** intraday data. Slippage in the volatility warm-up and a limit lock together with `max_gross` were fixed
 for 1.2.0.
 
-## 5. Options — done in 1.1.2 (`commodities_quant.option_models`; SABR and Bjerksund-Stensland not done)
+## 5. Options — done in 1.1.2 (`commodities_quant.option_models`; SABR, Bjerksund-Stensland and the command in 1.2.0)
 
 Black-76 is European and assumes positive prices.
 
@@ -67,8 +67,12 @@ Black-76 is European and assumes positive prices.
 - SVI or SABR surface fits with arbitrage-free constraints.
 - Variance-risk-premium and skew strategies; delta-hedged P&L attribution.
 
-**Not done:** SABR, Bjerksund-Stensland, a `style` field on the API and an option-pricing command. BAW can miss a fine
-binomial tree by several percent on long, high-carry options (documented).
+SABR, Bjerksund-Stensland, American Greeks and implied vols, a `style` field on the API and the `price-option` command were
+added for 1.2.0.
+
+**Not done:** a smile fit free of arbitrage by construction (SVI and SABR fits measure and report it). The `iv` command and
+the surfaces read quotes as European (Black-76). Known limits: BAW can miss a fine binomial tree by several percent on long,
+high-carry options; Bjerksund-Stensland is a lower bound and may underprice, most near the exercise trigger.
 
 ## 6. Risk — done in 1.1.2 (`commodities_quant.risk_models`); Student-t and constant-correlation GARCH in 1.2.0
 

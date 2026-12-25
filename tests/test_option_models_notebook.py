@@ -11,7 +11,7 @@ nbformat = pytest.importorskip("nbformat")
 
 PATH = Path(__file__).resolve().parents[1] / "notebooks" / "14_option_models.ipynb"
 PLOTLY = "application/vnd.plotly.v1+json"
-N_FIGURES = 6
+N_FIGURES = 9
 
 
 def _outputs(nb):
@@ -90,3 +90,17 @@ def test_numbers_the_text_states(nb) -> None:
     assert float(r["vrp_mean"]) > 0.0
     assert float(r["vrp_top_minus_bottom"]) > 0.05
     assert float(r["corr_signal_vrp"]) > 0.3
+    assert float(r["bjs_above_tree_max"]) < 0.01  # a lower bound, up to the tree's own error
+    assert float(r["bjs_shortfall_half_year"]) == pytest.approx(0.3, abs=0.05)
+    assert float(r["bjs_shortfall_three_years"]) == pytest.approx(0.5, abs=0.06)
+    assert float(r["baw_excess_three_years"]) == pytest.approx(0.3, abs=0.05)
+    for years, documented in (("0.5", 0.16), ("1.0", 0.21), ("3.0", 0.73)):  # the limits in the docs of bjs_price
+        assert 0.05 < float(r[f"bjs_near_worst_{years}y"]) < documented
+    assert float(r["bjs_near_worst_3.0y"]) == pytest.approx(0.7, abs=0.05)
+    assert float(r["sabr_narrow_rho"]) == pytest.approx(0.5, abs=1e-3)
+    assert float(r["sabr_narrow_nu"]) == pytest.approx(0.6, abs=1e-3)
+    assert r["sabr_short_ok"] == "True"
+    assert r["sabr_long_ok"] == "False"
+    assert float(r["sabr_long_min_g"]) < -0.1
+    assert float(r["sabr_long_fails_below"]) == pytest.approx(45.0, abs=1.0)
+    assert float(r["sabr_rmse_max"]) < 0.005

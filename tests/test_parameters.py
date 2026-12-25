@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from commodities_quant import ConfigError, api, cli, services
 from commodities_quant.config import Settings, load_settings
 from commodities_quant.model_services import WindowRule
+from commodities_quant.option_models import STYLES, TREE_STEPS, resolve_model
 from commodities_quant.parameters import UNSET, builtin_parameters, configured, load_parameters, parameters_table
 from commodities_quant.signals.trend import DEFAULT_SPEEDS
 from commodities_quant.validation import VERDICT_LIMITS
@@ -132,6 +133,9 @@ def test_the_other_sections_match_the_code() -> None:
     }  # fmt: skip
     assert tuple(given["validate"][k] for k in ("dsr_min", "pbo_max", "spa_max")) == VERDICT_LIMITS
     assert set(given["lookback"]) == set(services.SIGNALS)
+    own = given["price_option"]
+    assert {"european": own["european_model"], "american": own["american_model"]} == STYLES
+    assert (own["steps"], own["default_style"]) == (TREE_STEPS, resolve_model()[1])
 
 
 def test_the_example_file_lists_every_parameter() -> None:

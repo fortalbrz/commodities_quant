@@ -759,7 +759,7 @@ def test_help_panels():
     for panel in ("Data", "Curves and spreads", "Research", "Statistics", "Options and risk", "Server"):
         assert panel in result.stdout
     for command in ("fetch", "backfill", "show", "instruments", "continuous", "carry", "spread", "spreads",
-                    "seasonal", "backtest", "sweep", "iv", "risk", "serve"):  # fmt: skip
+                    "seasonal", "backtest", "sweep", "iv", "price-option", "risk", "serve"):  # fmt: skip
         assert command in result.stdout
 
 

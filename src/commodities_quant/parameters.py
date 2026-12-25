@@ -24,6 +24,7 @@ UNSET = "none"
 _WHOLE = frozenset({"fit_rows", "train_rows", "harmonics", "k_ar_diff"})
 #: Names of command options and request fields that differ from the key.
 _ALIASES = {
+    "r": "rate",
     "states": "n_states",
     "lags": "k_ar_diff",
     "block": "mean_block",

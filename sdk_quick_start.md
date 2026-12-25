@@ -534,12 +534,22 @@ $$ C = e^{-rT}\big[F\,\Phi(d_1) - K\,\Phi(d_2)\big],\qquad d_{1,2} = \frac{\ln(F
 
 Bachelier (arithmetic) uses a volatility in price units, $C = e^{-rT}\big[(F-K)\,\Phi(d) + \sigma\sqrt T\,\varphi(d)\big]$
 with $d = (F-K)/(\sigma\sqrt T)$, valid for $F, K \le 0$. The Barone-Adesi-Whaley approximation adds to the European
-value an early-exercise premium $A\,(F/F^{*})^{q}$ above a critical price $F^{*}$. The raw SVI smile in total
+value an early-exercise premium $A\,(F/F^{*})^{q}$ above a critical price $F^{*}$. Bjerksund and Stensland (2002) value a
+simple rule instead: exercise when the future touches one flat trigger in the first 61.8 % of the life, another one after
+that. The best rule is worth at least as much, so their price is a **lower bound: it may underprice, never overprice**
+(against a tree, within 20 % of the money: at most 0.16 % of the strike up to half a year, 0.21 % up to one year, 0.73 % up to
+three; deep in the money up to about 3.2 % of the price at a vol of 60 % and three years). Barone-Adesi-Whaley errs less on
+average up to about two years, Bjerksund-Stensland is usually closer at three. Greeks of the American models are central differences. The raw SVI smile in total
 variance $w = \sigma^2 T$ is
 
 $$ w(k) = a + b\left[\rho\,(k - m) + \sqrt{(k-m)^2 + s^2}\right],\qquad k=\ln(K/F), $$
 
-with no butterfly arbitrage iff the density factor $g(k) \ge 0$. A delta-hedged position earns, to second order,
+with no butterfly arbitrage iff the density factor $g(k) \ge 0$. SABR starts from a model of the future,
+$dF = a F^{\beta} dW$, $da = \nu a\, dZ$, $dW\,dZ = \rho\, dt$, $a_0 = \alpha$; the formula of Hagan et al. (2002) turns
+$(\alpha, \beta, \rho, \nu)$ into implied vols. Fix $\beta$ yourself: one expiry cannot tell it from $\rho$. The formula is an
+expansion and can fail the density test far from the money, so `sabr_fit` checks beyond the quoted strikes and lists the
+strikes that fail. Quotes close to the money say little about $\rho$ and $\nu$: if the search stops before it settles, the
+`note` says so. A delta-hedged position earns, to second order,
 $\tfrac12\,\Gamma F^2\,(\Delta \ln F^2 - \sigma^2\Delta t)$: gamma earns realised variance and pays the implied variance
 through theta.
 
@@ -549,7 +559,12 @@ from commodities_quant.option_models import (
     baw_price,
     bachelier_implied_vol,
     bachelier_price,
+    bjs_price,
     delta_hedged_pnl,
+    option_vol,
+    price_option,
+    sabr_fit,
+    sabr_vol,
     svi_butterfly,
     svi_fit,
 )
@@ -566,11 +581,22 @@ american = baw_price(20.0, 24.0, 1.0, 0.30, 0.05, False)  # American put on a fu
 european = black76_price(20.0, 24.0, 1.0, 0.30, 0.05, False)
 tree = american_tree(20.0, 24.0, 1.0, 0.30, 0.05, False, steps=500)
 print(f"early-exercise premium {american - european:.3f}; BAW {american:.3f} against a tree {tree:.3f}")
+print(f"Bjerksund-Stensland {bjs_price(20.0, 24.0, 1.0, 0.30, 0.05, False):.3f}: a lower bound")
+
+value = price_option(20.0, 24.0, 1.0, 0.30, 0.05, False, style="american", greeks=True)  # any model, one call
+assert value.greeks is not None
+print(value.model, round(value.price, 3), {name: round(g, 3) for name, g in value.greeks.items()})
+print("implied vol:", round(option_vol(value.price, 20.0, 24.0, 1.0, 0.05, False, model="baw"), 4))
 
 k = np.linspace(-0.4, 0.4, 17)
 w = (0.04 + 0.10 * (0.3 * (k - 0.0) + np.sqrt((k - 0.0) ** 2 + 0.1**2))) * 1.0  # a planted SVI smile, T = 1
 fit = svi_fit(k, w)
 print(f"SVI fit rmse {fit.rmse:.1e}, butterfly-free: {fit.butterfly_ok}, min g {svi_butterfly(fit.params):.3f}")
+
+sabr_k = np.linspace(50.0, 200.0, 13)
+smile = sabr_vol(100.0, sabr_k, 5.0, 0.28, 1.0, -0.3, 0.9)  # five years and a high vol of vol
+sabr = sabr_fit(100.0, sabr_k, 5.0, smile, beta=1.0)
+print(f"SABR rho {sabr.params.rho:.2f}, nu {sabr.params.nu:.2f}, butterfly-free: {sabr.butterfly_ok}; {sabr.note}")
 
 fwd, expiry = 19.0, pd.Timestamp("2027-03-19")
 strikes = np.array([17.0, 18.0, 19.0, 20.0, 21.0])
@@ -595,8 +621,11 @@ print(
 )
 ```
 
-POST `/v1/options/price` takes `model` = `black76` (default), `bachelier` or `baw`; `commodities-quant iv chain.csv`
-writes implied vols to `data/options/`.
+`commodities-quant price-option --forward 20 --strike 24 --years 1 --rate 0.05 --vol 0.3 --put --style american` prints the
+price and the Greeks; `--price 4.6` instead of `--vol` solves for the implied vol. POST `/v1/options/price` takes the same
+`model` (`black76`, `bachelier`, `baw`, `bjs`, `tree`) and `style` (`european`, `american`); a pair that contradicts itself,
+such as `black76` and `american`, is refused. For prices at or below zero use `bachelier`, and `sabr_fit(..., beta=0.0,
+normal=True)` for the smile. `commodities-quant iv chain.csv` writes implied vols to `data/options/`.
 
 ![Bachelier prices below zero](docs/img/options_bachelier.png)
 
@@ -922,7 +951,7 @@ Every service has a command; most have a route. The CLI prints boxed tables on a
 | `sweep_run` | `sweep` | POST `/v1/sweep` |
 | `validate_run` | `validate` | POST `/v1/validate` |
 | `quotes_with_vols`, `surface_from_quotes` | `iv` | POST `/v1/options/iv`, `/v1/options/surface` |
-| (option models) | | POST `/v1/options/price` (`model`) |
+| (`option_models.price_option`, `option_vol`) | `price-option` | POST `/v1/options/price` (`model`, `style`) |
 | `risk_run` | `risk` | POST `/v1/risk` |
 | `tail_risk_run` | `tail-risk` | POST `/v1/risk/tail` |
 | `fetch_public`, `cot_frame` | `fetch-data` | (none: it downloads) |
@@ -939,7 +968,7 @@ Every service has a command; most have a route. The CLI prints boxed tables on a
 
 `commodities-quant serve` starts the API on `127.0.0.1:8765` with interactive docs at `/docs`; `create_app(settings)`
 returns the ASGI app (see notebook 06). Library-only features (portfolio, execution inputs other than the backtest
-flags, option models other than the price route, risk models, factor signals beyond the backtest) are used as in the
+flags, smile fits and other option models beyond pricing, risk models, factor signals beyond the backtest) are used as in the
 sections above.
 
 ## 16. Keys and accounts

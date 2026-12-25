@@ -470,6 +470,16 @@ days of the series.
 
 ### Options and risk
 
+**`[parameters.price_option]`**: `price-option`, `POST /v1/options/price`. A model or style you name always wins; these keys decide what you leave out. The Python functions `price_option` and `option_vol` take no settings and do not read them.
+
+| Key | Default | Values | Meaning |
+|---|---|---|---|
+| `rate` | `0.0` | number | interest rate, continuously compounded; 0.05 is 5 % a year |
+| `default_style` | `"european"` | `european`, `american` | exercise style when neither the model nor the style is given |
+| `european_model` | `"black76"` | `black76`, `bachelier` | model when only the European style is known |
+| `american_model` | `"baw"` | `baw`, `bjs`, `tree` | model when only the American style is known |
+| `steps` | `500` | > 0; at most 2000 in the API | steps of the `tree` model |
+
 **`[parameters.iv]`**: `iv`, `services.quotes_with_vols`.
 
 | Key | Default | Values | Meaning |

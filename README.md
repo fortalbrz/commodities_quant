@@ -29,7 +29,7 @@ series, roll yield, spreads with unit conversion (crush, crack, FOB premium, cal
 - Commodity signals (curve factors, basis-momentum, Carver trend, HMM / CUSUM regimes, ridge, COT / fundamentals / weather),
 - Portfolio construction (Ledoit-Wolf, risk parity, HRP, a book-level volatility target, no-trade bands, limits, capacity),
 - Execution realism (liquidity-aware costs, roll spreading, limit-locked days, BRL / USD),
-- Option models (Bachelier, American puts, SVI smiles, delta-hedged P&L, variance risk premium),
+- Option models (Bachelier, American options, SVI and SABR smiles, delta-hedged P&L, variance risk premium),
 - Tail risk (normal and Student-t GARCH, filtered simulation, generalised Pareto tails, VaR backtests, stress, risk contributions),
 - Data infrastructure (point-in-time vintages of revised data, a survivorship-aware universe),
 - CLI and a local HTTP API. 
@@ -58,7 +58,7 @@ Walkthroughs (all run offline on the shipped seed data; `make nb-NN` rebuilds on
  - [11 - commodity signals](notebooks/11_commodity_signals.ipynb): curve factors and basis-momentum, skewness / idiosyncratic volatility, a Carver trend ensemble, HMM and CUSUM regimes, a ridge signal with purged walk-forward, COT / fundamentals / weather with the release-date rule (`make nb-11`)
  - [12 - portfolio](notebooks/12_portfolio.ipynb): Ledoit-Wolf covariance, equal / inverse-vol / risk-parity / HRP weights, a book that holds its volatility target, no-trade bands, gross and margin limits, capacity under square-root impact (`make nb-12`)
  - [13 - execution](notebooks/13_execution.ipynb): costs that follow liquidity, flat against liquidity-aware by signal speed, spreading the roll, limit-locked days, BRL against USD (`make nb-13`)
- - [14 - option models](notebooks/14_option_models.ipynb): Bachelier for negative prices, American puts (Barone-Adesi-Whaley against a tree), SVI smiles with butterfly and calendar checks, delta-hedged P&L attribution, the variance risk premium (`make nb-14`)
+ - [14 - option models](notebooks/14_option_models.ipynb): Bachelier for negative prices, American puts (Barone-Adesi-Whaley against a tree), SVI smiles with butterfly and calendar checks, delta-hedged P&L attribution, the variance risk premium, a second American formula (Bjerksund-Stensland) with its shortfall below a tree, and a SABR smile with its failing wings (`make nb-14`)
  - [15 - risk models](notebooks/15_risk_models.ipynb): a VaR that follows the volatility (GARCH filtered simulation), Kupiec and Christoffersen backtests, the generalised Pareto tail, stress windows and shocks, risk contributions and factor attribution, Student-t shocks and a next-day covariance (`make nb-15`)
  - [16 - data infrastructure](notebooks/16_infrastructure.ipynb): revised fundamentals read point in time (vintages, look-ahead gap, revision bias) and a survivorship-aware universe (who was tradable when, what survivors-only hides) (`make nb-16`)
  - [17 - public data](notebooks/17_public_data.ipynb): CFTC positioning with its real release dates, what a government shutdown does to the signal, both signs in the backtest, rain in the Brazilian soybean belt, El Nino when it was known, oil and gas stocks against the season (`make nb-17`)
@@ -112,9 +112,11 @@ over several days, **limit-locked** days (no fill at the limit), and **BRL / USD
 
 ### Option models ([notebook 14](notebooks/14_option_models.ipynb))
 
-`option_models`: **Bachelier** (prices below zero), **American** puts (Barone-Adesi-Whaley and a tree), arbitrage-aware
-**SVI** smiles (butterfly and calendar checks), **delta-hedged P&L** attribution and the **variance risk premium**.
-`POST /v1/options/price` takes `model` = `black76`, `bachelier` or `baw`.
+`option_models`: **Bachelier** (prices below zero), **American** options (Barone-Adesi-Whaley, Bjerksund-Stensland 2002 and
+a tree) with Greeks and implied vols, arbitrage-aware **SVI** and **SABR** smiles, **delta-hedged P&L** attribution and the
+**variance risk premium**. `commodities-quant price-option` and `POST /v1/options/price` take `model` = `black76`,
+`bachelier`, `baw`, `bjs` or `tree`, or just `style` = `european` or `american`. Bjerksund-Stensland is a lower bound: it may
+underprice, never overprice.
 
 ![SVI smiles](docs/img/options_svi_smiles.png)
 
@@ -245,6 +247,8 @@ commodities-quant regime ZS                   # calm and stressed states (HMM) a
 commodities-quant ml ZS ZC --feature hedging  # walk-forward ridge prediction, scored out of sample; also `backtest ml`
 commodities-quant backtest hedging ZS ZC CL   # also: speculative, inventory (CL RB HO NG); --flip trades the opposite sign
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
+commodities-quant price-option --forward 1400 --strike 1450 --years 0.5 --rate 0.04 --vol 0.2 --put --model bjs  # price, Greeks
+commodities-quant price-option --forward 1400 --strike 1450 --years 0.5 --rate 0.04 --price 105 --put --style american  # implied vol
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo
 commodities-quant vintages stocks.csv --as-of 2020-03-20  # a revised series as it was known that day; revision bias
 commodities-quant universe universe.csv --roots ZS --roots ZM  # who was tradable when; survivorship bias on stored roots
@@ -379,7 +383,7 @@ numbers are the library's:
 ```bash
 curl http://127.0.0.1:8765/v1/continuous/ZS?start=2026-11-01           # stored data: GET
 curl -X POST http://127.0.0.1:8765/v1/options/price \
-     -H "content-type: application/json" -d '{"f": 19, "k": 19, "t": 0.75, "sigma": 0.28, "r": 0.1}'   # {"price": 1.7011...}
+     -H "content-type: application/json" -d '{"f": 19, "k": 19, "t": 0.75, "sigma": 0.28, "r": 0.1}'   # {"model": "black76", "style": "european", "price": 1.7011...}
 ```
 
 GET `/v1/health`, `instruments`, `spreads`, `history/{root}`, `curves/{root}`, `continuous/{root}`, `carry/{root}`,

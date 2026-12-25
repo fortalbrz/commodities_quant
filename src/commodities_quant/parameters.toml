@@ -159,6 +159,13 @@ model = "premium"          # premium | sorensen
 max_tau = 2.0              # years
 
 # --- Options and risk --------------------------------------------------------------------------------------------
+[price_option]
+rate = 0.0
+default_style = "european" # european | american: when neither the model nor the style is given
+european_model = "black76" # black76 | bachelier: when only the style is given
+american_model = "baw"     # baw | bjs | tree
+steps = 500                # of the tree
+
 [iv]
 rate = 0.0                 # rate of the quotes that carry none
 

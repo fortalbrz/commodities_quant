@@ -70,8 +70,8 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `portfolio.py` | Ledoit-Wolf covariance, inverse-vol / risk-parity / HRP weights, book-level `portfolio_positions`, no-trade bands, gross / margin limits, square-root impact and capacity curve. Pure and point in time. | M10 |
 | `execution.py` | Liquidity-aware cost frame (volume multiplier, slippage), limit-move locks, FX conversion of unit pnl; `backtest` takes the cost frame, `roll_days`, `roll_cost`. | M11 |
 | `validation.py` | Is the best of many trials more than luck: PSR / deflated Sharpe, p-value adjusters and the HLZ haircut, stationary bootstrap (Reality Check, SPA, intervals) by count-matrix matmul on `xp`, PBO (CSCV), purged K-fold and walk-forward splits, `validate_trials`. Per-replicate `SeedSequence` streams: device, chunk and worker invariant. | M8 |
-| `special.py` | `erfc`, `norm_cdf`, `norm_pdf`, `norm_ppf` on `xp`; `student_t_pdf`, `student_t_sf`, `student_t_ppf` (scalars). No SciPy. | M4 |
-| `option_models.py` | Bachelier, Barone-Adesi-Whaley and binomial American prices, SVI fit with butterfly / calendar checks, delta-hedged P&L attribution, variance-premium signal. NumPy only. | M12 |
+| `special.py` | `erfc`, `norm_cdf`, `norm_cdf2` (bivariate), `norm_pdf`, `norm_ppf` on `xp`; `student_t_pdf`, `student_t_sf`, `student_t_ppf` (scalars). No SciPy. | M4 |
+| `option_models.py` | Bachelier; American prices (Barone-Adesi-Whaley, Bjerksund-Stensland 2002, binomial) with Greeks and implied vols; SVI and SABR fits with arbitrage checks; delta-hedged P&L attribution; variance-premium signal. `price_option` / `option_vol` choose a model for the command and the API. NumPy only. | M12, 1.2.0 |
 | `options.py` | Black-76 price and Greeks, implied vol (bracketed Newton on ln price, active-set loop) on `xp`; option quote files, forwards, `implied_vols`. | M4 |
 | `surface.py` | `VolSurface` (linear in k, linear in total variance across expiries), `vol_surface`, `arbitrage()`. | M4 |
 | `vintages.py` | Vintage tables of revised series read point in time: `as_of`, `pit_series`, look-ahead gap, revision statistics. | M14 |
