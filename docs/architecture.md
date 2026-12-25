@@ -42,7 +42,8 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `instruments.py`, `instruments.toml` | Built-in product metadata and the override merge. | M1a |
 | `models.py`, `storage.py` | History schema, sentinel results, schema-checked atomic Parquet, merge. | M1a |
 | `providers/` | `Provider` / `HistorySource` protocols; Yahoo, B3, B3 mirror, CSV; registry. | M1a |
-| `providers/<vendor>.py` | Paid providers (Bloomberg, LSEG, Databento), lazy SDK import, own extra. | M1b |
+| `providers/databento.py`, `vendor_services.py` | Paid settlements: price first, limit, download, separate store. Lazy client, own extra. | 1.2.0 |
+| `parameters.py`, `parameters.toml` | Defaults of the parameters, overridden by `[parameters.<section>]` of `config.toml`. | 1.2.0 |
 | `fetch.py` | Priority fetch across a root's providers. | M1a |
 | `curves.py` | `CurveService` (curve snapshots, histories). | M1a |
 | `rolls.py` | `held_contract`, `held_contracts`, `roll_schedule`: which contract a rolled position holds. | M1b |

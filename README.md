@@ -231,6 +231,8 @@ commodities-quant fetch-data cot              # CFTC positioning since 2006, kep
 commodities-quant fetch-data weather          # daily temperature and rain of the crop and heating regions (NASA POWER; also: enso)
 commodities-quant weather br_soy              # rain, degree days and their anomaly against the ten years before
 commodities-quant keys                        # which API keys are set, and where to get them
+commodities-quant fetch ZS --provider databento --start 2010-06-07 --dry-run  # price of the PAID settlement history
+commodities-quant --source databento backtest carry ZS  # the same commands on the paid store
 commodities-quant fetch-data eia              # weekly US oil and gas stocks (free key in EIA_API_KEY)
 commodities-quant inventories                 # stocks against the same week in the five years before
 commodities-quant regime ZS                   # calm and stressed states (HMM) and mean shifts (CUSUM)

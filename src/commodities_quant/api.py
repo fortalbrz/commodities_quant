@@ -32,6 +32,7 @@ from commodities_quant.errors import (
     ContractError,
     DataNotFoundError,
     DependencyError,
+    LicenseError,
 )
 from commodities_quant.ml import MIN_TRAIN_ROWS
 from commodities_quant.regime import MAX_STATES, MIN_FIT_ROWS
@@ -93,6 +94,7 @@ DEFAULT_PORT = 8765
 #: Exception type -> HTTP status, most specific first.
 STATUS: tuple[tuple[type[Exception], int], ...] = (
     (DataNotFoundError, 404),
+    (LicenseError, 403),
     (DependencyError, 501),
     (ConfigError, 400),  # includes UnitError
     (ContractError, 400),
@@ -463,6 +465,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="commodities-quant", version=__version__, docs_url="/docs", redoc_url=None)
     _install_handlers(app)
 
+    def free_prices() -> None:
+        """Refuse a route that would return prices of a paid vendor."""
+        if cfg.data_source != "free":
+            raise LicenseError(
+                f"prices of {cfg.data_source} are licensed and are not served; ask for a computed result"
+            )
+
     @app.get("/v1/health")
     def health() -> dict[str, Any]:
         try:
@@ -482,11 +491,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/v1/history/{root}")
     def history(root: str, start: Day = None, end: Day = None) -> dict[str, Any]:
         spec = cfg.spec(root)
+        free_prices()
         rows = services.history(cfg, spec.root, start=start, end=end)
         return {"root": spec.root, "unit": spec.unit, "currency": spec.currency, "rows": to_records(rows)}
 
     @app.get("/v1/curves/{root}")
     def curves(root: str, date: Day = None, backfilled: bool = False) -> dict[str, Any]:
+        free_prices()
         view = services.curve(cfg, root, date=date, backfilled=backfilled)
         return {
             "root": view.root,
@@ -499,6 +510,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/v1/continuous/{root}")
     def continuous(root: str, depth: Depth = 1, start: Day = None, end: Day = None) -> dict[str, Any]:
         spec = cfg.spec(root)
+        free_prices()
         rows = services.continuous(cfg, spec.root, depth=depth, start=start, end=end)
         return {"root": spec.root, "unit": spec.unit, "depth": depth, "rows": to_records(rows)}
 
@@ -506,11 +518,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def carry(root: str, near: Depth = 1, far: Depth = 2, start: Day = None, end: Day = None) -> dict[str, Any]:
         spec = cfg.spec(root)
         rows = services.carry(cfg, spec.root, near=near, far=far, start=start, end=end)
+        if cfg.data_source != "free":
+            rows = rows.drop(columns=["near_price", "far_price"])
         return {"root": spec.root, "unit": "annualised fraction", "rows": to_records(rows)}
 
     @app.get("/v1/spreads/{name}/series")
     def spread_series(name: str, depth: Depth = 1, start: Day = None, end: Day = None) -> dict[str, Any]:
         spec = cfg.spread(name)
+        free_prices()
         rows = services.spread(cfg, spec.name, depth=depth, start=start, end=end)
         return {"name": spec.name, "unit": spec.unit, "depth": depth, "rows": to_records(rows)}
 

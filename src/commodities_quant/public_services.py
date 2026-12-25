@@ -17,6 +17,7 @@ import pandas as pd
 
 from commodities_quant.errors import ConfigError, DataNotFoundError
 from commodities_quant.exogenous import align_release, cot_signal, enso_regime, seasonal_anomaly
+from commodities_quant.providers.databento import DATABENTO_KEY
 from commodities_quant.public_data import (
     COT_FIRST,
     EIA_SERIES,
@@ -52,7 +53,10 @@ ONI_FIRST = dt.date(1950, 1, 1)
 #: Environment variable of the EIA key.
 EIA_KEY = "EIA_API_KEY"
 #: Environment variable -> what it is for and where to get it.
-API_KEYS = {EIA_KEY: "EIA inventories, free: https://www.eia.gov/opendata/register.php"}
+API_KEYS = {
+    EIA_KEY: "EIA inventories, free: https://www.eia.gov/opendata/register.php",
+    DATABENTO_KEY: "Databento prices, PAID: https://databento.com/portal/keys",
+}
 #: First week of the oldest EIA series.
 EIA_FIRST = dt.date(1982, 1, 1)
 #: Days a weekly stock figure is used before it is stale, and the tolerance of "the same week" in earlier years.

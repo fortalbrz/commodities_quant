@@ -85,7 +85,7 @@ calendars: CALENDARS {"us", "b3", "weekdays"} -> is_session(day); us_holidays(ye
 
 # --- configuration (config.py) ---
 from commodities_quant.config import load_settings, Settings
-load_settings(path=None) -> Settings   (ConfigError on unknown keys / bad values)
+load_settings(path=None, data_source=None) -> Settings   (ConfigError on unknown keys / bad values); .with_source("free"|"databento"); .parameters[section][key]
 Settings(data_dir, device, instruments, provider_options, source)   frozen
   .device_for(device=None) -> device if given, else the configured one (None for "auto": the benchmarked default)
   .spec(root) -> ContractSpec   .history_path(root) -> data_dir/curves/<root>_curve_history.parquet
@@ -594,6 +594,9 @@ services.ml_run(settings, assets, features=None (carry | hedging | speculative |
   alpha=10, depth=1) -> MLRun(result: MLResult | None, train_rows, lookbacks, first_prediction, latest, note, assets, skipped; .pred)
   automatic window: 756 rows from 1,008 rows of history on, else max(250, half) and lookbacks 5, 21, 63, with a note.
   backtest signal "ml" = sign of these predictions (lookback = train_rows, 0 = automatic), flat before the first one
+services.fetch_paid(settings, root, start=None, end=None, max_usd=5.0, days=400, dry_run=False, provider=None, today=None) ->
+  PaidFetch(root, first, last, usd, limit, status "quoted" | "refused" | "empty" | "failed" | "saved", path, rows, versus_free, unit_doubt)
+  PAID (Databento, CBOT/CME/NYMEX/COMEX, from 2010-06-06): asks the price, buys only within max_usd, saves in <data_dir>/vendor/databento
 services.fetch_public(settings, source ("cot" | "weather" | "enso" | "eia"), start=None, end=None, client=None, today=None) -> PublicRun(source, path, start, end, added,
   revised, last, errors)   merges into <data_dir>/exogenous/<source>.parquet; what failed is left unchanged (weather: per place)
 services.weather_run(settings, group, window=30, years=10) -> WeatherRun(group, frame (tmax, tmin, rain, hdd, cdd, *_anomaly, available),
@@ -713,6 +716,8 @@ commodities-quant weather GROUP|enso [--window 30] [--years 10] [--rows 10] [--c
 commodities-quant regime ASSET [--states 2] [--fit-rows N] [--depth 1] [--config F]   HMM states and CUSUM shifts (1 when the history is too short)
 commodities-quant ml ASSET... [--feature F]... [--horizon 5] [--train-rows N] [--step 63] [--alpha 10] [--depth 1] [--config F]
 commodities-quant inventories [--years 5] [--config F]   US stocks against the same week in earlier years
+commodities-quant [--source free|databento] COMMAND ...   price store of any command
+commodities-quant fetch ROOT --provider databento [--start D] [--end D] [--max-usd X] [--dry-run]   PAID; exit 1 above the limit
 commodities-quant keys   which API keys are set (never the values)
 commodities-quant fetch-data cot|weather|enso|eia [--start D] [--end D] [--config F]   free public data into data/exogenous/ (default: from shortly before the
   last stored date, or everything); 1 when a download fails (what failed is left unchanged)
@@ -757,8 +762,11 @@ Env vars (.env.example):
   COMMODITIES_QUANT_DEVICE = auto | cpu | gpu   compute device; overrides config.toml `device`; default auto
   COMMODITIES_QUANT_CONFIG = path               config file when no --config / path argument is given
   COMMODITIES_QUANT_HOME = path                 default data_dir is $COMMODITIES_QUANT_HOME/data (else ./data)
+  COMMODITIES_QUANT_SOURCE = free | databento    price store (argument / --source > this > data_source in the file > free)
+  DATABENTO_API_KEY = key                       paid data; read only from the environment, never logged or stored
   EIA_API_KEY = key                             free EIA key, read only from the environment (fetch-data eia); never logged or stored
-Config file (config.toml, template config.example.toml): keys data_dir, device, [providers.<name>] (constructor
+Config file (config.toml, template config.example.toml): keys data_dir, data_source, device, [parameters.<section>]
+  (defaults of parameters.toml: argument > file > package), [providers.<name>] (constructor
   options), [instruments.<ROOT>] (add a product or override keys of a built-in one), [spreads.<name>] (add a spread
   or override keys of a built-in one). Search order: argument >
   $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults. Relative data_dir and path-like provider

@@ -6,6 +6,16 @@
 #                          # Default without the key: $COMMODITIES_QUANT_HOME/data, else ./data.
 # device = "auto"          # auto | cpu | gpu (COMMODITIES_QUANT_DEVICE overrides)
 
+# data_source = "free"     # free | databento: which price store every command reads (COMMODITIES_QUANT_SOURCE and
+#                          # --source override). The paid store is <data_dir>/vendor/databento, never merged with the free one.
+
+# --- Parameters: [parameters.<section>] = defaults of the calculations and downloads (see parameters.toml in the package)
+# [parameters.databento]
+# max_usd = 5.0            # US$ per download; above it nothing is bought
+# days = 400               # days fetched when nothing is stored and no start is given
+# settle_days = 7          # days a final settlement can arrive late
+# unit_tolerance = 0.05    # distance of the median paid / free price ratio from 1 that is reported
+
 # --- Provider options: [providers.<name>] = constructor options ------------------------------------------------
 # [providers.yahoo]
 # timeout = 20.0

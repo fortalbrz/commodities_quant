@@ -112,6 +112,7 @@ from commodities_quant.sweep import momentum_sweep, sweep_returns
 from commodities_quant.unitroot import unit_root, verdict
 from commodities_quant.universe import SurvivorshipBias, load_universe, members, survivors, survivorship_bias
 from commodities_quant.validation import ValidationReport, validate_trials
+from commodities_quant.vendor_services import PAID_SOURCE, PaidFetch, fetch_paid, paid_provider  # ruff: ignore[unused-import] - part of this module's API
 from commodities_quant.vintages import RevisionStats, as_of, load_vintages, revision_stats
 
 
