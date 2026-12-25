@@ -553,9 +553,9 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
             return out
         if body.model == "baw":
             return {"price": jsonable(baw_price(*args))}
-        out = {"price": jsonable(black76_price(*args, device=body.device))}
+        out = {"price": jsonable(black76_price(*args, device=cfg.device_for(body.device)))}
         if body.greeks:
-            out["greeks"] = jsonable(black76_greeks(*args, device=body.device))
+            out["greeks"] = jsonable(black76_greeks(*args, device=cfg.device_for(body.device)))
         return out
 
     @app.post("/v1/options/iv")

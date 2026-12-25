@@ -85,6 +85,7 @@ calendars: CALENDARS {"us", "b3", "weekdays"} -> is_session(day); us_holidays(ye
 from commodities_quant.config import load_settings, Settings
 load_settings(path=None) -> Settings   (ConfigError on unknown keys / bad values)
 Settings(data_dir, device, instruments, provider_options, source)   frozen
+  .device_for(device=None) -> device if given, else the configured one (None for "auto": the benchmarked default)
   .spec(root) -> ContractSpec   .history_path(root) -> data_dir/curves/<root>_curve_history.parquet
   .backfill_path(root) -> data_dir/backfill/<root>_backfilled.parquet
   .continuous_path(root, depth) -> data_dir/continuous/<root>_c<depth>.parquet

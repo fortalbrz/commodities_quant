@@ -77,6 +77,9 @@ All notable changes to this project are documented here. The format follows
   it is now clipped, as with pandas 3.
 - `COMMODITIES_QUANT_DEVICE` (`cpu` or `gpu`) now decides in every routine called without `device`. Sweeps, option
   pricing, Monte Carlo and deseasonalization used the GPU even with `cpu` set.
+- `device` in `config.toml` now decides in the services, the CLI and the HTTP API when a call names no device; it was only
+  shown by `/v1/health`. `Settings.device_for` applies the rule.
+- The `cli` extra needs typer 0.15.4 or later: every command failed with the older versions it allowed.
 
 ## [0.1.0] — Unreleased
 
