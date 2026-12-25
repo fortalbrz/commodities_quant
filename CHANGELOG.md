@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows
   `ccc_covariance` gives the next day's covariance of many assets: a GARCH volatility for each and a constant correlation.
   `tail_risk_run`, `tail-risk --dist t` and `POST /v1/risk/tail` take `dist`; with `t`, `all` also gives `garch_t`.
   Notebook 15 has a new section with two figures. On 1,000 returns with a 250-day window and a refit every 21 days,
-  `rolling_var("fhs")` takes 0.9 s with `dist="t"` and 0.4 s with `dist="normal"`.
+  `rolling_var("fhs")` takes about 1 s with `dist="t"`, about twice the time of `dist="normal"`.
 - `special.student_t_pdf`, `student_t_sf` and `student_t_ppf` (no SciPy needed).
 
 ### Changed

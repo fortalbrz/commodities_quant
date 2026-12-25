@@ -205,7 +205,7 @@ def _wide_search(e2: np.ndarray, v: float, student: bool) -> tuple[float, float,
         if value < nll:
             on_edge = ((point <= lo) & (lo > lower)) | ((point >= hi) & (hi < upper))
             best, nll = point, value
-            if on_edge.any():
+            if (on_edge & (width > 0.0)).any():  # `nu` has no width for the normal
                 continue
         width /= 2.5
     return float(best[0]), float(best[1]), 2.0 + math.exp(best[2]) if student else math.nan, nll

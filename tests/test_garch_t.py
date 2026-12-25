@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from commodities_quant import ConfigError
+from commodities_quant import ConfigError, risk_models
 from commodities_quant.risk_models import (
     ROLLING_METHODS,
     GarchFit,
@@ -104,6 +104,18 @@ def test_normal_search_reaches_a_very_reactive_series() -> None:
     assert old_search(r)[0] < 0.41
     assert fit.alpha == pytest.approx(0.8, abs=0.1)
     assert fit.beta == pytest.approx(0.1, abs=0.05)
+
+
+def test_the_search_shrinks_after_an_improving_pass(monkeypatch) -> None:
+    calls = []
+    for name in ("_nll", "_nll_t"):
+        real = getattr(risk_models, name)
+        monkeypatch.setattr(risk_models, name, lambda *a, _real=real: calls.append(1) or _real(*a))
+    for dist, fixed in (("normal", 6), ("t", 1)):  # the first search of `normal`; the final likelihood of `t`
+        for seed in range(5):
+            calls.clear()
+            garch_fit(sim(500, 0.6, 0.3, 5.0, seed), dist)
+            assert len(calls) - fixed <= 16
 
 
 def test_new_fields_come_last_with_defaults() -> None:
