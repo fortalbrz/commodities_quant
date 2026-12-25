@@ -66,3 +66,4 @@ Files: `cli.py`, `api.py`, `tests/test_cli.py`, `tests/test_option_models_api.py
 - [x] `sabr_fit` with strikes close to the money: every start and every step gets the level of the quotes. A higher
   step cap alone left some smiles unsolved. A search that does not settle is reported.
 - [x] Which American formula is closer is stated by expiry.
+- [x] Notebook 14: the largest shortfall near the money by expiry (one figure), and a SABR fit of narrow strikes.

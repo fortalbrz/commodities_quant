@@ -21,7 +21,7 @@ All notable changes to this project are documented here. The format follows
   strikes, says so and lists the strikes; so does a search that stops before it settles.
 - `norm_cdf2`, the bivariate normal distribution function, in `commodities_quant.special` (absolute error below 1e-11;
   small probabilities keep their relative accuracy).
-- Notebook 14 has a section on the two American formulas and the SABR smile (two figures).
+- Notebook 14 has a section on the two American formulas and the SABR smile (three figures).
 
 ### Changed
 

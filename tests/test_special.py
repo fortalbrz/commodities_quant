@@ -54,6 +54,9 @@ def test_gpu_parity() -> None:
     for rho in (-0.7861513777574233, 0.7861513777574233):
         host, device = norm_cdf2(a, b, rho, np), to_numpy(norm_cdf2(cp.asarray(a), cp.asarray(b), rho, cp))
         np.testing.assert_allclose(device, host, rtol=1e-11, atol=1e-15)
+        x, y = np.array([np.inf, -np.inf, np.inf, np.nan, 0.3]), np.array([0.3, 0.3, -np.inf, 0.3, np.nan])
+        device = to_numpy(norm_cdf2(cp.asarray(x), cp.asarray(y), rho, cp))
+        np.testing.assert_allclose(device, norm_cdf2(x, y, rho, np), rtol=0, atol=1e-15)  # NaN in the same places
 
 
 def test_is_device_array() -> None:

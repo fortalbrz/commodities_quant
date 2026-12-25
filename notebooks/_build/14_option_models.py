@@ -428,6 +428,41 @@ CELLS = [
     closer for short expiries, but it can overprice. Use the tree when a long, volatile option matters.
     """),
     md("""
+    ### How large the shortfall of the lower bound gets near the money
+
+    The same gap, now as the worst case over calls and puts, three vols (15, 30, 60 %) and four rates (1, 1.75, 4 and
+    9.5 %), for futures within 20 % of the strike.
+    """),
+    code("""
+    from itertools import product
+
+    money = np.exp(np.linspace(-np.log(1.2), np.log(1.2), 13))
+    vol, rate = np.array(list(product((0.15, 0.30, 0.60), (0.01, 0.0175, 0.04, 0.095)))).T
+    WORST = {}
+    for ten in (0.5, 1.0, 3.0):
+        gap = []
+        for call in (True, False):
+            args = (100.0 * money[:, None], 100.0, ten, vol, rate, call)
+            pair = [price_option(*args, model="tree", steps=n).price for n in (300, 301)]  # their errors cancel
+            gap.append(np.mean(pair, axis=0) - bjs_price(*args))
+        WORST[ten] = np.max(gap, axis=(0, 2))  # per 100 of strike: per cent
+        print(f"RESULT bjs_near_worst_{ten}y {WORST[ten].max():.3f}")
+    """),
+    code("""
+    fig = go.Figure()
+    for (ten, worst), col in zip(WORST.items(), (BLUE, ORANGE, GREEN), strict=True):
+        fig.add_scatter(x=money, y=worst, name=f"{ten:g} year{'s' * (ten != 1)}", mode="lines+markers", line=dict(color=col, width=3))
+    fig.update_xaxes(title_text="future / strike")
+    fig.update_yaxes(title_text="largest shortfall (% of the strike)", rangemode="tozero")
+    fig.update_layout(title="Bjerksund-Stensland falls further below the tree with time and away from the strike (synthetic, seeded)")
+    show(fig, 440)
+    """),
+    md("""
+    **What to see.** The shortfall grows with the expiry and with the distance from the strike, a little more on the right,
+    where calls are in the money. At the limit of 20 % it reaches about 0.1 % of the strike at half a year, 0.2 % at one year and 0.7 % at three (printed). A finer scan
+    of rates and expiries gives at most 0.16, 0.21 and 0.73 %, the numbers in the documentation of `bjs_price`.
+    """),
+    md("""
     ### A SABR smile and its wings
 
     `sabr_fit` matches three numbers (level, skew, vol of vol) to one expiry; `beta` is chosen by the user. The formula
@@ -448,6 +483,10 @@ CELLS = [
         SMILES[name] = (ten, quoted, noisy, fit)
         print(f"{name}: rho {fit.params.rho:+.2f}, nu {fit.params.nu:.2f}, rmse {fit.rmse:.4f}. {fit.note or 'No arbitrage found.'}")
     short, long = (s[3] for s in SMILES.values())
+    close = np.linspace(95.0, 105.0, 11)  # strikes close to the money are enough when the quotes have no noise
+    narrow = sabr_fit(100.0, close, 1.0, sabr_vol(100.0, close, 1.0, 0.40, 1.0, 0.5, 0.6), beta=1.0).params
+    print(f"RESULT sabr_narrow_rho {narrow.rho:.4f}")
+    print(f"RESULT sabr_narrow_nu {narrow.nu:.4f}")
     print(f"RESULT sabr_short_ok {short.butterfly_ok}")
     print(f"RESULT sabr_long_ok {long.butterfly_ok}")
     print(f"RESULT sabr_long_min_g {long.min_g:.3f}")
