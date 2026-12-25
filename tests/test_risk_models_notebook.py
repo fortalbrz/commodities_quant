@@ -11,7 +11,7 @@ nbformat = pytest.importorskip("nbformat")
 
 PATH = Path(__file__).resolve().parents[1] / "notebooks" / "15_risk_models.ipynb"
 PLOTLY = "application/vnd.plotly.v1+json"
-N_FIGURES = 6
+N_FIGURES = 8
 
 
 def _outputs(nb):
@@ -99,3 +99,11 @@ def test_numbers_the_text_states(nb) -> None:
     assert float(r["seed_returns"]) > 300
     assert float(r["seed_methods"]) == 4
     assert float(r["seed_backtests"]) >= 1
+    assert 3.5 < float(r["t_nu"]) < 7.0  # planted: 5
+    assert float(r["t_loglik_gain"]) > 50
+    assert float(r["kupiec_garch_t"]) > 0.05
+    assert float(r["exc_garch_t"]) < float(r["exc_normal"])
+    assert float(r["reactive_alpha"]) > 0.45  # planted: 0.60
+    assert float(r["ccc_vol_ratio_CL"]) > 1.5
+    assert float(r["ccc_corr_error"]) < 0.1
+    assert float(r["ccc_min_eigenvalue"]) > 0

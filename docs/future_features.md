@@ -68,15 +68,15 @@ Black-76 is European and assumes positive prices.
 **Not done:** SABR, Bjerksund-Stensland, a `style` field on the API and an option-pricing command. BAW can miss a fine
 binomial tree by several percent on long, high-carry options (documented).
 
-## 6. Risk — done in 1.1.2 (`commodities_quant.risk_models`; no Student-t or multivariate GARCH)
+## 6. Risk — done in 1.1.2 (`commodities_quant.risk_models`); Student-t and constant-correlation GARCH in 1.2.0
 
 - Filtered historical simulation (GARCH) and extreme value theory for the tails.
 - Stress scenarios (2008, 2020, drought years).
 - VaR backtests (Kupiec, Christoffersen), if not already present.
 - Factor-based risk attribution.
 
-**Not done:** Student-t and multivariate GARCH. Deferred minors: the GARCH grid cannot reach very reactive series
-(alpha above about 0.41); a constant factor in `factor_attribution` splits the intercept.
+**Not done:** dynamic correlations (DCC GARCH): more parameters than one to two years of data support. `ccc_covariance` is
+library only: no command or route. Deferred minor: a constant factor in `factor_attribution` splits the intercept.
 
 ## 7. Infrastructure — point-in-time revisions and the universe done in 1.1.2; the rest waits for the author
 

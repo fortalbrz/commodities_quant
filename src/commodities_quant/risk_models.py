@@ -116,7 +116,7 @@ def _nan_garch(n: int, dist: str) -> GarchFit:
 
 
 def _nll(e2: np.ndarray, v: float, alpha: np.ndarray, beta: np.ndarray) -> np.ndarray:
-    """Negative Gaussian log-likelihood (without constants) of every ``(alpha, beta)`` pair, one pass over the data."""
+    """Twice the negative Gaussian log-likelihood (no constants) of every ``(alpha, beta)`` pair, one pass over the data."""
     omega = v * (1.0 - alpha - beta)
     s2 = np.full_like(alpha, v)
     total = np.zeros_like(alpha)

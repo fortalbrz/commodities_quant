@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [1.2.0] — Unreleased
 
+### Added
+
+- **Student-t GARCH** (`commodities_quant.risk_models`): `garch_fit(dist="t")` fits fat-tailed shocks and their degrees of
+  freedom (`GarchFit.dist`, `GarchFit.nu`). `fhs_var` and `rolling_var` accept `dist`. `garch_t_var` is the parametric VaR
+  and ES of that model (closed form for one day, simulated beyond), and `rolling_var(method="garch_t")` backtests it.
+  `ccc_covariance` gives the next day's covariance of many assets: a GARCH volatility for each and a constant correlation.
+  `tail_risk_run`, `tail-risk --dist t` and `POST /v1/risk/tail` take `dist`; with `t`, `all` also gives `garch_t`.
+  Notebook 15 has a new section with two figures. On 1,000 returns with a 250-day window and a refit every 21 days,
+  `rolling_var("fhs")` takes 0.9 s with `dist="t"` and 0.4 s with `dist="normal"`.
+- `special.student_t_pdf`, `student_t_sf` and `student_t_ppf` (no SciPy needed).
+
+### Changed
+
+- **`garch_fit` searches `alpha` up to 0.95 and `beta` down to 0.** The search used to stop at `alpha` 0.41 and `beta`
+  0.30. A fit inside that range is identical. Results change for very reactive series (`alpha` above about 0.4) and, by
+  little, for series with almost no volatility clusters, whose `beta` used to stop at 0.30. `fhs_var`, `rolling_var("fhs")`
+  and `tail-risk` follow.
+
 ### Fixed
 
 - **`backtest` with both `limit_pct` and `max_gross`**: the gross limit was applied before the limit lock, so an asset that

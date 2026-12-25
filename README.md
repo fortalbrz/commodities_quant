@@ -29,7 +29,7 @@ series, roll yield, spreads with unit conversion (crush, crack, FOB premium, cal
 - Portfolio construction (Ledoit-Wolf, risk parity, HRP, a book-level volatility target, no-trade bands, limits, capacity),
 - Execution realism (liquidity-aware costs, roll spreading, limit-locked days, BRL / USD),
 - Option models (Bachelier, American puts, SVI smiles, delta-hedged P&L, variance risk premium),
-- Tail risk (GARCH filtered simulation, generalised Pareto tails, VaR backtests, stress, risk contributions),
+- Tail risk (normal and Student-t GARCH, filtered simulation, generalised Pareto tails, VaR backtests, stress, risk contributions),
 - Data infrastructure (point-in-time vintages of revised data, a survivorship-aware universe),
 - CLI and a local HTTP API. 
 
@@ -58,7 +58,7 @@ Walkthroughs (all run offline on the shipped seed data; `make nb-NN` rebuilds on
  - [12 - portfolio](notebooks/12_portfolio.ipynb): Ledoit-Wolf covariance, equal / inverse-vol / risk-parity / HRP weights, a book that holds its volatility target, no-trade bands, gross and margin limits, capacity under square-root impact (`make nb-12`)
  - [13 - execution](notebooks/13_execution.ipynb): costs that follow liquidity, flat against liquidity-aware by signal speed, spreading the roll, limit-locked days, BRL against USD (`make nb-13`)
  - [14 - option models](notebooks/14_option_models.ipynb): Bachelier for negative prices, American puts (Barone-Adesi-Whaley against a tree), SVI smiles with butterfly and calendar checks, delta-hedged P&L attribution, the variance risk premium (`make nb-14`)
- - [15 - risk models](notebooks/15_risk_models.ipynb): a VaR that follows the volatility (GARCH filtered simulation), Kupiec and Christoffersen backtests, the generalised Pareto tail, stress windows and shocks, risk contributions and factor attribution (`make nb-15`)
+ - [15 - risk models](notebooks/15_risk_models.ipynb): a VaR that follows the volatility (GARCH filtered simulation), Kupiec and Christoffersen backtests, the generalised Pareto tail, stress windows and shocks, risk contributions and factor attribution, Student-t shocks and a next-day covariance (`make nb-15`)
  - [16 - data infrastructure](notebooks/16_infrastructure.ipynb): revised fundamentals read point in time (vintages, look-ahead gap, revision bias) and a survivorship-aware universe (who was tradable when, what survivors-only hides) (`make nb-16`)
 
  
@@ -117,7 +117,8 @@ over several days, **limit-locked** days (no fill at the limit), and **BRL / USD
 
 `risk_models`, `services.tail_risk_run`, `commodities-quant tail-risk`, `POST /v1/risk/tail`: **GARCH(1,1)** with
 **filtered historical simulation**, **peaks-over-threshold EVT** (generalised Pareto), rolling **VaR backtests** (Kupiec,
-Christoffersen), **stress** by window and by shock, and Euler **risk contributions**. `risk_run` (historical, normal and
+Christoffersen), **stress** by window and by shock, and Euler **risk contributions**. `--dist t` fits **Student-t shocks**
+and adds their parametric VaR (`garch_t_var`); `ccc_covariance` gives the next day's covariance of several markets. `risk_run` (historical, normal and
 Monte Carlo VaR of futures and options books) stays as it was.
 
 ![A VaR that follows the volatility](docs/img/risk_filtered_var.png)
@@ -229,6 +230,7 @@ commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and option
 commodities-quant vintages stocks.csv --as-of 2020-03-20  # a revised series as it was known that day; revision bias
 commodities-quant universe universe.csv --roots ZS --roots ZM  # who was tradable when; survivorship bias on stored roots
 commodities-quant tail-risk ZS ZM --weights ZS=0.6,ZM=0.4  # historical, normal, filtered simulation, extreme value; backtest
+commodities-quant tail-risk ZS --dist t                    # GARCH with Student-t shocks, plus its parametric VaR
 commodities-quant leadlag ZS ZM               # who leads: prewhitened cross-correlation, Hayashi-Yoshida, Granger
 commodities-quant coint ZS ZM ZL              # Johansen (bootstrap p-values), hedge ratio, spread half-life
 commodities-quant unitroot ZS --on returns    # ADF, DF-GLS, PP, KPSS, Zivot-Andrews and a verdict
