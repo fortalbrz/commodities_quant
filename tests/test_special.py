@@ -89,3 +89,24 @@ def test_student_t_matches_scipy_and_the_normal_limit() -> None:
         for x in (-7.0, -0.3, 0.2, 2.0, 60.0):
             assert student_t_sf(x, nu) == pytest.approx(float(t.sf(x, nu)), rel=1e-11)
             assert student_t_pdf(x, nu) == pytest.approx(float(t.pdf(x, nu)), rel=1e-11)
+
+
+def test_student_t_at_the_switch_point_of_the_continued_fraction() -> None:
+    # At x^2 = 3 nu / (nu + 2) rounding can put both sides of the incomplete beta past their switch point.
+    for nu in range(1, 301):
+        x = math.sqrt(3 * nu / (nu + 2))
+        below, at, above = (student_t_sf(x * f, nu) for f in (1 - 1e-9, 1.0, 1 + 1e-9))
+        assert below > at > above
+        assert at == pytest.approx(0.5 * (below + above), rel=1e-12)
+        assert student_t_ppf(at, nu) == pytest.approx(-x, rel=1e-11)
+    assert student_t_sf(1.6383560438182505, 17.0) == pytest.approx(0.05986, abs=1e-5)
+    assert student_t_ppf(0.04189143875893511, 1190.0) == pytest.approx(-math.sqrt(3 * 1190 / 1192), rel=1e-11)
+
+
+def test_student_t_ppf_is_nan_when_newton_cannot_reach_the_quantile() -> None:
+    for p, nu in ((1e-12, 0.05), (1e-300, 0.5), (1e-300, 1.0)):  # the last one is -3.2e299 (Cauchy)
+        assert math.isnan(student_t_ppf(p, nu))
+    for nu in (2.1, 3.0, 10.0, 100.0):  # the range of the GARCH fit, far beyond any VaR level
+        for p in (1e-15, 1e-12, 1e-9, 0.4999999, 0.5000001, 1 - 1e-9, 1 - 1e-15):
+            x = student_t_ppf(p, nu)
+            assert student_t_sf(abs(x), nu) == pytest.approx(min(p, 1 - p), rel=1e-9)

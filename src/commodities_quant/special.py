@@ -137,11 +137,19 @@ def norm_ppf(p: Any, xp: ModuleType) -> Any:
 
 
 def _incomplete_beta(a: float, b: float, x: float, y: float) -> float:
-    """Regularised incomplete beta ``I_x(a, b)`` with ``y = 1 - x`` (continued fraction, modified Lentz)."""
+    """Regularised incomplete beta ``I_x(a, b)`` with ``y = 1 - x`` (continued fraction, modified Lentz).
+
+    The side is chosen once: at the switch point rounding can put both ``x`` and ``y`` past their limit.
+    """
     if x <= 0.0 or y <= 0.0:
         return 0.0 if x <= 0.0 else 1.0
     if x > (a + 1.0) / (a + b + 2.0):  # the fraction converges fast on the other side
-        return 1.0 - _incomplete_beta(b, a, y, x)
+        return 1.0 - _beta_fraction(b, a, y, x)
+    return _beta_fraction(a, b, x, y)
+
+
+def _beta_fraction(a: float, b: float, x: float, y: float) -> float:
+    """``I_x(a, b)`` by its continued fraction, for ``x`` up to about ``(a + 1) / (a + b + 2)``."""
     front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(y)) / a
     tiny = 1e-300
     c, d = 1.0, 1.0 / (1.0 - (a + b) * x / (a + 1.0) or tiny)
@@ -181,7 +189,8 @@ def student_t_sf(x: float, nu: float) -> float:
         nu: Degrees of freedom (> 0).
 
     Returns:
-        The probability, accurate to about 1e-12 relative in the tail.
+        The probability. For ``nu`` between 0.8 and 100 the relative error is below 1e-11 (tests against SciPy). It
+        grows with ``nu``: about 2e-9 at ``nu = 1e6``.
     """
     den = nu + x * x
     tail = 0.5 * _incomplete_beta(nu / 2.0, 0.5, nu / den, x * x / den)
@@ -192,22 +201,27 @@ def student_t_ppf(p: float, nu: float) -> float:
     """Quantile of the standard Student-t (inverse CDF).
 
     Newton's method on the tail probability, started at the normal quantile. That point is always nearer to 0 than the
-    answer and the tail is convex there, so every step moves towards the root without passing it.
+    answer and the tail is convex there, so every step moves towards the root without passing it. The steps are too
+    short for a very heavy tail at a tiny ``p`` (for example ``nu = 1`` at 1e-300): the result is then NaN.
 
     Args:
         p: Probability.
         nu: Degrees of freedom (> 0).
 
     Returns:
-        The quantile; NaN outside the open interval (0, 1).
+        The quantile; NaN outside the open interval (0, 1) and where the iteration does not reach it. For ``nu``
+        between 0.8 and 100 and tail probabilities down to 1e-6 the relative error is below 1e-9 (tests against SciPy).
     """
     if not 0.0 < p < 1.0:
         return math.nan
     tail = min(p, 1.0 - p)
     x = abs(float(norm_ppf(tail, np)))
     for _ in range(500):
-        step = (student_t_sf(x, nu) - tail) / student_t_pdf(x, nu)
-        x += step
-        if abs(step) <= 1e-14 * (1.0 + x):
+        density = student_t_pdf(x, nu)
+        if density <= 0.0:  # underflow
             break
-    return x if p > 0.5 else -x
+        step = (student_t_sf(x, nu) - tail) / density
+        x += step
+        if step <= 1e-14 * (1.0 + x):  # a step back is rounding: the root is reached
+            return x if p > 0.5 else -x
+    return math.nan
