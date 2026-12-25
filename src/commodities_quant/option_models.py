@@ -332,6 +332,11 @@ def bjs_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: Any = T
     European and the intrinsic value, which are lower bounds too. A put is a call with the future and the strike
     swapped. With ``r <= 0`` there is no early-exercise premium and the Black-76 value is returned.
 
+    Size of the shortfall against a binomial tree (vols 15 to 60 %, rates 1 to 10 %): within 20 % of the money at most
+    0.06 % of the strike up to half a year, 0.14 % at one year and 0.4 % at three. It is largest deep in the money, just
+    before the trigger: up to 2.5 % of the option's price at a vol of 60 %. :func:`baw_price` is usually closer, but
+    can err on either side.
+
     Args:
         f: Futures prices (> 0: a negative forward needs :func:`bachelier_price`).
         k: Strikes (> 0).
@@ -1039,7 +1044,7 @@ class SabrFit:
         butterfly_ok: ``min_g`` is not below zero (tolerance 1e-6).
         n: Points used.
         ok: True when a fit was produced.
-        arbitrage: Lowest and highest strike of the stretch with a negative density around ``min_g``, or None.
+        arbitrage: ``(lowest, highest)`` strike of every stretch of the check grid with a negative density, in order.
         note: Why there is no fit, or where the fit allows arbitrage; empty when clean.
     """
 
@@ -1049,7 +1054,7 @@ class SabrFit:
     butterfly_ok: bool
     n: int
     ok: bool
-    arbitrage: tuple[float, float] | None = None
+    arbitrage: tuple[tuple[float, float], ...] = ()
     note: str = ""
 
 
@@ -1169,7 +1174,7 @@ def sabr_fit(f: float, k: Any, t: float, vol: Any, beta: float, normal: bool = F
     nan = float("nan")
     if note:
         logger.warning("sabr_fit: %s", note)
-        return SabrFit(SabrParams(nan, beta, nan, nan), nan, nan, False, count, False, None, note)
+        return SabrFit(SabrParams(nan, beta, nan, nan), nan, nan, False, count, False, (), note)
 
     def unpack(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         nu = np.hypot(theta[:, 1], theta[:, 2])
@@ -1189,19 +1194,16 @@ def sabr_fit(f: float, k: Any, t: float, vol: Any, beta: float, normal: bool = F
     grid = np.linspace(axis.min() - 0.5 * span, axis.max() + 0.5 * span, 801)
     grid = grid if normal else np.exp(grid)
     g = np.asarray(sabr_density(params, f, grid, t, normal))
-    low = high = int(np.argmin(g))
-    min_g = float(g[low])
+    min_g = float(g.min())
     if min_g >= _SABR_G_TOL:
         return SabrFit(params, rmse, min_g, True, count, True)
-    negative = g < _SABR_G_TOL
-    while low > 0 and negative[low - 1]:
-        low -= 1
-    while high < g.size - 1 and negative[high + 1]:
-        high += 1
-    stretch = (float(grid[low]), float(grid[high]))
-    note = f"butterfly arbitrage between strikes {stretch[0]:.6g} and {stretch[1]:.6g} (density factor {min_g:.3g})"
+    edges = np.diff(np.concatenate([[0], (g < _SABR_G_TOL).astype(int), [0]]))  # +1 opens a stretch, -1 closes it
+    firsts, lasts = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1) - 1
+    stretches = tuple((float(grid[i]), float(grid[j])) for i, j in zip(firsts, lasts, strict=True))
+    where = " and ".join(f"{low:.6g} to {high:.6g}" for low, high in stretches)
+    note = f"butterfly arbitrage at strikes {where} (smallest density factor {min_g:.3g})"
     logger.warning("sabr_fit: %s", note)
-    return SabrFit(params, rmse, min_g, False, count, True, stretch, note)
+    return SabrFit(params, rmse, min_g, False, count, True, stretches, note)
 
 
 def delta_hedged_pnl(

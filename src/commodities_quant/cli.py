@@ -660,8 +660,8 @@ def price_option_command(
             vol = float(option_vol(price, *option, rate, call, model=name, steps=steps))
             if math.isnan(vol):
                 _ui.problem(
-                    f"no implied vol: no {name} vol gives a premium of {price:g} (at or below the intrinsic value, above "
-                    "every model price, expired, or a price at or below zero in a lognormal model)"
+                    f"no implied vol: no {name} vol gives a premium of {price:g} (at or below the intrinsic value, "
+                    "above every model price, expired, or a price at or below zero in a lognormal model)"
                 )
                 raise typer.Exit(1)
         value = price_option(*option, vol, rate, call, model=name, greeks=True, steps=steps)

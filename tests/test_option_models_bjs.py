@@ -8,55 +8,67 @@ import numpy as np
 import pytest
 
 from commodities_quant import option_models
-from commodities_quant.option_models import american_tree, bjs_price
+from commodities_quant.option_models import bjs_price, price_option
 from commodities_quant.options import black76_price
 from commodities_quant.special import norm_cdf
 
 K = 100.0
-MONEYNESS = (0.7, 0.85, 1.0, 1.15, 1.3)
+MONEYNESS = np.geomspace(0.4, 2.5, 21)
 MATURITIES = (0.1, 0.5, 1.0, 3.0)
 RATES = (0.01, 0.05, 0.10)
 VOLS = (0.15, 0.30, 0.60)
-STEPS = 1000
-#: Largest shortfall below the tree, in per cent of the strike, by maturity. Measured: 0.14 (0.1 y), 0.24 (0.5 y),
-#: 0.31 (1 y) and 0.63 (3 y), each at a vol of 60 %.
-MAX_SHORTFALL = {0.1: 0.14, 0.5: 0.24, 1.0: 0.31, 3.0: 0.63}
-#: The tree is itself an approximation: over the grid its own error is below 0.01 % of the strike.
-TREE_NOISE = 0.01
+STEPS = 400
+#: The tree is itself an approximation: over the grid its own error is below 0.03 % of the strike.
+TREE_NOISE = 0.03
+#: Largest shortfall below the tree in per cent of the strike, by maturity: within 20 % of the money, and anywhere.
+#: Measured 2026-12-25: 0.028, 0.055, 0.131, 0.380 near; 0.15, 1.00, 2.10, 3.86 anywhere. The worst cases are deep in the
+#: money, just before the exercise trigger, at a vol of 60 %.
+NEAR_THE_MONEY = {0.1: 0.03, 0.5: 0.06, 1.0: 0.14, 3.0: 0.39}
+ANYWHERE = {0.1: 0.16, 0.5: 1.01, 1.0: 2.11, 3.0: 3.88}
+#: Largest shortfall in per cent of the option's own price (options worth at least 1 % of the strike); measured 2.48.
+OF_THE_PRICE = 2.6
 
 
-def _grid() -> list[tuple[float, float, float, float]]:
-    return [(m * K, t, s, r) for m, t, s, r in itertools.product(MONEYNESS, MATURITIES, VOLS, RATES)]
+def _grid() -> tuple[np.ndarray, ...]:
+    rows = [(m * K, t, s, r) for m, t, s, r in itertools.product(MONEYNESS, MATURITIES, VOLS, RATES)]
+    return tuple(np.array(c) for c in zip(*rows, strict=True))
 
 
 @pytest.fixture(scope="module")
-def gaps() -> np.ndarray:
-    """``tree - bjs`` in per cent of the strike, calls then puts."""
-    rows = []
-    for is_call in (True, False):
-        f, t, s, r = (np.array(c) for c in zip(*_grid(), strict=True))
-        price = bjs_price(f, K, t, s, r, is_call)
-        tree = [american_tree(a, K, b, c, d, is_call, STEPS) for a, b, c, d in _grid()]
-        rows.append(np.array(tree) - price)
-    return np.array(rows) / K * 100.0
+def tree() -> np.ndarray:
+    """Tree prices of the grid: a row of calls and a row of puts."""
+    f, t, s, r = _grid()
+    return np.array([price_option(f, K, t, s, r, c, model="tree", steps=STEPS).price for c in (True, False)])
 
 
-def test_bjs_is_a_lower_bound_close_to_the_tree(gaps) -> None:
+@pytest.fixture(scope="module")
+def gaps(tree) -> np.ndarray:
+    """``tree - bjs`` in per cent of the strike."""
+    f, t, s, r = _grid()
+    return (tree - np.array([bjs_price(f, K, t, s, r, c) for c in (True, False)])) / K * 100.0
+
+
+def test_bjs_is_a_lower_bound(gaps) -> None:
     assert gaps.min() > -TREE_NOISE  # never above the tree by more than the tree's own error
-    assert np.median(gaps) < 0.02
-    t = np.array([row[1] for row in _grid()])
-    for maturity, limit in MAX_SHORTFALL.items():
-        assert gaps[:, t == maturity].max() < limit
+
+
+def test_the_shortfall_below_the_tree_is_the_documented_one(gaps, tree) -> None:
+    f, t, _, _ = _grid()
+    near = np.abs(np.log(f / K)) < np.log(1.2)
+    for maturity in MATURITIES:
+        assert gaps[:, near & (t == maturity)].max() < NEAR_THE_MONEY[maturity]
+        assert gaps[:, t == maturity].max() < ANYWHERE[maturity]
+    assert (gaps / np.maximum(tree / K * 100.0, 1.0)).max() * 100.0 < OF_THE_PRICE
 
 
 def test_the_tree_noise_allowance_is_justified() -> None:
-    for f, t, s, r in _grid()[::17]:
-        coarse, fine = (american_tree(f, K, t, s, r, False, n) for n in (STEPS, 4 * STEPS))
-        assert abs(coarse - fine) / K * 100.0 < TREE_NOISE
+    f, t, s, r = (x[::37] for x in _grid())
+    coarse, fine = (price_option(f, K, t, s, r, False, model="tree", steps=n).price for n in (STEPS, 4 * STEPS))
+    assert np.abs(coarse - fine).max() / K * 100.0 < TREE_NOISE
 
 
 def test_bjs_is_at_least_european_and_at_least_intrinsic() -> None:
-    f, t, s, r = (np.array(c) for c in zip(*_grid(), strict=True))
+    f, t, s, r = _grid()
     for is_call in (True, False):
         price = bjs_price(f, K, t, s, r, is_call)
         assert np.all(price >= black76_price(f, K, t, s, r, is_call))

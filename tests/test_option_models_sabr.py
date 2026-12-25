@@ -147,8 +147,7 @@ def test_a_fit_with_a_negative_density_on_a_wing_is_reported(caplog) -> None:
     assert fit.rmse < 1e-8
     assert not fit.butterfly_ok
     assert fit.min_g < -0.01
-    assert fit.arbitrage is not None
-    low, high = fit.arbitrage
+    low, high = fit.arbitrage[0]
     assert low < high
     assert "butterfly" in fit.note
     assert "butterfly" in caplog.text
@@ -158,6 +157,19 @@ def test_a_fit_with_a_negative_density_on_a_wing_is_reported(caplog) -> None:
     p = fit.params
     call = black76_price(F, wing, 5.0, sabr_vol(F, wing, 5.0, p.alpha, p.beta, p.rho, p.nu))
     assert call[0] - 2 * call[1] + call[2] < 0
+
+
+def test_every_failing_wing_is_reported() -> None:
+    strikes = F * np.exp(np.linspace(-0.7, 0.7, 13))
+    fit = sabr_fit(F, strikes, 5.0, sabr_vol(F, strikes, 5.0, 0.28, 1.0, -0.3, 0.9), 1.0)
+    (low_from, low_to), (high_from, high_to) = fit.arbitrage
+    assert low_from < low_to < F < high_from < high_to
+    assert fit.note.count(" to ") == 2
+    grid = np.geomspace(low_from, high_to, 2000)
+    g = sabr_density(fit.params, F, grid, 5.0)
+    inside = (grid <= low_to) | (grid >= high_from)
+    assert np.all(g[inside] < 1e-3)
+    assert np.all(g[~inside] > -1e-3)
 
 
 def test_density_factor_matches_second_differences_of_prices() -> None:
@@ -213,7 +225,7 @@ def test_quotes_that_are_no_smile_still_give_a_reported_fit() -> None:
         ):
             assert fit.ok
             assert np.isfinite(fit.rmse)
-            assert fit.butterfly_ok == (fit.arbitrage is None)
+            assert fit.butterfly_ok == (fit.arbitrage == ())
     assert np.isnan(sabr_density(SabrParams(np.nan, 1.0, np.nan, np.nan), F, 80.0, T))
 
 

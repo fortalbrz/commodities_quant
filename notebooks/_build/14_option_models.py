@@ -1,4 +1,4 @@
-"""Generator of notebooks/14_option_models.ipynb: Bachelier, American options, SVI, hedged P&L, variance premium.
+"""Generator of notebooks/14_option_models.ipynb: Bachelier, American options, SVI, hedged P&L, variance premium, SABR.
 
 Run from the repo root::
 
@@ -33,8 +33,8 @@ CELLS = [
     Black-76 prices a European option on a positive forward. Three things break that: crude oil settled at -37 dollars
     in April 2020, CBOT grain and many energy options can be exercised early, and a surface of quotes needs a smooth
     shape that does not allow free money. This notebook adds a normal model, an American price, an arbitrage-checked
-    SVI fit, a hedged-P&L attribution and a variance-premium signal. Everything is offline and uses generated data
-    (no option quotes are shipped).
+    SVI fit, a hedged-P&L attribution, a variance-premium signal and a SABR smile. Everything is offline and uses
+    generated data (no option quotes are shipped).
 
     | # | Section | Function |
     |---|---|---|
@@ -43,6 +43,7 @@ CELLS = [
     | 3 | A smile that does not allow arbitrage | `svi_fit`, `svi_butterfly`, `svi_calendar_violations` |
     | 4 | Where a hedged option makes money | `delta_hedged_pnl` |
     | 5 | Selling volatility when it is dear | `iv_minus_rv`, `variance_risk_premium` |
+    | 6 | A second American formula, and a SABR smile | `bjs_price`, `price_option`, `sabr_fit`, `sabr_density` |
 
     Titles say what the data is: **synthetic, seeded** (generated here, reproducible, planted effects, no trading
     claim).
@@ -380,6 +381,105 @@ CELLS = [
     premium is positive in nearly every period of this sample, so the signal is better used to size the position than
     to turn it off. The mark-up and the noise are planted: real option markets carry the premium with sharp, rare
     losses that a smooth sample like this understates.
+    """),
+    # ---------------------------------------------------------------------------------------------------------------
+    md("""
+    ---
+    ## 6. A second American formula, and a SABR smile  *(synthetic, seeded)*
+
+    **Question.** Two closed formulas price American options. On which side of the true price does each one err?
+
+    **Setup.** `bjs_price` (Bjerksund and Stensland, 2002) values a simple exercise rule with two flat triggers. The best
+    rule is worth at least as much, so this price is a lower bound: it may underprice, never overprice. `baw_price`
+    has no such side. Both are compared with a binomial tree of 1000 steps for a put on a future at 100, at a rate of 5 %.
+    `price_option(..., model=...)` calls any of them; the command is `commodities-quant price-option`.
+    """),
+    code("""
+    from commodities_quant.option_models import bjs_price, price_option
+
+    kp = np.linspace(70.0, 160.0, 19)
+    GAPS = {}
+    for vol, ten in ((0.30, 0.5), (0.30, 3.0)):
+        ref = price_option(100.0, kp, ten, vol, 0.05, False, model="tree", steps=1000).price
+        GAPS[ten] = {m: price_option(100.0, kp, ten, vol, 0.05, False, model=m).price - ref for m in ("bjs", "baw")}
+    print(f"RESULT bjs_above_tree_max {max(g['bjs'].max() for g in GAPS.values()):.4f}")
+    print(f"RESULT bjs_shortfall_half_year {-GAPS[0.5]['bjs'].min():.3f}")
+    print(f"RESULT bjs_shortfall_three_years {-GAPS[3.0]['bjs'].min():.3f}")
+    print(f"RESULT baw_excess_three_years {GAPS[3.0]['baw'].max():.3f}")
+    """),
+    code("""
+    fig = psub.make_subplots(rows=1, cols=2, horizontal_spacing=0.12, shared_yaxes=True,
+                             subplot_titles=("Half a year to expiry", "Three years to expiry"))
+    for c, gaps in enumerate(GAPS.values(), start=1):
+        for (m, label), col in zip((("bjs", "Bjerksund-Stensland"), ("baw", "Barone-Adesi-Whaley")), (BLUE, ORANGE), strict=True):
+            fig.add_scatter(x=kp, y=gaps[m], name=label, mode="lines+markers", line=dict(color=col, width=2.5),
+                            showlegend=c == 1, row=1, col=c)
+        fig.add_hline(y=0, line=dict(color="#191919", width=1, dash="dot"), row=1, col=c)
+        fig.update_xaxes(title_text="strike (future at 100)", row=1, col=c)
+    fig.update_yaxes(title_text="formula minus tree (price units)", row=1, col=1)
+    fig.update_layout(title="American put: one formula errs only downwards, the other on both sides (synthetic, seeded)")
+    show(fig, 480)
+    """),
+    md("""
+    **What to see.** The blue line never rises above zero: Bjerksund-Stensland underprices, by almost nothing out of
+    the money and more as the put gets close to being exercised at once (up to 0.3 at half a year; 0.5 at three years, at the
+    highest strike shown; both printed).
+    The orange line crosses zero at half a year and sits above it at three years (up to 0.3): Barone-Adesi-Whaley is
+    closer for short expiries, but it can overprice. Use the tree when a long, volatile option matters.
+    """),
+    md("""
+    ### A SABR smile and its wings
+
+    `sabr_fit` matches three numbers (level, skew, vol of vol) to one expiry; `beta` is chosen by the user. The formula
+    is an expansion, and far from the forward it can imply a negative density: a butterfly with a negative price. The fit
+    is therefore checked beyond the quoted strikes, and the result names the strikes that fail. Here two expiries are
+    fitted to quotes with a 1 % noise: a short one, and a long one with a high vol of vol.
+    """),
+    code("""
+    from commodities_quant.option_models import sabr_density, sabr_fit, sabr_vol
+
+    rng = np.random.default_rng(16)
+    SMILES = {}
+    for name, ten, nu, half in (("3 months", 0.25, 0.9, 0.25), ("5 years", 5.0, 0.90, 0.70)):
+        quoted = 100.0 * np.exp(np.linspace(-half, half, 13))
+        noisy = sabr_vol(100.0, quoted, ten, 0.28, 1.0, -0.3, nu) * (1 + rng.normal(0, 0.01, 13))
+        with captured_logs() as log:  # the warning of the second fit
+            fit = sabr_fit(100.0, quoted, ten, noisy, beta=1.0)
+        SMILES[name] = (ten, quoted, noisy, fit)
+        print(f"{name}: rho {fit.params.rho:+.2f}, nu {fit.params.nu:.2f}, rmse {fit.rmse:.4f}. {fit.note or 'No arbitrage found.'}")
+    short, long = (s[3] for s in SMILES.values())
+    print(f"RESULT sabr_short_ok {short.butterfly_ok}")
+    print(f"RESULT sabr_long_ok {long.butterfly_ok}")
+    print(f"RESULT sabr_long_min_g {long.min_g:.3f}")
+    print(f"RESULT sabr_long_fails_below {long.arbitrage[0][1]:.1f}")
+    print(f"RESULT sabr_rmse_max {max(short.rmse, long.rmse):.4f}")
+    """),
+    code("""
+    fig = psub.make_subplots(rows=1, cols=2, horizontal_spacing=0.12,
+                             subplot_titles=("Quotes and SABR fits", "Density factor (below zero: arbitrage)"))
+    for (name, (ten, quoted, noisy, fit)), col in zip(SMILES.items(), (BLUE, ORANGE), strict=True):
+        p, x = fit.params, np.log(quoted / 100.0)
+        wide = 100.0 * np.exp(np.linspace(2.0 * x[0], 2.0 * x[-1], 300))
+        smile = sabr_vol(100.0, wide, ten, p.alpha, p.beta, p.rho, p.nu)
+        g = sabr_density(p, 100.0, wide, ten)
+        fig.add_scatter(x=quoted, y=noisy * 100, name=f"quotes, {name}", mode="markers", marker=dict(color=col, size=8, opacity=0.55), row=1, col=1)
+        fig.add_scatter(x=wide, y=smile * 100, name=f"SABR, {name}", mode="lines", line=dict(color=col, width=3), row=1, col=1)
+        fig.add_scatter(x=wide, y=g, name=f"density, {name}", mode="lines", line=dict(color=col, width=3), showlegend=False, row=1, col=2)
+        fig.add_scatter(x=wide, y=np.where(g < 0, g, np.nan), name="negative density", mode="lines", line=dict(color=RED, width=8),
+                        opacity=0.5, showlegend=name == "5 years", row=1, col=2)
+    fig.add_hline(y=0, line=dict(color="#191919", width=1, dash="dot"), row=1, col=2)
+    for c in (1, 2):
+        fig.update_xaxes(title_text="strike (future at 100, log scale)", type="log", tickvals=[25, 50, 100, 200, 400], row=1, col=c)
+    fig.update_yaxes(title_text="implied volatility (%)", row=1, col=1)
+    fig.update_yaxes(title_text="density against a flat smile", row=1, col=2)
+    fig.update_layout(title="SABR fits both smiles; the long one allows arbitrage beyond its quotes (synthetic, seeded)")
+    show(fig, 500)
+    """),
+    md("""
+    **What to see.** Left: both curves follow their quotes to a fraction of a vol point (printed). Right: the short smile
+    keeps a positive density everywhere. The long one drops below zero under about 45, and slightly above about 350.
+    Both are outside the quotes (50 to 201), where nothing warns of it. The fit returns `butterfly_ok = False` and both
+    stretches of strikes, and logs a warning; it does not repair the smile. Do not price those strikes with it.
     """),
 ]
 
