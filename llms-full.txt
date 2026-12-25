@@ -426,7 +426,7 @@ The disaggregated report started on 2009-09-04 (smaller markets 2009-12-04): ear
 
 # --- execution realism (execution.py): optional inputs, defaults change nothing ---
 execution_costs(panel, base, volume=None, ref_volume=None, alpha=0.5, clip=(0.25, 4.0), slip_sigma=0.0, sigma_window=60) -> cost frame:
-  base * clip((ref / volume) ** alpha) + slip_sigma * trailing sigma (rows seen so far until the window is full; 0 before 20 rows). base = asset -> number (absent 0) or a quoted-spread frame; ref default
+  base * clip((ref / volume) ** alpha) + slip_sigma * trailing sigma (from 80 % of the window on; earlier the rows seen so far, from the 20th; after a gap the last value). base = asset -> number (absent 0) or a quoted-spread frame; ref default
   = expanding median of volume (neutral until 20 rows); missing volume carried forward (none yet: neutral, one warning); zero volume = the
   worst multiplier. alpha < 0, slip_sigma < 0, bad clip, unknown asset: ConfigError.
 limit_locked(panel, limit, tol=0.01) -> bool frame where |pnl| >= limit * (1 - tol) (limit: number for all, or asset -> limit);
