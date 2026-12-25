@@ -676,7 +676,9 @@ def sweep_run(
         return SweepRun(pd.DataFrame(), [], data.skipped)
     panel = asset_panel(data.frames)
     costs = _costs(panel, data.spread_names, cost_bps)
-    table = momentum_sweep(panel, lookbacks, skips, vol_windows, target=target, costs=costs, device=device)
+    table = momentum_sweep(
+        panel, lookbacks, skips, vol_windows, target=target, costs=costs, device=settings.device_for(device)
+    )
     return SweepRun(table, list(map(str, panel.pnl.columns)), data.skipped)
 
 
@@ -736,8 +738,10 @@ def validate_run(
         return ValidationRun(None, [], data.skipped)
     panel = asset_panel(data.frames)
     costs = _costs(panel, data.spread_names, cost_bps)
-    rets = sweep_returns(panel, lookbacks, skips, vol_windows, target=target, costs=costs, device=device)
-    report = validate_trials(rets, None, n_boot, mean_block, n_blocks, seed, device=device)
+    rets = sweep_returns(
+        panel, lookbacks, skips, vol_windows, target=target, costs=costs, device=settings.device_for(device)
+    )
+    report = validate_trials(rets, None, n_boot, mean_block, n_blocks, seed, device=settings.device_for(device))
     return ValidationRun(report, list(map(str, panel.pnl.columns)), data.skipped)
 
 
@@ -766,7 +770,7 @@ def quotes_with_vols(
         wanted = set(frame.loc[frame["forward"].isna(), "underlying"])
         roots = sorted(r for r in wanted if r.strip().upper() in settings.instruments)  # never a path from a request
         frame = attach_forwards(frame, {r: load_history(settings.history_path(r)) for r in roots})
-    return implied_vols(frame, rate=rate, device=device)
+    return implied_vols(frame, rate=rate, device=settings.device_for(device))
 
 
 def surface_from_quotes(settings: Settings, quotes: pd.DataFrame, rate: float = 0.0) -> VolSurface:
@@ -887,7 +891,7 @@ def risk_run(
         "historical": lambda: historical_var(the_book, returns, level, horizon, window),
         "parametric": lambda: parametric_var(the_book, returns, level, horizon, window),
         "mc": lambda: monte_carlo_var(the_book, returns, level, horizon, window, n_paths=paths, seed=seed,
-                                      device=device),
+                                      device=settings.device_for(device)),
     }  # fmt: skip
     return RiskRun(the_book, [run[m]() for m in RISK_METHODS[choice]], when)
 
@@ -1233,8 +1237,8 @@ def leadlag_run(settings: Settings, x: str, y: str, max_lag: int = 10, depth: in
     returns = _require(settings, names, "returns", depth)
     levels = _require(settings, names, "levels", depth)
     a, b = names
-    ccf = cross_correlation(returns[a], returns[b], max_lag=max_lag)
-    hy = hayashi_yoshida(levels[a].dropna(), levels[b].dropna(), max_lag=max_lag)
+    ccf = cross_correlation(returns[a], returns[b], max_lag=max_lag, device=settings.device_for())
+    hy = hayashi_yoshida(levels[a].dropna(), levels[b].dropna(), max_lag=max_lag, device=settings.device_for())
     try:
         tests = granger(returns[a], returns[b], max_lag=max_lag)
     except DependencyError:
@@ -1309,7 +1313,14 @@ def coint_run(
         raise ConfigError(f"hedge must be one of {', '.join(HEDGE_METHODS)}, got {hedge!r}")
     names = _names(settings, assets)
     levels = _require(settings, names, "levels", depth).dropna()
-    system = johansen(levels, det_order=det_order, k_ar_diff=k_ar_diff, bootstrap=bootstrap, seed=seed, device=device)
+    system = johansen(
+        levels,
+        det_order=det_order,
+        k_ar_diff=k_ar_diff,
+        bootstrap=bootstrap,
+        seed=seed,
+        device=settings.device_for(device),
+    )
     y, x = levels[names[0]], levels[names[1:]]
     ratio = hedge_ratio(y, x, method=hedge, trend="ct" if det_order == 1 else "c")
     pair = len(names) == 2
@@ -1428,7 +1439,7 @@ def deseason_run(
     series = _require(settings, [name], "levels", depth)[name].dropna()
     used: int | None = harmonics
     if method == "harmonic":
-        fit = harmonic_seasonal(series.to_frame(name), harmonics=harmonics)
+        fit = harmonic_seasonal(series.to_frame(name), harmonics=harmonics, device=settings.device_for())
         monthly = by_month(fit)[name]
         used = int(fit.harmonics[name]) if np.isfinite(fit.amplitude[name]) else None
         r2 = float(fit.r2[name])
@@ -1508,7 +1519,9 @@ def curve_season_run(
     spec = settings.spec(root)
     history = stored_history(settings, spec.root)
     if model == "premium":
-        fit = seasonal_premium(history, spec, basis=basis, harmonics=harmonics, max_tau=max_tau)
+        fit = seasonal_premium(
+            history, spec, basis=basis, harmonics=harmonics, max_tau=max_tau, device=settings.device_for()
+        )
         table = pd.DataFrame({"month": range(1, 13), "premium": fit.premium.to_numpy(), "se": fit.se.to_numpy()})
         return CurveSeasonRun(spec.root, model, basis, table, fit.dates_used, fit.dates_skipped, None, None)
     state = sorensen(history, spec, harmonics=harmonics, max_tau=max_tau)

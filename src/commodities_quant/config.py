@@ -59,6 +59,20 @@ class Settings:
     source: Path | None
     spreads: Mapping[str, SpreadSpec] = field(default_factory=dict)
 
+    def device_for(self, device: str | None = None) -> str | None:
+        """The device of a calculation: the caller's ``device`` if given, else the configured one.
+
+        Args:
+            device: ``"cpu"``, ``"gpu"``, ``"auto"`` or None (not chosen).
+
+        Returns:
+            ``device``, else ``self.device``, else None when that is ``"auto"`` (each routine then uses its benchmarked
+            default).
+        """
+        if device is not None:
+            return device
+        return None if self.device == "auto" else self.device
+
     def spec(self, root: str) -> ContractSpec:
         """The instrument spec of ``root`` (case-insensitive).
 
