@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [1.2.0] — Unreleased
+## [1.2.0] — 2026-12-25
 
 ### Added
 
@@ -97,7 +97,7 @@ All notable changes to this project are documented here. The format follows
 - **Slippage (`slip_sigma`) in the first rows**: nothing was charged until the 60-row volatility existed. It now uses the
   rows seen so far, from the 20th on, and the last estimate after a data gap. Costs rise a little on those rows.
 
-## [1.1.2] — Unreleased
+## [1.1.2]
 
 ### Added
 
@@ -176,7 +176,7 @@ All notable changes to this project are documented here. The format follows
 - The `cli` extra needs typer 0.15.4 or later: the commands failed with typer 0.12, and `--help` with 0.13.0 and 0.15.0.
   CI now also runs the tests on the lowest dependency versions `pyproject.toml` allows.
 
-## [0.1.0] — Unreleased
+## [0.1.0]
 
 First public release.
 
@@ -204,5 +204,6 @@ First public release.
   `commodities-quant serve`), and `commodities_quant.services`, the orchestration both share.
 - GPU execution through CuPy (extra `gpu`) wherever a benchmark shows it pays; results do not depend on the device.
 
+[1.2.0]: https://github.com/fortalbrz/commodities_quant/releases/tag/v1.2.0
 [1.1.2]: https://github.com/fortalbrz/commodities_quant/releases/tag/v1.1.2
 [0.1.0]: https://github.com/fortalbrz/commodities_quant/releases/tag/v0.1.0

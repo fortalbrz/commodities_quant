@@ -11,7 +11,7 @@
 runnable code and figures. Every setting is in the [configuration guide](configuration.md). What changed lately is in
 [What's new](#whats-new).
 
-*Status*: **alpha, 1.1.2**  ([changelog](CHANGELOG.md), [roadmap](docs/roadmap.md)). 
+*Status*: **alpha, 1.2.0**  ([changelog](CHANGELOG.md), [roadmap](docs/roadmap.md)). 
 
 - Futures curves for any listed product from free sources (Yahoo, B3), 
 - A generic constant-position backfill, roll schedules, tradable continuous
@@ -67,6 +67,24 @@ Walkthroughs (all run offline on the shipped seed data; `make nb-NN` rebuilds on
 
  
 ## What's new
+
+### In 1.2.0
+
+- **Free public data, point in time**: CFTC positioning, weather and El Nino, EIA stocks (free key), each used only from
+  the day it was known ([notebook 17](notebooks/17_public_data.ipynb)).
+- **Paid settlements from Databento**, with the price asked first and a limit per download. Not yet run with a real key;
+  the same holds for EIA.
+- **Regimes and machine learning** on stored data, in and out of sample
+  ([notebook 18](notebooks/18_regimes_and_ml.ipynb)).
+- **Paper accounts** that follow a backtest signal with whole contracts, costs and limits
+  ([notebook 19](notebooks/19_paper.ipynb)).
+- **Student-t GARCH**, Bjerksund-Stensland, SABR and the `price-option` command.
+- **Every parameter in `config.toml`**, explained in the [configuration guide](configuration.md).
+
+Some GARCH results change, and so do backtests that use `limit_pct` with `max_gross`, or `slip_sigma`: see the
+[changelog](CHANGELOG.md).
+
+### Since the first release
 
 Seven feature sets were added after the first release. Each is a library module (arrays in, arrays out, no I/O), a
 notebook with figures, and, where it fits, a service shared by the CLI and the HTTP API. The

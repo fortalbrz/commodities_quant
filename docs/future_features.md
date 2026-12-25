@@ -103,8 +103,7 @@ Everything left needs a decision or a resource only the author has:
   before November 2015, and whether ICE US (`KC`, `SB`) has settlements there.
 - **Paper accounts:** spreads, products priced in reais (they need an FX series) and dated exchange limits are not covered.
 - **Seed data longer than 1-2 years:** Databento gives it from 2010 for private use; the committed seed stays short.
-- **Version label:** 1.1.2 was applied literally (the earlier releases were 0.1.0 and 0.1.1); if 0.1.2 was meant, it is
-  a one-line change per file.
+- **EIA stocks, first live run:** needs the author's free key.
 
 ## Suggested order
 

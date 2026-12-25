@@ -1,7 +1,7 @@
 # commodities-quant
 
 > Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-> Runs heavy array work on an NVIDIA GPU (CuPy) whenever one is usable, NumPy otherwise. Alpha, 1.1.2: free data layer (any product
+> Runs heavy array work on an NVIDIA GPU (CuPy) whenever one is usable, NumPy otherwise. Alpha, 1.2.0: free data layer (any product
 > from metadata, Yahoo/B3 providers, curves, constant-position backfill, CLI), roll schedules, tradable continuous
 > series, roll yield, spreads with unit conversion, seasonality, point-in-time backtest with roll costs, GPU-batched
 > sweeps, Black-76 options with implied vols and surfaces, VaR / ES, services shared by the CLI and a local FastAPI HTTP
@@ -10,7 +10,7 @@
 > regimes / ML / exogenous data, portfolio construction, execution realism, option models (Bachelier, American, SVI, SABR),
 > tail risk (normal and Student-t GARCH, EVT, VaR backtests) and data infrastructure (point-in-time vintages, survivorship-aware universe).
 
-Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"`
+Install: `pip install "commodities-quant[all]"`
 (Python >= 3.12); extras `cli`, `stats`, `api`, `all`, `gpu`.
 
 ## Docs
