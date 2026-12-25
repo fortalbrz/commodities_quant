@@ -510,8 +510,10 @@ print([(o.contract, o.quantity) for o in status.account.state.orders])  # to do 
 shutil.rmtree(folder)
 ```
 
-An account freezes its signal, products and parameters when it is opened: a later change of `config.toml` does not
-touch it. **The stop is not a floor**: it forbids new risk, it does not sell what the signal still wants to hold. In
+An account freezes its signal, its parameters and the facts of its products (contract size, unit, expiry and roll
+rules) when it is opened: a later change of `config.toml` does not touch it. The limits hold for what is decided; prices
+can take the book past them until the next decision. Fetch every root often enough: a position in a contract that
+expired without prices is closed at the last one known, with a warning. **The stop is not a floor**: it forbids new risk, it does not sell what the signal still wants to hold. In
 notebook 19 it changes the largest fall by less than one point.
 
 ![What frictions take](docs/img/paper_frictions.png)

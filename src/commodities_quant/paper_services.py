@@ -17,12 +17,15 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pandas as pd
 
 from commodities_quant.backtest import BacktestResult
 from commodities_quant.continuous import actual_prices
+from commodities_quant.contracts import ExpiryRule, RollRule
 from commodities_quant.errors import ConfigError, ContractError, DataNotFoundError
 from commodities_quant.execution import limit_locked
+from commodities_quant.model_services import WindowRule, fit_window
 from commodities_quant.paper import (
     EQUITY_COLUMNS,
     FILL_COLUMNS,
@@ -35,7 +38,7 @@ from commodities_quant.paper import (
     Position,
     simulate,
 )
-from commodities_quant.parameters import configured
+from commodities_quant.parameters import checked, configured
 from commodities_quant.performance import PerformanceStats, performance
 from commodities_quant.rolls import held_contracts
 from commodities_quant.storage import load_frame, load_history, save_frame
@@ -52,6 +55,9 @@ logger = logging.getLogger(__name__)
 FROZEN = ("backtest", "lookback", "trend", "model_window", "public_data")
 #: Parameters of a backtest that make the signal. Its limits, costs and rolls are the account's own.
 SIGNAL_KEYS = ("skip", "target", "vol_window", "by", "min_years", "depth", "sizing", "cov_window", "buffer", "flip")
+#: Facts of a product that decide sizes, rolls and signals: frozen as well.
+PRODUCT_KEYS = ("unit", "currency", "contract_size", "calendar", "months", "expiry_rule", "roll", "roll_months", "cftc",
+                "inventory")  # fmt: skip
 #: Ledger -> its columns; the first one is the date of the row.
 LEDGERS = {"orders": ORDER_COLUMNS, "fills": FILL_COLUMNS, "positions": POSITION_COLUMNS, "equity": EQUITY_COLUMNS}
 _VERSION = 1
@@ -68,6 +74,7 @@ class PaperAccount:
         rules: Money and limits.
         limit_pct: Daily price limit as a return (None: not simulated).
         parameters: The :data:`FROZEN` sections as they were at the start.
+        products: Root -> its :data:`PRODUCT_KEYS` as they were at the start.
         created: Day it was opened.
         start: First day it may decide.
         state: After the last day.
@@ -81,6 +88,7 @@ class PaperAccount:
     rules: PaperRules
     limit_pct: float | None
     parameters: Mapping[str, Mapping[str, Any]]
+    products: Mapping[str, Mapping[str, Any]]
     created: dt.date
     start: dt.date
     state: PaperState
@@ -98,7 +106,8 @@ class PaperRun:
         fills: Orders filled in them.
         waiting: Root -> its last stored day, for the roots that hold the others back.
         saved: False when a file could not be written; the stored account is then unchanged.
-        silent: Roots whose signal has no value on the last day, so their target is zero.
+        silent: Roots that traded on the last day without a value of the signal, so their target is zero.
+        missing: Positions times days without a price in the sessions added; they are marked when a price comes.
     """
 
     account: PaperAccount
@@ -107,6 +116,7 @@ class PaperRun:
     waiting: Mapping[str, dt.date] = field(default_factory=dict)
     saved: bool = True
     silent: tuple[str, ...] = ()
+    missing: int = 0
 
 
 @dataclass(frozen=True)
@@ -148,6 +158,27 @@ def _folder(settings: Settings, account: str) -> Path:
     return settings.data_dir / "paper" / name
 
 
+def _product(spec: ContractSpec) -> dict[str, Any]:
+    """The frozen facts of a product, as JSON gives them back."""
+    given = {key: getattr(spec, key) for key in PRODUCT_KEYS}
+    given |= {"expiry_rule": asdict(spec.expiry_rule), "roll": asdict(spec.roll)}
+    return json.loads(json.dumps(given))
+
+
+def _frozen_settings(settings: Settings, account: PaperAccount) -> Settings:
+    """The configuration as it was when the account was opened, on today's data."""
+    specs = dict(settings.instruments)
+    for root, facts in account.products.items():
+        given = dict(facts)
+        roll = dict(given["roll"])
+        roll["rule"] = ExpiryRule(**roll["rule"]) if roll["rule"] else None
+        given |= {"expiry_rule": ExpiryRule(**given["expiry_rule"]), "roll": RollRule(**roll)}
+        given |= {key: tuple(given[key]) for key in ("months", "roll_months")}
+        specs[root] = replace(settings.spec(root), **given)
+    others = {k: v for k, v in account.parameters.items() if k != "backtest"}
+    return replace(settings, instruments=specs, parameters={**settings.parameters, **others})
+
+
 def _to_json(account: PaperAccount) -> str:
     state = account.state
     body = {
@@ -158,6 +189,7 @@ def _to_json(account: PaperAccount) -> str:
         "rules": asdict(account.rules),
         "limit_pct": account.limit_pct,
         "parameters": {k: dict(v) for k, v in account.parameters.items()},
+        "products": {k: dict(v) for k, v in account.products.items()},
         "created": account.created.isoformat(),
         "start": account.start.isoformat(),
         "through": account.through.isoformat() if account.through else None,
@@ -185,6 +217,7 @@ def _from_json(text: str) -> PaperAccount:
         rules=PaperRules(**body["rules"]),
         limit_pct=body["limit_pct"],
         parameters=body["parameters"],
+        products=body["products"],
         created=dt.date.fromisoformat(body["created"]),
         start=dt.date.fromisoformat(body["start"]),
         through=dt.date.fromisoformat(body["through"]) if body["through"] else None,
@@ -254,7 +287,9 @@ def paper_init(
     limit_pct: float | None = None,
     today: dt.date | None = None,
 ) -> PaperAccount:
-    """Open an account on a backtest signal and freeze everything it depends on.
+    """Open an account on a backtest signal and freeze everything it depends on, the facts of the products included.
+
+    An automatic training window (signal ``ml``) becomes the number of rows it has today.
 
     Args:
         settings: Configuration; the sections :data:`FROZEN` of its parameters are copied into the account.
@@ -295,13 +330,14 @@ def paper_init(
     rules = PaperRules(capital, max_gross, max_product, max_drawdown, fill, cost_bps, slip_bps, fractional)
     frozen = {k: dict(settings.parameters[k]) for k in FROZEN}
     frozen["backtest"] = {k: frozen["backtest"][k] for k in SIGNAL_KEYS}
-    for key, value in (options or {}).items():
-        if key == "lookback":
-            frozen["lookback"][name] = value
-        elif key in frozen["backtest"]:
-            frozen["backtest"][key] = value
-        else:
+    for key, given in (options or {}).items():
+        if key != "lookback" and key not in frozen["backtest"]:
             raise ConfigError(f"unknown signal option {key!r}; expected lookback, {', '.join(SIGNAL_KEYS)}")
+        if given is None:
+            continue
+        section, inner = ("lookback", name) if key == "lookback" else ("backtest", key)
+        value = given.item() if isinstance(given, np.generic) else given
+        frozen[section][inner] = checked(value, frozen[section][inner], key)
     names = []
     for root in roots:
         try:
@@ -320,11 +356,14 @@ def paper_init(
         rules=rules,
         limit_pct=limit_pct,
         parameters=frozen,
+        products={root: _product(settings.spec(root)) for root in names},
         created=today or dt.date.today(),
         start=start or last,
         state=PaperState(capital, capital),
     )
-    _targets(settings, opened)  # a signal that cannot be computed is refused now, not on the first run
+    _, panel = _targets(settings, opened)  # a signal that cannot be computed is refused now, not on the first run
+    if name == "ml" and not frozen["lookback"]["ml"]:
+        frozen["lookback"]["ml"] = fit_window(len(panel.pnl), WindowRule(**frozen["model_window"]))[0]
     if not _write(folder, opened):
         raise ConfigError(f"could not write the account in {folder}")
     return opened
@@ -344,8 +383,7 @@ def _targets(settings: Settings, account: PaperAccount) -> tuple[pd.DataFrame, A
     """The signal with the frozen parameters, whatever the configuration says today."""
     from commodities_quant.services import signal_positions
 
-    others = {k: v for k, v in account.parameters.items() if k != "backtest"}
-    own = replace(settings, parameters={**settings.parameters, **others})
+    own = _frozen_settings(settings, account)
     positions, panel, _ = signal_positions(own, account.signal, list(account.roots), **account.parameters["backtest"])
     if positions is None or panel is None:
         raise DataNotFoundError(
@@ -357,12 +395,14 @@ def _targets(settings: Settings, account: PaperAccount) -> tuple[pd.DataFrame, A
 def _markets(settings: Settings, account: PaperAccount) -> dict[str, Market]:
     out = {}
     depth = account.parameters["backtest"]["depth"]
+    own = _frozen_settings(settings, account)
     for root in account.roots:
-        spec = settings.spec(root)
+        spec = own.spec(root)
         prices = actual_prices(load_history(settings.history_path(root)), spec)
         table = prices.pivot(index="base_date", columns="contract", values="price").sort_index()
         held = held_contracts(spec, [d.date() for d in table.index], depth)
-        out[root] = Market(table, held, multiplier(spec))
+        expiry = {str(c): pd.Timestamp(spec.maturity(str(c))) for c in table.columns}
+        out[root] = Market(table, held, multiplier(spec), expiry)
     return out
 
 
@@ -375,7 +415,8 @@ def paper_run(settings: Settings, account: str, end: dt.date | None = None) -> P
         end: Last day (default: the last day that every root has).
 
     Returns:
-        The run (``DataNotFoundError`` when the account or the prices of a root do not exist).
+        The run (``DataNotFoundError`` when the account or the prices of a root do not exist, ``ConfigError`` when a
+        file of the account is damaged).
     """
     now = paper_account(settings, account)
     folder = _folder(settings, account)
@@ -390,29 +431,34 @@ def paper_run(settings: Settings, account: str, end: dt.date | None = None) -> P
         new = new[new > pd.Timestamp(now.through)]
     if new.empty:
         return PaperRun(now, 0, pd.DataFrame(columns=list(FILL_COLUMNS)), waiting)
+    old = {name: _ledger(folder, name, now.through) for name in LEDGERS}
     locked = limit_locked(panel, now.limit_pct) if now.limit_pct is not None else None
     book = simulate(now.state, pd.DatetimeIndex(new), _markets(settings, now), targets, now.rules, locked)
     after = replace(now, state=book.state, through=new[-1].date())
     fresh = {"orders": book.orders, "fills": book.fills, "positions": book.positions, "equity": book.equity}
     for name, frame in fresh.items():
-        old = _ledger(folder, name, now.through)
-        both = pd.concat([old, frame], ignore_index=True) if len(old) and len(frame) else (frame if len(frame) else old)
+        parts = [part for part in (old[name], frame) if len(part)]
+        both = pd.concat(parts, ignore_index=True) if parts else frame
         if not save_frame(both, folder / f"{name}.parquet"):
             return PaperRun(now, 0, book.fills.iloc[:0], waiting, saved=False)
     saved = _write(folder, after)
     values = targets.reindex(columns=list(now.roots)).loc[new[-1]].to_numpy(dtype=float)
-    silent = tuple(r for r, v in zip(now.roots, values, strict=True) if not math.isfinite(v))
-    return PaperRun(after if saved else now, len(new) if saved else 0, book.fills, waiting, saved, silent)
+    traded = panel.traded.reindex(columns=list(now.roots)).loc[new[-1]].to_numpy(dtype=bool)
+    silent = tuple(r for r, v, t in zip(now.roots, values, traded, strict=True) if t and not math.isfinite(v))
+    missing = int(book.equity["n_missing"].sum())
+    return PaperRun(after if saved else now, len(new) if saved else 0, book.fills, waiting, saved, silent, missing)
 
 
 def _ledger(folder: Path, name: str, through: dt.date | None) -> pd.DataFrame:
     columns = list(LEDGERS[name])
     path = folder / f"{name}.parquet"
-    if through is None or not path.is_file():
+    if through is None:
         return pd.DataFrame(columns=columns)
     frame = load_frame(path)
+    if list(frame.columns) != columns:
+        raise ConfigError(f"{path} is missing or damaged; restore it from a copy, or open a new account")
     if frame.empty:
-        return pd.DataFrame(columns=columns)
+        return frame
     return frame[frame[columns[0]] <= pd.Timestamp(through)].reset_index(drop=True)
 
 

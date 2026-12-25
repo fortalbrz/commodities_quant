@@ -1444,6 +1444,8 @@ def paper_run_command(
         f"{run.account.name}: {run.days} day(s) to {run.account.through}, equity US$ {state.equity:,.0f}, "
         f"{len(state.orders)} order(s) for the next session"
     )
+    if run.missing:
+        _ui.warn(f"{run.missing} position-day(s) without a price: not marked until a price comes (fetch the roots)")
     if run.silent:
         _ui.warn(f"the signal has no value for {', '.join(run.silent)} on {run.account.through} (too little history?)")
     _halted(run.account)
@@ -1472,6 +1474,7 @@ def paper_status_command(account: Account, config: Config = None) -> None:
         "fill": now.rules.fill,
     }
     if len(status.ledgers["equity"]):
+        rows["days without a price"] = int((status.ledgers["equity"]["n_missing"] > 0).sum())
         gross = float(status.ledgers["equity"]["gross"].iloc[-1])
         rows["gross"] = (
             f"{gross / now.state.equity:.2f}x of {now.rules.max_gross:g}x" if now.state.equity > 0 else "n/a"
