@@ -44,11 +44,28 @@ All notable changes to this project are documented here. The format follows
   (`tail`). Notebook `18_regimes_and_ml.ipynb` (`make nb-18`).
 - **Backtest signals `hedging` and `speculative`**, and `flip` / `--flip` to trade any signal with the opposite sign (service,
   command and API). Notebook `17_public_data.ipynb` (`make nb-17`).
+- **Student-t GARCH** (`commodities_quant.risk_models`): `garch_fit(dist="t")` fits fat-tailed shocks and their degrees of
+  freedom (`GarchFit.dist`, `GarchFit.nu`). `fhs_var` and `rolling_var` accept `dist`. `garch_t_var` is the parametric VaR
+  and ES of that model (closed form for one day, simulated beyond), and `rolling_var(method="garch_t")` backtests it.
+  `ccc_covariance` gives the next day's covariance of many assets: a GARCH volatility for each and a constant correlation.
+  `tail_risk_run`, `tail-risk --dist t` and `POST /v1/risk/tail` take `dist`; with `t`, `all` also gives `garch_t`.
+  Notebook 15 has a new section with two figures. On 1,000 returns with a 250-day window and a refit every 21 days,
+  `rolling_var("fhs")` takes about 1 s with `dist="t"`, about twice the time of `dist="normal"`.
+- `special.student_t_pdf`, `student_t_sf` and `student_t_ppf` (no SciPy needed).
 
 ### Changed
 
 - `exogenous.cot_signal` counts weeks, not reports: with two reports a week the window keeps its length. Weekly histories
   give the same numbers as before. A `release_date` column now decides when a report counts.
+- **`garch_fit` searches `alpha` up to 0.95 and `beta` down to 0, and some existing results change.** The search used to
+  start on `alpha` 0.005 to 0.35 and `beta` 0.40 to 0.995 and could not pass `alpha` 0.41 or `beta` 0.30.
+  - A fit whose `alpha` was below 0.35 and `beta` above 0.40 is identical.
+  - Any other fit is replaced when the wider search finds a higher likelihood. These are very reactive series, series
+    with almost no volatility clusters, and now and then an ordinary clustered series on which the old search got stuck
+    at `beta` 0.30 (for example 0.30 / 0.30 becomes 0.11 / 0.84).
+  - `fhs_var`, `rolling_var("fhs")` and `tail-risk` follow, and the change can be large: up to about 27 % of the VaR in
+    either direction on simulated series. In 10,000 rolling VaR days of 8 persistent series (250-day window), 6 % of the
+    days changed and 0.4 % moved by more than 5 %.
 
 ### Fixed
 
@@ -56,7 +73,7 @@ All notable changes to this project are documented here. The format follows
   could not be sold pushed the book over the limit. The open assets now make room for it
   (`execution.executable_positions`). Results change only when both options are given.
 - **Slippage (`slip_sigma`) in the first rows**: nothing was charged until the 60-row volatility existed. It now uses the
-  rows seen so far, from the 20th on. Costs rise a little on those rows.
+  rows seen so far, from the 20th on, and the last estimate after a data gap. Costs rise a little on those rows.
 
 ## [1.1.2] — Unreleased
 

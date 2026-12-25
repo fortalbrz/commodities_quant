@@ -122,3 +122,13 @@ def test_the_service_keeps_the_book_inside_the_limit_on_locked_days(seeded, monk
     assert run.result is not None
     gross = seen[0].fillna(0.0).abs().sum(axis=1)
     assert gross.max() == pytest.approx(1.0)
+
+
+def test_a_market_closed_to_the_end_of_the_panel_counts_as_delisted() -> None:
+    days = pd.bdate_range("2026-01-05", periods=42)
+    flat = [pd.DataFrame({"base_date": days[:n], "ret": 0.0, "rolled": False}) for n in (42, 40)]
+    panel = asset_panel({"A": flat[0], "B": flat[1]})
+    targets = pd.DataFrame({"A": 2.0, "B": 1.0}, index=days)
+    book = executable_positions(targets, panel, pd.DataFrame(False, index=days, columns=["A", "B"]), 1.5)
+    assert book.iloc[39].tolist() == [1.0, 0.5]
+    assert book.iloc[-1]["A"] == 1.5

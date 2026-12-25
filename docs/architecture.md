@@ -70,13 +70,13 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `portfolio.py` | Ledoit-Wolf covariance, inverse-vol / risk-parity / HRP weights, book-level `portfolio_positions`, no-trade bands, gross / margin limits, square-root impact and capacity curve. Pure and point in time. | M10 |
 | `execution.py` | Liquidity-aware cost frame (volume multiplier, slippage), limit-move locks, FX conversion of unit pnl; `backtest` takes the cost frame, `roll_days`, `roll_cost`. | M11 |
 | `validation.py` | Is the best of many trials more than luck: PSR / deflated Sharpe, p-value adjusters and the HLZ haircut, stationary bootstrap (Reality Check, SPA, intervals) by count-matrix matmul on `xp`, PBO (CSCV), purged K-fold and walk-forward splits, `validate_trials`. Per-replicate `SeedSequence` streams: device, chunk and worker invariant. | M8 |
-| `special.py` | `erfc`, `norm_cdf`, `norm_pdf`, `norm_ppf` on `xp` (no SciPy). | M4 |
+| `special.py` | `erfc`, `norm_cdf`, `norm_pdf`, `norm_ppf` on `xp`; `student_t_pdf`, `student_t_sf`, `student_t_ppf` (scalars). No SciPy. | M4 |
 | `option_models.py` | Bachelier, Barone-Adesi-Whaley and binomial American prices, SVI fit with butterfly / calendar checks, delta-hedged P&L attribution, variance-premium signal. NumPy only. | M12 |
 | `options.py` | Black-76 price and Greeks, implied vol (bracketed Newton on ln price, active-set loop) on `xp`; option quote files, forwards, `implied_vols`. | M4 |
 | `surface.py` | `VolSurface` (linear in k, linear in total variance across expiries), `vol_surface`, `arbitrage()`. | M4 |
 | `vintages.py` | Vintage tables of revised series read point in time: `as_of`, `pit_series`, look-ahead gap, revision statistics. | M14 |
 | `universe.py` | Listing spells, membership grid and mask, survivorship-bias measure. | M14 |
-| `risk_models.py` | GARCH(1,1), filtered historical simulation, extreme value VaR / ES, Kupiec and Christoffersen tests, rolling VaR, stress windows and shocks, risk contributions, factor attribution. NumPy only. | M13 |
+| `risk_models.py` | GARCH(1,1) with normal or Student-t shocks, constant-correlation covariance, filtered historical simulation, extreme value VaR / ES, Kupiec and Christoffersen tests, rolling VaR, stress windows and shocks, risk contributions, factor attribution. NumPy only. | M13 |
 | `risk.py` | `Book`, `book`, `risk_returns`, `revalue`, `var_es`; historical, parametric and Monte Carlo VaR/ES. | M4 |
 | `services.py` | Orchestration shared by the CLI and the API: stored data by `Settings`, panels, risk dates; `DataNotFoundError` for absent stored data. | M5 |
 | `api.py` | FastAPI app on 127.0.0.1 (`api` extra): `/v1` routes over `services`, records JSON, error mapping, request limits. | M5, M6, M7 |

@@ -171,13 +171,14 @@ paths = 100000
 seed = 0
 
 [tail_risk]
-methods = "all"            # all | historical | normal | fhs | evt
+methods = "all"            # all | historical | normal | fhs | evt | garch_t
 level = 0.99
 horizon = 1
 window = 1000
 sims = 10000
 seed = 0
 backtest = true
+dist = "normal"            # shocks of the GARCH: normal | t
 backtest_window = 250      # returns of each rolling VaR
 refit = 63                 # returns between refits
 

@@ -210,3 +210,14 @@ def test_review_fx_keeps_the_move_over_a_day_the_asset_did_not_trade() -> None:
     out = fx_adjust(panel, {"BRL": fx}, {"BRL": "BRL"})
     growth = float(np.prod(1 + out.pnl["BRL"].dropna().to_numpy()))
     assert growth == pytest.approx(1.01**5, rel=1e-12)  # the closed day's 1 % is in the next traded return
+
+
+def test_slippage_after_a_data_gap_keeps_the_recent_volatility() -> None:
+    rng = np.random.default_rng(7)
+    days = pd.bdate_range("2020-01-01", periods=600)
+    pnl = rng.normal(0, np.where(np.arange(600) < 300, 0.05, 0.005))
+    pnl[400:415] = np.nan
+    panel = asset_panel({"A": pd.DataFrame({"base_date": days, "ret": pnl, "rolled": False})})
+    cost = execution_costs(panel, {}, slip_sigma=1.0)["A"].to_numpy()
+    assert cost[380:600].max() < 0.01  # not the 5 % of the years before
+    assert cost[380:600].min() > 0.003

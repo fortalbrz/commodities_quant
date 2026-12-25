@@ -13,7 +13,7 @@ cointegration (Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge 
 deseasonalization of series (harmonic regression in calendar time, MSTL, unobserved components, tests) and of futures
 curves (a premium per delivery month, Sørensen two-factor model, constant-maturity PCA), strategy validation (deflated
 Sharpe, Reality Check / SPA, PBO, bootstrap, purged splits), commodity signals / regimes / ridge / exogenous data,
-portfolio construction, execution realism, option models (Bachelier, American, SVI), tail risk (GARCH FHS, EVT, VaR
+portfolio construction, execution realism, option models (Bachelier, American, SVI), tail risk (normal and Student-t GARCH, EVT, VaR
 backtests, stress, contributions) and data infrastructure (point-in-time vintages, survivorship-aware universe).
 Worked examples with theory and figures: sdk_quick_start.md (its code blocks run in tests/test_sdk_quick_start.py).
 Walkthroughs:
@@ -426,7 +426,7 @@ The disaggregated report started on 2009-09-04 (smaller markets 2009-12-04): ear
 
 # --- execution realism (execution.py): optional inputs, defaults change nothing ---
 execution_costs(panel, base, volume=None, ref_volume=None, alpha=0.5, clip=(0.25, 4.0), slip_sigma=0.0, sigma_window=60) -> cost frame:
-  base * clip((ref / volume) ** alpha) + slip_sigma * trailing sigma (rows seen so far until the window is full; 0 before 20 rows). base = asset -> number (absent 0) or a quoted-spread frame; ref default
+  base * clip((ref / volume) ** alpha) + slip_sigma * trailing sigma (from 80 % of the window on; earlier the rows seen so far, from the 20th; after a gap the last value). base = asset -> number (absent 0) or a quoted-spread frame; ref default
   = expanding median of volume (neutral until 20 rows); missing volume carried forward (none yet: neutral, one warning); zero volume = the
   worst multiplier. alpha < 0, slip_sigma < 0, bad clip, unknown asset: ConfigError.
 limit_locked(panel, limit, tol=0.01) -> bool frame where |pnl| >= limit * (1 - tol) (limit: number for all, or asset -> limit);
@@ -459,6 +459,8 @@ services.backtest_run / `backtest` command / POST /v1/backtest accept sizing ("p
   cov_window=252, buffer=0.0, max_gross=None. Defaults leave results unchanged.
 
 # --- special functions (special.py) ---
+student_t_pdf(x, nu), student_t_sf(x, nu), student_t_ppf(p, nu) -> float   standard Student-t (variance nu / (nu - 2)), scalars, no SciPy;
+  tested for nu 0.8 to 100 (sf 1e-11, ppf 1e-9 relative for tails down to 1e-6); ppf NaN outside (0, 1) or when Newton does not reach the quantile
 erfc(x, xp), norm_cdf(x, xp), norm_pdf(x, xp), norm_ppf(p, xp): elementwise on NumPy or CuPy, no SciPy. erfc is the
   power series (|x| < 1.5) + continued fraction (< 30) CPython's math module used: abs <= 1e-15, rel <= 1e-13 vs
   math.erfc. norm_ppf: Acklam + one Halley step (round trip 1e-13). NaN in -> NaN out.
@@ -495,15 +497,23 @@ load_universe(source, columns=None) -> DataFrame(root, listed, delisted, reason)
   survivorship_bias(returns, universe, lag=1) -> SurvivorshipBias(table by year: pit, survivor, bias; mean_bias; note).
 
 # --- tail-risk models (risk_models.py): pure NumPy on a return series; losses positive; data problems NaN + note, bad arguments ConfigError ---
-garch_fit(returns) -> GarchFit(omega, alpha, beta, mean, loglik, sigma, resid, next_sigma2, n, ok)   Gaussian GARCH(1,1), variance targeting,
-  vectorised grid + refinement (no optimiser library); < 100 finite returns or no variance: ok False, NaN, warning.
-fhs_var(returns, level=0.99, horizon=1, n_sims=10000, seed=0) -> TailRisk(method, level, horizon, var, es, n, xi, note)  filtered historical
-  simulation; n_sims x horizon <= 10^7 else ConfigError.   evt_var(returns, level=0.99, threshold_q=0.95, horizon=1): peaks over threshold,
+garch_fit(returns, dist="normal"|"t") -> GarchFit(omega, alpha, beta, mean, loglik, sigma, resid, next_sigma2, n, ok, dist, nu)   GARCH(1,1),
+  variance targeting, alpha up to 0.95, alpha + beta <= 0.9999, vectorised grid + refinement (no optimiser library); t shocks have unit variance,
+  nu in [2.1, 100] (NaN for normal);
+  normal: a fit with alpha < 0.35 and beta > 0.40 comes from the 1.1.2 search, unchanged; < 100 finite returns or no variance: ok False, NaN, warning.
+fhs_var(returns, level=0.99, horizon=1, n_sims=10000, seed=0, dist="normal") -> TailRisk(method, level, horizon, var, es, n, xi, note)  filtered
+  historical simulation; dist changes the volatility filter only (the shocks are the residuals); n_sims x horizon <= 10^7 else ConfigError.
+garch_t_var(returns, level=0.99, horizon=1, n_sims=10000, seed=0) -> TailRisk   parametric tail of the t GARCH: closed form for one day; horizon > 1
+  simulates independent t shocks through the recursion (no square-root rule).
+ccc_covariance(returns [time x asset], dist="normal") -> next-day covariance asset x asset (frame for a frame): GARCH volatility of each asset,
+  constant correlation of the residuals; an asset without a fit: NaN row and column; < 100 common days: all NaN (logged).
+evt_var(returns, level=0.99, threshold_q=0.95, horizon=1): peaks over threshold,
   GPD by probability-weighted moments (gpd_fit -> (xi, beta)); needs 20 exceedances; xi >= 1: ES NaN; horizon by sqrt(h).
 historical_tail(returns, level, horizon) (overlapping sums) and normal_tail(returns, level, horizon).
 var_exceptions(returns, var) -> bool (return < -VaR; NaN = no exception); kupiec_pof(exceptions, level), christoffersen_independence(exceptions),
   christoffersen_cc(exceptions, level) -> TestResult(stat, pvalue, n, exceptions) (small p rejects).
-rolling_var(returns, method="historical"|"normal"|"ewma"|"fhs", level=0.99, window=250, refit=21) -> Series: VaR of day t from returns before t.
+rolling_var(returns, method="historical"|"normal"|"ewma"|"fhs"|"garch_t", level=0.99, window=250, refit=21, dist="normal") -> Series: VaR of day t from
+  returns before t (dist: shocks of the fhs filter; garch_t always uses t).
 shock_stress(exposures, {root: simple return}) and window_stress(returns, exposures, start, end) -> StressResult(pnl, by_asset, worst_day_pnl,
   covered_days, note); STRESS_WINDOWS holds dates only (lehman_2008, covid_2020, oil_negative_2020, us_drought_2012): the P&L comes from the
   caller's history, an uncovered window is NaN + note.
@@ -632,8 +642,8 @@ services.vintage_run(source, when=None, columns=None) -> VintageRun(vintages, kn
   (default: the latest vintage); `stats` = RevisionStats (revision of last vs first release, mean, sd, share up, t)
 services.universe_run(source, settings=None, roots=None, when=None, lag=1, columns=None) -> UniverseRun(universe, members, survivors,
   bias | None, when)   with `roots` (stored roots, needs settings) also the survivorship bias of their front returns
-services.tail_risk_run(settings, roots, weights=None, methods="all"|"historical"|"normal"|"fhs"|"evt", level=0.99, horizon=1, window=1000,
-  sims=10000, seed=0, backtest=True) -> TailRiskRun(results [TailRisk], backtests {method: n, exceptions, expected, kupiec_p,
+services.tail_risk_run(settings, roots, weights=None, methods="all"|"historical"|"normal"|"fhs"|"evt"|"garch_t", level=0.99, horizon=1, window=1000,
+  sims=10000, seed=0, backtest=True, dist="normal"|"t" (t: the fhs filter is a t GARCH and "all" adds garch_t)) -> TailRiskRun(results [TailRisk], backtests {method: n, exceptions, expected, kupiec_p,
   independence_p, cc_p}, weights, as_of | None, n_returns)   portfolio return = weights . front log returns on common dates
   (default equal weights); a method without enough data is NaN + note; the one-day rolling-VaR backtest needs 280 returns.
 services.relationship_series(settings, assets, kind="levels"|"returns", depth=1) -> (frame date x asset, skipped)
@@ -684,8 +694,8 @@ POST /v1/options/surface  {quotes, rate, grid?: {k: [...], t: [...]}} -> {underl
 POST /v1/risk       {portfolio: [{underlying, kind, strike?, expiry?, quantity, forward, vol?, rate?}], method=all,
                      level=0.99, horizon=1, window=500, paths=100000, seed=0, as_of?, device}
                      -> {as_of, currency, results: [{method, level, horizon, var, es, n_scenarios, currency, as_of, note}]}
-POST /v1/risk/tail  {roots, weights?: {root: fraction}, method=all|historical|normal|fhs|evt, level=0.99, horizon=1, window=1000,
-                     sims=10000 (sims x horizon <= 10^7 for fhs), seed=0, backtest=true}
+POST /v1/risk/tail  {roots, weights?: {root: fraction}, method=all|historical|normal|fhs|evt|garch_t, dist=normal|t, level=0.99, horizon=1,
+                     window=1000, sims=10000 (sims x horizon <= 10^7 for fhs and garch_t), seed=0, backtest=true}
                      -> {as_of, weights, n_returns, results: [{method, level, horizon, var, es, n, xi, note}], backtests}
 POST /v1/leadlag    {x, y, max_lag=10 (1..60), depth} -> {assets, n, ccf, hy, granger | null}
 POST /v1/cointegration  {assets (2..12), det_order=0|1, k_ar_diff? (0..24), bootstrap=399 (0..9999), seed=0,
@@ -756,7 +766,7 @@ commodities-quant vintages FILE [--as-of D]   FILE = CSV observed, vintage, valu
   (default: the latest vintage) and the revision statistics (mean, share up, t); 1 for an empty file, 2 for a bad file
 commodities-quant universe FILE [--as-of D] [--roots R]... [--lag 1] [--config F]   FILE = CSV root, listed, delisted[, reason]: roots
   tradable and still listed on D; with --roots the survivorship bias (survivors only against tradable at the time) on stored roots
-commodities-quant tail-risk ROOTS... [--method all|historical|normal|fhs|evt] [--level 0.99] [--horizon 1] [--window 1000]
+commodities-quant tail-risk ROOTS... [--method all|historical|normal|fhs|evt|garch_t] [--dist normal|t] [--level 0.99] [--horizon 1] [--window 1000]
   [--weights ZS=0.7,ZC=0.3] [--sims 10000] [--seed 0] [--backtest/--no-backtest] [--config F]   VaR and ES of a weighted portfolio
   of roots (fractions of capital) and the Kupiec / Christoffersen tests of the one-day rolling VaR
 commodities-quant risk PORTFOLIO [--method all|historical|parametric|mc] [--level 0.99] [--horizon 1] [--window 500]

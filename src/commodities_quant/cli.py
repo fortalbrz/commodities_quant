@@ -1224,15 +1224,18 @@ def ml_command(
 @app.command("tail-risk", rich_help_panel=RISK)
 def tail_risk_command(
     roots: Annotated[list[str], typer.Argument(help="Roots of the portfolio (e.g. ZS ZC CL).")],
-    method: Annotated[str, typer.Option(help="all | historical | normal | fhs | evt")] = "all",
+    method: Annotated[str, typer.Option(help="all | historical | normal | fhs | evt | garch_t")] = "all",
+    dist: Annotated[
+        str, typer.Option(help="GARCH shocks: normal | t (with t, `all` adds the parametric garch_t).")
+    ] = "normal",
     level: Annotated[float, typer.Option(help="Confidence level.")] = 0.99,
     horizon: Annotated[int, typer.Option(help="Days.")] = 1,
     window: Annotated[int, typer.Option(help="Latest common return dates used.")] = 1000,
     weights: Annotated[
         str | None, typer.Option(help="Fractions of capital, e.g. ZS=0.7,ZC=0.3 (default: equal).")
     ] = None,
-    sims: Annotated[int, typer.Option(help="Simulated paths of the fhs method.")] = 10_000,
-    seed: Annotated[int, typer.Option(help="Seed of the fhs simulation.")] = 0,
+    sims: Annotated[int, typer.Option(help="Simulated paths (fhs; garch_t beyond one day).")] = 10_000,
+    seed: Annotated[int, typer.Option(help="Seed of the simulations.")] = 0,
     backtest: Annotated[bool, typer.Option("--backtest/--no-backtest", help="Test the rolling VaR.")] = True,
     config: Config = None,
 ) -> None:
@@ -1245,7 +1248,7 @@ def tail_risk_command(
         with _data(settings.data_dir / "curves"), _ui.status("fitting the tail models"):
             run = services.tail_risk_run(
                 settings, roots, _weights(weights), methods=method, level=level, horizon=horizon, window=window,
-                sims=sims, seed=seed, backtest=backtest,
+                sims=sims, seed=seed, backtest=backtest, dist=dist,
             )  # fmt: skip
     except ConfigError as exc:
         _fail(str(exc))

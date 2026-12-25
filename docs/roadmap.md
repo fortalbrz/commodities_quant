@@ -36,7 +36,8 @@ written.
   plan: [plan](superpowers/plans/2026-12-20-infrastructure.md).
 - [x] **M13 — Tail-risk models** (`feat/risk-models`, release 1.1.2): GARCH and filtered simulation, EVT, Kupiec /
   Christoffersen, stress windows and shocks, risk contributions and factor attribution; `tail_risk_run`, `tail-risk`,
-  `POST /v1/risk/tail`; notebook 15. Student-t and multivariate GARCH are not done.
+  `POST /v1/risk/tail`; notebook 15. Student-t shocks and a
+  constant-correlation covariance came with 1.2.0 (`feat/garch-t`).
   Spec: [risk models](superpowers/specs/2026-12-20-risk-models-design.md) ·
   plan: [plan](superpowers/plans/2026-12-20-risk-models.md).
 - [x] **M12 — Option models** (`feat/options-models`, release 1.1.2): Bachelier, BAW + tree, SVI with arbitrage

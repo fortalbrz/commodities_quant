@@ -637,6 +637,15 @@ today's $\sigma$. *Peaks over threshold* fits the excesses over a threshold $u$ 
 $$ \mathrm{VaR}_\alpha = u + \frac{\beta}{\xi}\left[\left(\frac{n}{N_u}(1-\alpha)\right)^{-\xi} - 1\right],\qquad
 \mathrm{ES}_\alpha = \frac{\mathrm{VaR}_\alpha}{1-\xi} + \frac{\beta - \xi u}{1-\xi}. $$
 
+The filtered simulation takes its tail from past residuals. The *Student-t GARCH* states it instead: $z_t$ follows a t with
+$\nu$ degrees of freedom scaled to unit variance, so with $q$ the $\alpha$-quantile of the t and $\hat\sigma$ the forecast for
+the next day,
+
+$$ \mathrm{VaR}_\alpha = -\mu + \hat\sigma\sqrt{\tfrac{\nu-2}{\nu}}\;q . $$
+
+For several markets, *constant conditional correlation* joins the volatility forecasts $D$ of the single fits with the
+correlation $R$ of their residuals: $H = D R D$.
+
 *Kupiec's test* asks whether the number of VaR exceptions $x$ in $n$ days fits the level $p = 1-\alpha$,
 $\mathrm{LR}_{uc} = -2\ln\!\big[(1-p)^{n-x}p^{x}\big] + 2\ln\!\big[(1-x/n)^{n-x}(x/n)^{x}\big] \sim \chi^2_1$;
 *Christoffersen's* test asks whether an exception is more likely right after another, $\chi^2_1$; their sum tests both
@@ -712,13 +721,40 @@ print(
 print(shock_stress(pd.Series({"ZS": 1e6, "CL": 2e6}), {"CL": -0.4}).pnl)  # a hypothetical 40 % oil fall
 ```
 
+Student-t shocks and the covariance of several markets, on the same generated series:
+
+```python
+from commodities_quant.risk_models import ccc_covariance, garch_t_var
+
+fit_t = garch_fit(series, dist="t")
+print(f"degrees of freedom {fit_t.nu:.1f}; log-likelihood gain over the normal {fit_t.loglik - fit.loglik:.0f}")
+one, ten = garch_t_var(series, 0.99), garch_t_var(series, 0.99, horizon=10)  # one day: formula; ten: simulated
+print(f"99 % VaR: one day {one.var:.2%}, ten days {ten.var:.2%}")
+
+markets = pd.DataFrame({"A": series, "B": 0.5 * series + rng.normal(0, 0.01, len(series))})
+print(ccc_covariance(markets))  # tomorrow's covariance; NaN days may differ between markets
+
+tail_t = services.tail_risk_run(settings, ["ZS"], sims=2000, dist="t")  # adds the method `garch_t`
+print({res.method: round(res.var, 4) for res in tail_t.results})
+```
+
+The t filter hardly moves `fhs`, whose shocks are the residuals either way; `garch_t` is the figure that uses $\nu$. With a
+year or two of data $\nu$ is known roughly, so read it with the backtest. Correlations are constant in `ccc_covariance`: it
+does not show them rising in a crisis.
+
 Stress by *window* (`window_stress`, with the dates of `STRESS_WINDOWS`: 2008, 2020, the 2012 drought) uses your own
 return history: a window the data does not cover is NaN with a note, never a guess. On the command line:
-`commodities-quant risk book.csv` and `commodities-quant tail-risk ZS ZM --weights ZS=0.6,ZM=0.4`.
+`commodities-quant risk book.csv` and `commodities-quant tail-risk ZS ZM --weights ZS=0.6,ZM=0.4` (`--dist t` for
+Student-t shocks).
 
 ![A VaR that follows the volatility](docs/img/risk_filtered_var.png)
 
 *The filtered VaR breathes with the volatility; the window VaR is nearly flat (synthetic, seeded; notebook 15).*
+
+![The fitted Student-t tail](docs/img/risk_student_t.png)
+
+*Left: beyond two sigma the losses leave the normal curve and follow the fitted t. Right: VaR with a normal quantile (grey)
+is exceeded too often (synthetic, seeded; notebook 15).*
 
 ![Backtest of four VaR methods](docs/img/risk_var_backtest.png)
 
