@@ -951,8 +951,9 @@ def walk_forward(
 
 _TABLE_COLUMNS = ["annual_sharpe", "psr", "pvalue", "p_holm", "p_bhy", "haircut_holm", "haircut_bhy"]
 
-#: Thresholds of the verdict (conventions: a 95 % deflated probability, a majority of combinations, 5 % SPA level).
-_DSR_MIN, _PBO_MAX, _SPA_MAX = 0.95, 0.5, 0.05
+#: Thresholds of the verdict: least deflated probability, largest PBO, largest SPA p-value (conventions: 95 %, a
+#: majority of combinations, 5 %).
+VERDICT_LIMITS = (0.95, 0.5, 0.05)
 
 
 @dataclass(frozen=True)
@@ -972,8 +973,8 @@ class ValidationReport:
         n_trials: Trials tested (columns with a defined Sharpe ratio on the common sample).
         n_obs: Rows of the common sample.
         first_row: Index label of the first row of the common sample.
-        verdict: ``"robust"`` (``dsr >= 0.95``, ``pbo < 0.5`` and ``spa.p_consistent < 0.05``), ``"overfit"`` (none of
-            them) or ``"inconclusive"`` (some, or an undefined statistic).
+        verdict: ``"robust"`` (``dsr >= 0.95``, ``pbo < 0.5`` and ``spa.p_consistent < 0.05``, or the
+            ``limits`` given), ``"overfit"`` (none of them) or ``"inconclusive"`` (some, or an undefined statistic).
     """
 
     table: pd.DataFrame
@@ -988,11 +989,11 @@ class ValidationReport:
     verdict: str
 
 
-def _verdict(dsr: float, pbo_value: float, spa_p: float) -> str:
+def _verdict(dsr: float, pbo_value: float, spa_p: float, limits: tuple[float, float, float] = VERDICT_LIMITS) -> str:
     """``robust`` when all three criteria hold, ``overfit`` when none does, else ``inconclusive`` (also for NaN)."""
     if not all(np.isfinite([dsr, pbo_value, spa_p])):
         return "inconclusive"
-    holds = (dsr >= _DSR_MIN, pbo_value < _PBO_MAX, spa_p < _SPA_MAX)
+    holds = (dsr >= limits[0], pbo_value < limits[1], spa_p < limits[2])
     if all(holds):
         return "robust"
     return "overfit" if not any(holds) else "inconclusive"
@@ -1007,6 +1008,7 @@ def validate_trials(
     seed: int = 0,
     periods: int = PERIODS_PER_YEAR,
     device: str | None = None,
+    limits: tuple[float, float, float] = VERDICT_LIMITS,
 ) -> ValidationReport:
     """Is the best of these trials more than luck? Deflated Sharpe, PBO, SPA, adjusted p-values, a bootstrap interval.
 
@@ -1026,6 +1028,7 @@ def validate_trials(
         periods: Periods per year.
         device: ``"cpu"``, ``"gpu"``, ``"auto"``; None = the default of each routine (the GPU only for a large
             :func:`bootstrap_ci`).
+        limits: Thresholds of the verdict, see :data:`VERDICT_LIMITS`.
 
     Returns:
         The report.
@@ -1083,5 +1086,5 @@ def validate_trials(
         n_trials=k,
         n_obs=n,
         first_row=first,
-        verdict=_verdict(dsr.dsr, result.pbo, spa.p_consistent),
+        verdict=_verdict(dsr.dsr, result.pbo, spa.p_consistent, limits),
     )
