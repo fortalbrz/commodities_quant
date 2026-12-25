@@ -32,8 +32,10 @@ All three have free sources. Factors that need no new data:
 Also: trend ensembles with a forecast-diversification multiplier (Carver-style), regime detection (HMM,
 change-point), machine learning with purged cross-validation.
 
-**Not done:** regime detection (HMM, change-point) and the ML signals are library-only (no service, CLI or API). The
-COT, EIA, WASDE, NOAA and ENSO data are not fetched: they enter as files you supply.
+**Done in 1.2.0:** regimes and the ML signal in the services, the CLI and the API (`regime`, `ml`, `backtest ml`). The
+COT is fetched since 1.2.0 (`fetch-data cot`, signals `hedging` and `speculative`); temperature, rain and
+ENSO too (`fetch-data weather`, `fetch-data enso`), and EIA stocks (`fetch-data eia`, free key). WASDE data enter as files you
+supply: the USDA page refuses automated access.
 
 ## 3. Portfolio construction — done in 1.1.2 (`commodities_quant.portfolio`, `backtest --sizing / --buffer / --max-gross`)
 
@@ -80,9 +82,9 @@ library only: no command or route. Deferred minor: a constant factor in `factor_
 
 ## 7. Infrastructure — point-in-time revisions and the universe done in 1.1.2; the rest waits for the author
 
-- Paid providers (the open part of M1b; waits for the vendor choice).
+- Paid providers: Databento done in 1.2.0 (`fetch --provider databento`), not verified with a real key yet.
 - Point-in-time handling of revised fundamentals.
-- Paper and live trading with an order layer.
+- Paper trading: done in 1.2.0 (`paper`). Real orders need a broker and are not planned.
 - A survivorship-aware universe; seed data longer than the current 1-2 years.
 
 **Done:** vintage tables and the survivorship-aware universe (`commodities_quant.vintages`, `commodities_quant.universe`,
@@ -93,9 +95,10 @@ for no benefit); `survivorship_bias` averages partial first and last years.
 
 Everything left needs a decision or a resource only the author has:
 
-- **Paid data providers** (the open part of M1b): waits for the vendor choice.
-- **Paper and live trading with an order layer:** needs the risk and broker decisions.
-- **Seed data longer than 1-2 years:** nothing offline can create it; needs a real data source or a history file.
+- **Databento, first live run:** needs the author's key. Open until then: the price unit of each root, the settlement flags
+  before November 2015, and whether ICE US (`KC`, `SB`) has settlements there.
+- **Paper accounts:** spreads, products priced in reais (they need an FX series) and dated exchange limits are not covered.
+- **Seed data longer than 1-2 years:** Databento gives it from 2010 for private use; the committed seed stays short.
 - **Version label:** 1.1.2 was applied literally (the earlier releases were 0.1.0 and 0.1.1); if 0.1.2 was meant, it is
   a one-line change per file.
 

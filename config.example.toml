@@ -6,6 +6,9 @@
 #                          # Default without the key: $COMMODITIES_QUANT_HOME/data, else ./data.
 # device = "auto"          # auto | cpu | gpu (COMMODITIES_QUANT_DEVICE overrides)
 
+# data_source = "free"     # free | databento: which price store every command reads (COMMODITIES_QUANT_SOURCE and
+#                          # --source override). The paid store is <data_dir>/vendor/databento, never merged with the free one.
+
 # --- Provider options: [providers.<name>] = constructor options ------------------------------------------------
 # [providers.yahoo]
 # timeout = 20.0
@@ -36,6 +39,12 @@
 # symbols = { yahoo = "{root}{month}{yy}.CBT" }
 # providers = ["yahoo"]
 # roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }   # or { before_expiry = 5 } (default)
+# cftc = "039601"            # CFTC contract market code: the product joins `fetch-data cot`
+
+# --- Weather groups: replace or add one (see weather.toml in the package); then `fetch-data weather` ---------------
+# [weather.ar_soy]
+# title = "Pampas soybeans"
+# points = [{ name = "Rosario", lat = -32.95, lon = -60.65 }, { name = "Pergamino", lat = -33.89, lon = -60.57 }]
 
 # --- Spreads: add a spread or override keys of a built-in one (see spreads.toml in the package) -------------------
 # [spreads.crush]            # override one key of the built-in board crush
@@ -45,3 +54,201 @@
 # unit = "USc/bu"
 # roll_months = "NX"
 # legs = [{ root = "ZS", qty = 1, unit = "bu" }, { root = "ZS", qty = -1, unit = "bu", offset = 1 }]
+
+# --- Parameters: every default of the calculations and downloads. Uncomment the section line and the keys to change.
+# `commodities-quant parameters` shows what is in force. Precedence: argument or option > this file > the package.
+# --- Data --------------------------------------------------------------------------------------------------------
+# [parameters.databento]                # paid downloads: `fetch ROOT --provider databento`
+# max_usd = 5.0              # US$ per download; above it nothing is bought (0: only pieces already on disk)
+# days = 400                 # days fetched when nothing is stored and no start is given
+# settle_days = 7            # days after a session in which its final settlement can still arrive
+# unit_tolerance = 0.05      # distance of the median paid / free price ratio from 1 that is reported
+#
+# [parameters.fetch]                    # free prices
+# days = 30                  # days fetched when nothing is stored and no start is given
+#
+# [parameters.backfill]
+# n_positions = 18           # constant positions kept, 01..n
+# tolerance_bdays = 5        # business days the proxy date may come before the same date a year earlier
+#
+# [parameters.public_data]
+# max_age_days = 21          # days a COT or EIA figure is used before it is stale
+#
+# [parameters.weather]
+# window = 30                # days summed in the anomalies
+# years = 10                 # earlier years compared
+# rows = 10                  # latest rows shown by the command
+#
+# [parameters.inventories]
+# years = 5                  # earlier years compared
+#
+# [parameters.universe]
+# lag = 1                    # sessions between a listing and its first tradable day
+#
+# --- Curves and spreads ------------------------------------------------------------------------------------------
+# [parameters.continuous]
+# depth = 1                  # roll-cycle depth, 1 = front
+#
+# [parameters.carry]
+# near = 1
+# far = 2
+#
+# [parameters.spread]
+# depth = 1
+#
+# [parameters.seasonal]
+# by = "month"               # month | week | dayofyear
+# depth = 1
+#
+# --- Signals and backtests ---------------------------------------------------------------------------------------
+# [parameters.backtest]
+# skip = 21                  # momentum: most recent rows left out
+# target = 0.10              # annual volatility per asset, or of the book with another sizing
+# vol_window = 60
+# cost_bps = 2.0             # per unit of notional traded, roots
+# by = "month"               # seasonal bucket
+# min_years = 3              # seasonal: earlier years required
+# depth = 1
+# sizing = "per_asset"       # per_asset | equal | inverse_vol | risk_parity | hrp
+# cov_window = 252
+# buffer = 0.0               # no-trade band, fraction of the target position
+# max_gross = "none"         # largest sum of |positions|, multiple of capital
+# roll_days = 1
+# roll_cost = 1.0            # factor on the cost of the roll leg
+# limit_pct = "none"         # daily price limit as a return, e.g. 0.07
+# slip_sigma = 0.0           # slippage, share of daily volatility
+# flip = false               # trade the opposite sign
+#
+# [parameters.lookback]                 # default window of each signal, in rows unless noted
+# momentum = 252
+# value = 1260
+# carry = 1
+# seasonal = 0               # not used
+# skewness = 252
+# idio_vol = 252
+# trend = 0                  # not used: see [trend]
+# hedging = 156              # weeks
+# speculative = 156          # weeks
+# inventory = 5              # years
+# ml = 0                     # training rows, 0 = automatic: see [model_window]
+#
+# [parameters.trend]                    # EWMAC pairs: fast[i] goes with slow[i]
+# fast = [8, 16, 32, 64]
+# slow = [32, 64, 128, 256]
+# vol_window = 60
+# cap = 20.0                 # largest absolute forecast
+#
+# [parameters.sweep]
+# lookbacks = [63, 126, 252]
+# skips = [21]
+# vol_windows = [60]
+# target = 0.10
+# cost_bps = 2.0
+# depth = 1
+#
+# [parameters.validate]
+# lookbacks = [63, 126, 252]
+# skips = [21]
+# vol_windows = [60]
+# target = 0.10
+# cost_bps = 2.0
+# depth = 1
+# n_boot = 1000              # bootstrap replicates
+# mean_block = "none"        # mean block length, "none" = from the sample size
+# n_blocks = 16              # blocks of the cross-validation, even
+# seed = 0
+# dsr_min = 0.95             # verdict: least deflated Sharpe probability
+# pbo_max = 0.5              # verdict: overfitting probability must be below
+# spa_max = 0.05             # verdict: SPA p-value must be below
+#
+# --- Models ------------------------------------------------------------------------------------------------------
+# [parameters.regime]
+# n_states = 2
+# fit_rows = "none"          # "none" = automatic: see [model_window]
+# k = 0.5                    # CUSUM allowance, standard deviations
+# h = 5.0                    # CUSUM threshold, standard deviations
+# depth = 1
+#
+# [parameters.ml]
+# features = []              # carry, hedging, speculative, inventory
+# horizon = 5
+# train_rows = "none"        # "none" = automatic: see [model_window]
+# step = 63
+# alpha = 10.0
+# depth = 1
+#
+# [parameters.model_window]             # automatic training window of regime and ml
+# full = 756                 # rows of a full window ...
+# full_history = 1008        # ... used from this many rows of history on; below, half the history
+# minimum = 250
+# lookbacks = [21, 63, 126, 252]     # features of ml with a full window
+# short_lookbacks = [5, 21, 63]      # and with a shorter one
+#
+# --- Statistics --------------------------------------------------------------------------------------------------
+# [parameters.leadlag]
+# max_lag = 10
+# depth = 1
+#
+# [parameters.coint]
+# det_order = 0
+# k_ar_diff = "none"         # lags, "none" = chosen by the data
+# bootstrap = 399
+# seed = 0
+# hedge = "dols"             # dols | fmols | ccr | ols | johansen
+# depth = 1
+#
+# [parameters.unitroot]
+# on = "levels"              # levels | returns
+# trend = "c"                # c | ct
+# depth = 1
+#
+# [parameters.deseason]
+# method = "harmonic"        # harmonic | mstl | uc
+# harmonics = "none"         # "none" = chosen by the data
+# depth = 1
+#
+# [parameters.curve_season]
+# basis = "months"           # months | fourier
+# harmonics = 2
+# model = "premium"          # premium | sorensen
+# max_tau = 2.0              # years
+#
+# --- Options and risk --------------------------------------------------------------------------------------------
+# [parameters.iv]
+# rate = 0.0                 # rate of the quotes that carry none
+#
+# [parameters.risk]
+# methods = "all"            # all | historical | parametric | mc
+# level = 0.99
+# horizon = 1
+# window = 500
+# paths = 100000
+# seed = 0
+#
+# [parameters.tail_risk]
+# methods = "all"            # all | historical | normal | fhs | evt | garch_t
+# level = 0.99
+# horizon = 1
+# window = 1000
+# sims = 10000
+# seed = 0
+# backtest = true
+# dist = "normal"            # shocks of the GARCH: normal | t
+# backtest_window = 250      # returns of each rolling VaR
+# refit = 63                 # returns between refits
+#
+# --- Paper accounts ----------------------------------------------------------------------------------------------
+# [parameters.paper]                    # money and limits of a new paper account
+# capital = 1_000_000.0      # US$
+# max_gross = 2.0            # largest sum of absolute notionals, multiple of equity
+# max_product = 0.40         # largest notional of one root, fraction of equity
+# max_drawdown = 0.20        # fall from the peak equity after which no order adds risk
+# fill = "next"              # next | close: settlement of the next session, or of the deciding day
+# cost_bps = 2.0             # cost of a trade, bp of its notional
+# slip_bps = 1.0             # slippage of a trade, bp of its notional
+# fractional = false         # allow fractions of a contract
+# limit_pct = "none"         # daily price limit as a return: orders wait on such a day
+#
+# --- Server ------------------------------------------------------------------------------------------------------
+# [parameters.serve]
+# port = 8765                # on 127.0.0.1

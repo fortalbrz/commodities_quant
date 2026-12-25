@@ -184,6 +184,7 @@ cython_debug/
 # Licensed vendor data, caches and CSV drops are never committed (AGENTS.md hard rules).
 data/cache/
 data/vendor/
+data/paper/
 data/drop/
 # Per-machine configuration (config.example.toml is the committed template)
 /config.toml

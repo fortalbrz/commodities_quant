@@ -1,6 +1,7 @@
 """Exogenous signals from user-supplied files, aligned point in time: positioning (COT), fundamentals and weather.
 
-Nothing is downloaded: the caller brings files or frames with a documented schema. Every series enters a panel through
+Nothing is downloaded here (see :mod:`~commodities_quant.public_data`): the caller brings files or frames with a
+documented schema. Every series enters a panel through
 :func:`align_release`, so a value is visible only from its **release** date (the explicit ``release_col``, or the
 observation date plus ``lag_days``), never from the date it describes. A series that is revised after release is not
 modelled: pass the first-release values.
@@ -31,6 +32,7 @@ CFTC_DISAGGREGATED = {
     "mm_short": "M_Money_Positions_Short_All",
 }
 #: Tuesday positions are published on Friday afternoon, after the close: usable from the next trading day (Monday).
+#: The Monday and Wednesday reports that started in December 2026 come out within the same four days.
 COT_LAG_DAYS = 4
 #: Weekly data older than this many days is stale.
 COT_MAX_AGE_DAYS = 21
@@ -128,6 +130,10 @@ def load_cot(source: str | Path | pd.DataFrame, columns: Mapping[str, str] | Non
 
 
 def _market(cot: pd.DataFrame, pattern: str) -> pd.DataFrame:
+    if "code" in cot.columns:
+        exact = cot[cot["code"].astype(str) == pattern]
+        if not exact.empty:
+            return exact
     hit = cot[cot["market"].astype(str).str.contains(pattern, case=False, regex=False)]
     names = hit["market"].value_counts()
     if names.empty:
@@ -142,21 +148,25 @@ def cot_pressure(cot: pd.DataFrame, market: str) -> pd.DataFrame:
 
     Args:
         cot: :func:`load_cot` frame.
-        market: Text matched (case-insensitively) in the market names; the best-covered match is used.
+        market: A CFTC contract code when the frame has a ``code`` column, else text matched (case-insensitively) in
+            the market names; the best-covered match is used.
 
     Returns:
-        Frame ``report_date, hedging, speculative`` (NaN where the open interest is not positive). A ``market`` that
-        matches nothing raises ``ConfigError``.
+        Frame ``report_date, hedging, speculative`` (NaN where the open interest is not positive), and
+        ``release_date`` when the input has it. A ``market`` that matches nothing raises ``ConfigError``.
     """
     sub = _market(cot, market)
     oi = sub["open_interest"].where(sub["open_interest"] > 0)
-    return pd.DataFrame(
+    out = pd.DataFrame(
         {
             "report_date": sub["report_date"].to_numpy(),
             "hedging": ((sub["prod_long"] - sub["prod_short"]) / oi).to_numpy(),
             "speculative": ((sub["mm_long"] - sub["mm_short"]) / oi).to_numpy(),
         }
     )
+    if "release_date" in sub.columns:
+        out["release_date"] = sub["release_date"].to_numpy()
+    return out
 
 
 def _percentile() -> Callable[[np.ndarray], float]:
@@ -170,6 +180,23 @@ def _percentile() -> Callable[[np.ndarray], float]:
     return rank
 
 
+def _weekly_percentile(values: pd.Series, window: int) -> np.ndarray:
+    """Percentile of each observation among the last ``window`` weeks, each week counted once (its last report)."""
+    v = values.to_numpy(dtype=float)
+    day = pd.DatetimeIndex(values.index).to_numpy("datetime64[D]").astype(np.int64)
+    week = (day + 3) // 7  # weeks start on Monday (1970-01-01 was a Thursday)
+    last_of_week = np.flatnonzero(np.append(week[1:] != week[:-1], True)) if len(v) else np.empty(0, dtype=int)
+    rank = _percentile()
+    out = np.full(len(v), np.nan)
+    for i in range(len(v)):
+        earlier = last_of_week[: np.searchsorted(last_of_week, i)]
+        earlier = earlier[week[earlier] != week[i]][-(window - 1) :]
+        x = np.append(v[earlier], v[i])
+        if np.isfinite(x).sum() >= window // 2:
+            out[i] = rank(x)
+    return out
+
+
 def cot_signal(
     cot: pd.DataFrame,
     panel: AssetPanel,
@@ -181,17 +208,19 @@ def cot_signal(
 ) -> pd.DataFrame:
     """Centred trailing percentile ``2 * pct - 1`` of a COT pressure, visible from its release date.
 
-    The percentile ranks each weekly pressure within the last ``window`` weekly observations (half of them needed).
+    The percentile ranks each pressure within the last ``window`` weeks (half of them needed). Since December 2026 the
+    report comes twice a week: an earlier week counts once, with its last report, so ``window`` still means weeks.
     Whether high hedging or speculative pressure is a buy or a sell signal is a hypothesis for the caller to test (the
     literature has hedging pressure positive and speculators crowded), so the sign is not chosen here.
 
     Args:
         cot: :func:`load_cot` frame.
         panel: The assets.
-        markets: Asset -> text matched in the COT market names.
+        markets: Asset -> CFTC code or text (see :func:`cot_pressure`).
         column: ``hedging`` or ``speculative``.
-        window: Weekly observations ranked (>= 4).
-        lag_days: Days from the Tuesday report date to its usable day (>= 0); 4 = the Monday after the Friday release.
+        window: Weeks ranked (>= 4).
+        lag_days: Days from the report date to its usable day (>= 0); 4 = the Monday after a Friday release. Ignored
+            when the frame has ``release_date`` (:func:`~commodities_quant.public_data.cot_table`).
         max_age_days: A score older than this is stale (NaN); ``None`` keeps it for ever.
 
     Returns:
@@ -207,14 +236,20 @@ def cot_signal(
             logger.warning("cot_signal: no COT market given for %s; NaN scores", asset)
             continue
         try:
-            weekly = cot_pressure(cot, pattern).set_index("report_date")[column]
+            pressure = cot_pressure(cot, pattern)
         except ConfigError as exc:
             logger.warning("cot_signal: %s; NaN scores for %s", exc, asset)
             continue
-        pct = weekly.rolling(window, min_periods=window // 2).apply(_percentile(), raw=True)
-        score = pd.DataFrame({"report_date": pct.index, "score": 2.0 * pct.to_numpy() - 1.0})
+        pct = _weekly_percentile(pressure.set_index("report_date")[column], window)
+        released = "release_date" if "release_date" in pressure.columns else None
         out[asset] = align_release(
-            score, panel.pnl.index, "score", "report_date", lag_days=lag_days, max_age_days=max_age_days
+            pressure.assign(score=2.0 * pct - 1.0),
+            panel.pnl.index,
+            "score",
+            "report_date",
+            release_col=released,
+            lag_days=lag_days,
+            max_age_days=max_age_days,
         ).where(panel.traded[asset])
     return out
 
