@@ -45,7 +45,7 @@ from commodities_quant.deseasonalize import (
     unobserved_seasonal,
 )
 from commodities_quant.errors import ConfigError, DataNotFoundError, DependencyError
-from commodities_quant.execution import execution_costs, limit_locked, lock_positions
+from commodities_quant.execution import executable_positions, execution_costs, limit_locked, lock_positions
 from commodities_quant.leadlag import CcfResult, GrangerResult, HyResult, cross_correlation, granger, hayashi_yoshida
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
@@ -632,14 +632,19 @@ def backtest_run(
         positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
     if buffer > 0:
         positions = no_trade_band(positions, buffer)
-    if max_gross is not None:
+    if max_gross is not None and limit_pct is None:
         positions = apply_limits(positions, panel, max_gross=max_gross)
     costs: Any = _costs(panel, data.spread_names, cost_bps)
     if slip_sigma:
         costs = execution_costs(panel, costs, slip_sigma=slip_sigma)
     if limit_pct is not None:
         roots = {a: limit_pct for a in panel.pnl.columns if a not in data.spread_names}
-        positions = lock_positions(positions, limit_locked(panel, roots), panel.traded)
+        locked = limit_locked(panel, roots)
+        positions = (
+            lock_positions(positions, locked, panel.traded)
+            if max_gross is None
+            else executable_positions(positions, panel, locked, max_gross)
+        )
     result = backtest(positions, panel, costs, roll_days=roll_days, roll_cost=roll_cost)
     return BacktestRun(result, performance(result), list(map(str, panel.pnl.columns)), data.skipped)
 

@@ -404,12 +404,13 @@ stocks_to_use(stocks, use), seasonal_anomaly(series, years=5, tol_days=15), surp
 
 # --- execution realism (execution.py): optional inputs, defaults change nothing ---
 execution_costs(panel, base, volume=None, ref_volume=None, alpha=0.5, clip=(0.25, 4.0), slip_sigma=0.0, sigma_window=60) -> cost frame:
-  base * clip((ref / volume) ** alpha) + slip_sigma * trailing sigma. base = asset -> number (absent 0) or a quoted-spread frame; ref default
+  base * clip((ref / volume) ** alpha) + slip_sigma * trailing sigma (rows seen so far until the window is full; 0 before 20 rows). base = asset -> number (absent 0) or a quoted-spread frame; ref default
   = expanding median of volume (neutral until 20 rows); missing volume carried forward (none yet: neutral, one warning); zero volume = the
   worst multiplier. alpha < 0, slip_sigma < 0, bad clip, unknown asset: ConfigError.
 limit_locked(panel, limit, tol=0.01) -> bool frame where |pnl| >= limit * (1 - tol) (limit: number for all, or asset -> limit);
   lock_positions(positions, locked, traded=None) keeps the last tradable position on those rows (as on a holiday); pass panel.traded when
-  positions are NaN on closed rows.
+  positions are NaN on closed rows. executable_positions(positions, panel, locked, max_gross) does the lock and the gross limit in one pass:
+  locked and closed markets keep their position, the open ones share the room left (use it instead of apply_limits + lock_positions).
 fx_adjust(panel, fx, currency, base="USD") -> new panel: a return -> (1 + r) * fx_t / fx_(t-1) - 1, a price-unit pnl -> pnl * fx_t; fx = price of
   one local unit in base (> 0), carried forward; missing level: ConfigError for the currency, NaN rows + warning for gaps.
 services.backtest_run / `backtest` / POST /v1/backtest accept roll_days=1, roll_cost=1.0, limit_pct=None (roots only), slip_sigma=0.0.

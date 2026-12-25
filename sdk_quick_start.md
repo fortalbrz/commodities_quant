@@ -361,7 +361,13 @@ than 4 times). A return in a foreign currency becomes $(1 + r)\,\dfrac{X_t}{X_{t
 unit of that currency in the base currency.
 
 ```python
-from commodities_quant.execution import execution_costs, fx_adjust, limit_locked, lock_positions
+from commodities_quant.execution import (
+    executable_positions,
+    execution_costs,
+    fx_adjust,
+    limit_locked,
+    lock_positions,
+)
 
 rng = np.random.default_rng(0)
 volume = pd.DataFrame(rng.lognormal(10, 0.5, sim.pnl.shape), index=sim.pnl.index, columns=sim.pnl.columns)
@@ -373,6 +379,8 @@ print(f"cost per unit traded: flat {flat.stack().mean():.2e}, liquidity-aware {l
 locked = limit_locked(sim, 0.03)  # rows where the move reached a 3 % limit: no order fills there
 safe = lock_positions(book, locked, traded=sim.traded)  # keep the last tradable position on those rows
 print("limit-locked rows:", int(locked.to_numpy().sum()))
+capped = executable_positions(book, sim, locked, max_gross=1.5)  # the same, and the open assets stay inside a 1.5x book
+print(f"largest gross exposure: {capped.abs().sum(axis=1).max():.2f}")
 
 fx = pd.Series(0.26 * np.cumprod(1 + rng.normal(0, 0.007, len(sim.pnl))), index=sim.pnl.index)  # USD per BRL
 usd = fx_adjust(sim, {"BRL": fx}, {"E1": "BRL"})  # E1 is quoted in reais

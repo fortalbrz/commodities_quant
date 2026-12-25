@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — Unreleased
+
+### Fixed
+
+- **`backtest` with both `limit_pct` and `max_gross`**: the gross limit was applied before the limit lock, so an asset that
+  could not be sold pushed the book over the limit. The open assets now make room for it
+  (`execution.executable_positions`). Results change only when both options are given.
+- **Slippage (`slip_sigma`) in the first rows**: nothing was charged until the 60-row volatility existed. It now uses the
+  rows seen so far, from the 20th on. Costs rise a little on those rows.
+
 ## [1.1.2] — Unreleased
 
 ### Added

@@ -53,8 +53,8 @@ Costs are a flat 2 bp today. Missing:
 - Intraday data.
 - BRL/USD effects for the B3 contracts.
 
-**Not done:** intraday data. Deferred minors: slippage is 0 during the volatility warm-up; a limit lock after
-`max_gross` is not handled.
+**Not done:** intraday data. Slippage in the volatility warm-up and a limit lock together with `max_gross` were fixed
+for 1.2.0.
 
 ## 5. Options — done in 1.1.2 (`commodities_quant.option_models`; SABR and Bjerksund-Stensland not done)
 
