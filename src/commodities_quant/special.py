@@ -4,7 +4,8 @@
 ``|x| < 1.5`` and a continued fraction for ``1.5 <= |x| < 30``. Both branches are evaluated on clipped arguments and
 selected with ``xp.where``, so the same code runs on the CPU and the GPU without warnings. Accuracy against
 ``math.erfc``: absolute <= 1e-15, relative <= 1e-13 (tests). ``norm_ppf`` is Acklam's rational approximation
-refined by one Halley step.
+refined by one Halley step. ``norm_cdf2`` is the bivariate normal distribution function (Plackett's integral over the
+correlation angle, arranged so that every term is positive and tiny probabilities keep their relative accuracy).
 """
 
 from __future__ import annotations
@@ -13,6 +14,10 @@ import math
 from types import ModuleType
 from typing import Any
 
+import numpy as np
+
+from commodities_quant.errors import ConfigError
+
 _SQRT_PI = math.sqrt(math.pi)
 _SQRT_2 = math.sqrt(2.0)
 _SQRT_2PI = math.sqrt(2.0 * math.pi)
@@ -20,6 +25,10 @@ _SERIES_CUTOFF = 1.5
 _SERIES_TERMS = 25
 _CONTFRAC_CUTOFF = 30.0
 _CONTFRAC_TERMS = 50
+#: Largest correlation :func:`norm_cdf2` accepts: closer to 1 its fixed quadrature loses accuracy.
+MAX_RHO = 0.9
+_RHO_NODES = 24
+_RHO_NODES_NEGATIVE = 96
 
 _A = (-3.969683028665376e01, 2.209460984245205e02, -2.759285104469687e02, 1.383577518672690e02,
       -3.066479806614716e01, 2.506628277459239e00)  # fmt: skip
@@ -98,6 +107,49 @@ def norm_pdf(x: Any, xp: ModuleType) -> Any:
     """
     x = xp.asarray(x, dtype=xp.float64)
     return xp.exp(-0.5 * x * x) / _SQRT_2PI
+
+
+def norm_cdf2(a: Any, b: Any, rho: float, xp: ModuleType) -> Any:
+    """Bivariate standard normal distribution function ``P(X <= a, Y <= b)`` with correlation ``rho``.
+
+    ``rho >= 0``: the product of the marginals plus Plackett's integral from 0 to ``asin(rho)``. ``rho < 0``: the value
+    at correlation -1 plus the integral from ``-pi / 2``, with nodes crowded there because the integrand has a narrow
+    layer when ``a`` is close to ``-b``. No term is subtracted, so small probabilities stay accurate.
+
+    Args:
+        a: Array.
+        b: Array, broadcast against ``a``.
+        rho: One correlation, ``|rho| <= MAX_RHO``.
+        xp: Array module.
+
+    Returns:
+        float64 array. Absolute error below 1e-11 (below 1e-15 for ``rho >= 0``).
+
+    Raises:
+        ConfigError: If ``|rho| > MAX_RHO``.
+    """
+    if not abs(rho) <= MAX_RHO:
+        raise ConfigError(f"rho must be within +-{MAX_RHO}, got {rho}")
+    a, b = xp.broadcast_arrays(xp.asarray(a, dtype=xp.float64), xp.asarray(b, dtype=xp.float64))
+    if rho >= 0:
+        nodes, weights = np.polynomial.legendre.leggauss(_RHO_NODES)
+        angle = math.asin(rho) * (nodes + 1.0) / 2.0
+        weights = weights * math.asin(rho) / 2.0
+        start = norm_cdf(a, xp) * norm_cdf(b, xp)
+        near, sign = 1.0 - np.sin(angle), 1.0
+    else:
+        nodes, weights = np.polynomial.legendre.leggauss(_RHO_NODES_NEGATIVE)
+        length, u = math.pi / 2.0 + math.asin(rho), (nodes + 1.0) / 2.0
+        angle = length * u**4  # from -pi / 2 upwards
+        weights = weights * 2.0 * length * u**3
+        both = (a > 0) & (b > 0)  # P(X <= a) - P(Y > b), taken on the side where both numbers are small
+        start = xp.maximum(xp.where(both, norm_cdf(b, xp) - norm_cdf(-a, xp), norm_cdf(a, xp) - norm_cdf(-b, xp)), 0.0)
+        near, sign = 2.0 * np.sin(angle / 2.0) ** 2, -1.0
+        angle -= math.pi / 2.0
+    cos2 = xp.asarray(2.0 * np.cos(angle) ** 2)
+    gap = ((a - sign * b) ** 2)[..., None]  # a^2 + b^2 - 2 a b sin = (a -+ b)^2 +- 2 a b (1 -+ sin)
+    kernel = xp.exp(-(gap + 2.0 * sign * (a * b)[..., None] * xp.asarray(near)) / cos2)
+    return start + (kernel * xp.asarray(weights)).sum(axis=-1) / (2.0 * math.pi)
 
 
 def _poly(coefs: tuple[float, ...], t: Any) -> Any:

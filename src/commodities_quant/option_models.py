@@ -7,6 +7,7 @@ Pure NumPy (the arrays are small, no GPU path pays). Prices are discounted by ``
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
@@ -15,13 +16,32 @@ import numpy as np
 import pandas as pd
 
 from commodities_quant.errors import ConfigError
-from commodities_quant.options import black76_greeks, black76_price
-from commodities_quant.special import norm_cdf, norm_pdf
+from commodities_quant.options import GREEKS, black76_greeks, black76_price, implied_vol
+from commodities_quant.special import norm_cdf, norm_cdf2, norm_pdf
 
 logger = logging.getLogger(__name__)
 
 _IV_ITER = 100
 _BAW_ITER = 60
+#: Below this discount (``1 - exp(-r t)``) an American option on a future is priced as the European one.
+_NO_DISCOUNT = 1e-12
+#: Bjerksund-Stensland split of the life of the option (golden section), and elements priced at once (memory).
+_BJS_SPLIT = 0.5 * (np.sqrt(5.0) - 1.0)
+_BJS_CHUNK = 20_000
+#: Exponents are cut here to stay finite; the terms cut multiply a probability that is zero in double precision.
+_MAX_EXP = 700.0
+
+EUROPEAN_MODELS = ("black76", "bachelier")
+AMERICAN_MODELS = ("baw", "bjs", "tree")
+#: Default model of each exercise style.
+STYLES = {"european": "black76", "american": "baw"}
+#: Tree steps when none are given.
+TREE_STEPS = 500
+#: Bumps of the central differences: future (in standard deviations of its log), time (relative), rate (absolute).
+_BUMP_F, _BUMP_T, _BUMP_R = 0.01, 3e-4, 1e-5
+#: Volatility bracket of :func:`american_implied_vol`, and the tolerance (relative in the vol) and cap of its search.
+_AM_VOL_LOW, _AM_VOL_HIGH = 1e-4, 10.0
+_ROOT_TOL, _ROOT_ITER = 1e-12, 100
 
 
 def _arrays(*values: Any) -> tuple[np.ndarray, ...]:
@@ -201,8 +221,9 @@ def _baw_live(
         same = (h(mid) > 0) == lo_positive
         lo, hi = np.where(same, mid, lo), np.where(same, hi, mid)
     crit = 0.5 * (lo + hi)
-    premium = phi * (crit / q) * (1.0 - df * norm_cdf(phi * d1(crit), np)) * (f / crit) ** q
     early = np.where(call, f >= crit, f <= crit)
+    ratio = np.where(early, 1.0, f / crit)
+    premium = phi * (crit / q) * (1.0 - df * norm_cdf(phi * d1(crit), np)) * ratio**q
     return np.where(early, phi * (f - k), eu + premium)
 
 
@@ -233,7 +254,7 @@ def baw_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: Any = T
     fs, ks, ts, ss, rs, bad, cs = (np.broadcast_to(x, shape).ravel() for x in (fs, ks, ts, ss, rs, bad, cs))
     phi = np.where(cs, 1.0, -1.0)
     out = np.maximum(phi * (fs - ks), 0.0)
-    live = (ts > 0) & (ss > 0) & (-np.expm1(-rs * ts) > 1e-12) & ~bad
+    live = (ts > 0) & (ss > 0) & (-np.expm1(-rs * ts) > _NO_DISCOUNT) & ~bad
     european = (ts > 0) & (ss > 0) & ~live & ~bad  # no discounting: no early-exercise premium
     out[european] = np.asarray(black76_price(fs, ks, ts, ss, rs, cs, device="cpu"))[european]
     if live.any():
@@ -243,8 +264,103 @@ def baw_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: Any = T
     return float(out) if out.ndim == 0 else out
 
 
+def _bjs_rule(x: np.ndarray, t: np.ndarray, sigma: np.ndarray, r: np.ndarray) -> np.ndarray:
+    """Value of the two-step exercise rule of Bjerksund and Stensland (2002) for a call, strike 1, 1-D arrays.
+
+    ``x = f / k`` with ``t, sigma, r > 0``. The rule exercises when the future first touches ``i2`` before ``t1`` or
+    ``i1`` between ``t1`` and ``t``. Every exponent is taken together with its power of ``x`` so nothing overflows.
+    """
+    q = 2.0 * r / sigma**2
+    slope = q / (np.sqrt(0.25 + q) + 0.5)  # beta - 1, without the cancellation at small rates
+    beta = 1.0 + slope
+    t1 = _BJS_SPLIT * t
+    i1, i2 = (1.0 - np.expm1(-2.0 * sigma * np.sqrt(u) * slope) / slope for u in (t1, t))
+    lx, l1, l2 = np.log(np.minimum(x, i2)), np.log(i1), np.log(i2)  # at or above i2 the option is exercised (below)
+    rho = float(np.sqrt(_BJS_SPLIT))
+    s1, s = sigma * np.sqrt(t1), sigma * np.sqrt(t)
+
+    def scaled(log_scale: np.ndarray, probability: np.ndarray) -> np.ndarray:
+        return np.exp(np.minimum(log_scale, _MAX_EXP)) * probability
+
+    def phi(power: Any, base: np.ndarray, lh: Any) -> np.ndarray:
+        """First period, ``i2`` as barrier: ``E[x_t1 ^ power]`` discounted, on paths ending below ``exp(lh)``."""
+        d = -(lx - lh + (power - 0.5) * sigma**2 * t1) / s1
+        image = (2.0 * power - 1.0) * (l2 - lx)
+        return scaled(base, norm_cdf(d, np)) - scaled(base + image, norm_cdf(d - 2.0 * (l2 - lx) / s1, np))
+
+    def psi(power: Any, base: np.ndarray, lh: Any) -> np.ndarray:
+        """Both periods: barrier ``i2`` until ``t1``, ``i1`` afterwards, on paths ending below ``exp(lh)``."""
+        kappa = 2.0 * power - 1.0
+        d1, d = (power - 0.5) * sigma**2 * t1, (power - 0.5) * sigma**2 * t
+        e1, e2 = (lx - l1 + d1) / s1, (2.0 * l2 - lx - l1 + d1) / s1
+        e3, e4 = (lx - l1 - d1) / s1, (2.0 * l2 - lx - l1 - d1) / s1
+        f1, f2 = (lx - lh + d) / s, (2.0 * l2 - lx - lh + d) / s
+        f3, f4 = (2.0 * l1 - lx - lh + d) / s, (lx + 2.0 * l1 - lh - 2.0 * l2 + d) / s
+        return (
+            scaled(base, norm_cdf2(-e1, -f1, rho, np))
+            - scaled(base + kappa * (l2 - lx), norm_cdf2(-e2, -f2, rho, np))
+            - scaled(base + kappa * (l1 - lx), norm_cdf2(-e3, -f3, -rho, np))
+            + scaled(base + kappa * (l1 - l2), norm_cdf2(-e4, -f4, -rho, np))
+        )
+
+    # discount and power of x of the three payoffs: the rebate (x / i) ^ beta (no discount left), the future, the strike
+    up2, up1 = beta * (lx - l2), beta * (lx - l1)
+    now, later = -r * t1, -r * t
+    a2, a1 = i2 - 1.0, i1 - 1.0
+    value = (
+        a2 * np.exp(up2) - a2 * phi(beta, up2, l2)
+        + phi(1.0, lx + now, l2) - phi(1.0, lx + now, l1)
+        - phi(0.0, now, l2) + phi(0.0, now, l1)
+        + a1 * phi(beta, up1, l1) - a1 * psi(beta, up1, l1)
+        + psi(1.0, lx + later, l1) - psi(1.0, lx + later, 0.0)
+        - psi(0.0, later, l1) + psi(0.0, later, 0.0)
+    )  # fmt: skip
+    return np.where(x >= i2, x - 1.0, value)
+
+
+def bjs_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: Any = True) -> Any:
+    """Bjerksund-Stensland (2002) price of American options on futures (cost of carry 0).
+
+    The holder follows a simple rule: exercise when the future touches one flat trigger in the first 61.8 % of the
+    life, another one after that. The rule can be valued in closed form (bivariate normal). The best rule is worth at
+    least as much, so the result is a lower bound: **it may underprice, never overprice**. It is floored at the
+    European and the intrinsic value, which are lower bounds too. A put is a call with the future and the strike
+    swapped. With ``r <= 0`` there is no early-exercise premium and the Black-76 value is returned.
+
+    Args:
+        f: Futures prices (> 0: a negative forward needs :func:`bachelier_price`).
+        k: Strikes (> 0).
+        t: Years to expiry (>= 0).
+        sigma: Lognormal volatilities (>= 0).
+        r: Continuously compounded rates.
+        is_call: True for calls, False for puts.
+
+    Returns:
+        Prices, broadcast (a float for all-scalar input); an expired or zero-vol option is worth its intrinsic value.
+        A row with NaN, ``t < 0``, ``sigma < 0`` or ``f, k <= 0`` is NaN (one warning).
+    """
+    cs = np.asarray(is_call, dtype=bool)
+    shape = np.broadcast_shapes(*(np.shape(x) for x in (f, k, t, sigma, r)), cs.shape)
+    fs, ks, ts, ss, rs, bad = _clean(*_arrays(f, k, t, sigma, r), positive=True)
+    fs, ks, ts, ss, rs, bad, cs = (np.broadcast_to(x, shape).ravel() for x in (fs, ks, ts, ss, rs, bad, cs))
+    out = np.maximum(np.where(cs, fs - ks, ks - fs), 0.0)
+    alive = np.flatnonzero((ts > 0) & (ss > 0) & ~bad)
+    for i in range(0, alive.size, _BJS_CHUNK):
+        j = alive[i : i + _BJS_CHUNK]
+        european = np.asarray(black76_price(fs[j], ks[j], ts[j], ss[j], rs[j], cs[j], device="cpu"))
+        early = -np.expm1(-rs[j] * ts[j]) > _NO_DISCOUNT
+        out[j] = np.where(early, np.maximum(out[j], european), european)
+        j = j[early]
+        if j.size:
+            up, strike = np.where(cs[j], fs[j], ks[j]), np.where(cs[j], ks[j], fs[j])
+            out[j] = np.maximum(out[j], strike * _bjs_rule(up / strike, ts[j], ss[j], rs[j]))
+    out[bad] = np.nan
+    out = out.reshape(shape)
+    return float(out) if out.ndim == 0 else out
+
+
 def american_tree(
-    f: float, k: float, t: float, sigma: float, r: float = 0.0, is_call: bool = True, steps: int = 500
+    f: float, k: float, t: float, sigma: float, r: float = 0.0, is_call: bool = True, steps: int = TREE_STEPS
 ) -> float:
     """Cox-Ross-Rubinstein binomial price of an American option on a future (the check for :func:`baw_price`).
 
@@ -278,6 +394,326 @@ def american_tree(
         prices = f * u ** np.arange(i, -i - 1, -2, dtype=float)
         value = np.maximum(disc * (p * value[:-1] + (1.0 - p) * value[1:]), np.maximum(sgn * (prices - k), 0.0))
     return float(value[0])
+
+
+def _tree_prices(steps: int, *args: np.ndarray) -> np.ndarray:
+    """:func:`american_tree` of each element of 1-D arrays without bad rows (a loop: slow for many options)."""
+    rows = zip(*args, strict=True)
+    prices = [
+        american_tree(float(f), float(k), float(t), float(s), float(r), bool(c), steps) for f, k, t, s, r, c in rows
+    ]
+    return np.array(prices, dtype=float)
+
+
+def _american(model: str, steps: int, *args: np.ndarray) -> np.ndarray:
+    """Prices of 1-D arrays without bad rows by one of :data:`AMERICAN_MODELS`."""
+    if model == "tree":
+        return _tree_prices(steps, *args)
+    return np.asarray((baw_price if model == "baw" else bjs_price)(*args))
+
+
+def _american_inputs(
+    model: str, steps: int, is_call: Any, *values: Any
+) -> tuple[tuple[np.ndarray, ...], np.ndarray, Any]:
+    """Check the model, broadcast and flatten ``f, k, t, sigma, r, is_call``; bad rows come back safe and marked."""
+    if model not in AMERICAN_MODELS:
+        raise ConfigError(f"model must be one of {', '.join(AMERICAN_MODELS)}, got {model!r}")
+    if steps < 1:
+        raise ConfigError(f"steps must be >= 1, got {steps}")
+    cs = np.asarray(is_call, dtype=bool)
+    shape = np.broadcast_shapes(*(np.shape(x) for x in values), cs.shape)
+    *clean, bad = (np.broadcast_to(x, shape).ravel() for x in _clean(*_arrays(*values), positive=True))
+    return (*clean, np.broadcast_to(cs, shape).ravel()), bad, shape
+
+
+def american_greeks(
+    f: Any,
+    k: Any,
+    t: Any,
+    sigma: Any,
+    r: Any = 0.0,
+    is_call: Any = True,
+    model: str = "baw",
+    steps: int = TREE_STEPS,
+) -> dict[str, Any]:
+    """Greeks of the American models by central differences: delta, gamma, vega (per 1.00 vol), theta (per year), rho.
+
+    The formulas move the future by 0.01 standard deviations of its log over the life of the option, the time by
+    0.03 % and the rate by 0.00001. The tree moves the future by two nodes and the time by two steps, so that all
+    prices come from one lattice and its discretisation error cancels. Vega needs no price of its own: a price depends
+    on ``sigma sqrt(t)`` and ``r t`` only, hence ``vega = 2 (t dV/dt - r dV/dr) / sigma`` exactly. A rate within the
+    bump above zero uses the slope for rising rates, because the early-exercise premium starts there. Near the exercise
+    trigger the Greeks of the approximations are less accurate than their prices (gamma most of all).
+
+    Args:
+        f: Futures prices (> 0).
+        k: Strikes (> 0).
+        t: Years to expiry (>= 0).
+        sigma: Lognormal volatilities (>= 0).
+        r: Continuously compounded rates.
+        is_call: True for calls, False for puts.
+        model: ``baw``, ``bjs`` or ``tree``.
+        steps: Tree steps (>= 3; ``tree`` only).
+
+    Returns:
+        Greek name -> array (floats for scalar input). An expired or zero-vol option has the delta of its intrinsic
+        value and zeros; a bad row (see :func:`baw_price`) is NaN.
+
+    Raises:
+        ConfigError: An unknown model, or fewer than 3 steps for the tree.
+    """
+    if model == "tree" and steps < 3:
+        raise ConfigError(f"tree Greeks need steps >= 3, got {steps}")
+    (fs, ks, ts, ss, rs, cs), bad, shape = _american_inputs(model, steps, is_call, f, k, t, sigma, r)
+    itm = np.where(cs, (fs > ks) * 1.0, (fs < ks) * -1.0)
+    out = {name: (itm if name == "delta" else np.zeros_like(fs)) for name in GREEKS}
+    live = (ts > 0) & (ss > 0) & ~bad
+    if live.any():
+        fl, kl, tl, sl, rl, cl = (x[live] for x in (fs, ks, ts, ss, rs, cs))
+        tree = model == "tree"
+        width = sl * np.sqrt(tl) * (2.0 / np.sqrt(steps) if tree else _BUMP_F)
+        up, down = fl * np.exp(width), fl * np.exp(-width)
+        mid = _american(model, steps, fl, kl, tl, sl, rl, cl)
+        rise = (_american(model, steps, up, kl, tl, sl, rl, cl) - mid) / (up - fl)
+        fall = (mid - _american(model, steps, down, kl, tl, sl, rl, cl)) / (fl - down)
+        out["delta"][live] = ((fl - down) * rise + (up - fl) * fall) / (up - down)
+        out["gamma"][live] = 2.0 * (rise - fall) / (up - down)
+        dt, more = (2.0 / steps, 2) if tree else (_BUMP_T, 0)
+        longer = _american(model, steps + more, fl, kl, tl * (1.0 + dt), sl, rl, cl)
+        shorter = _american(model, steps - more, fl, kl, tl * (1.0 - dt), sl, rl, cl)
+        slope_t = (longer - shorter) / (2.0 * dt * tl)
+        high, low = rl + _BUMP_R, np.where(rl >= 0, np.maximum(rl - _BUMP_R, 0.0), rl - _BUMP_R)
+        richer, poorer = (_american(model, steps, fl, kl, tl, sl, rate, cl) for rate in (high, low))
+        slope_r = (richer - poorer) / (high - low)
+        out["theta"][live], out["rho"][live] = -slope_t, slope_r
+        out["vega"][live] = 2.0 * (tl * slope_t - rl * slope_r) / sl
+    result = {name: np.where(bad, np.nan, v).reshape(shape) for name, v in out.items()}
+    return {name: (float(v) if v.ndim == 0 else v) for name, v in result.items()}
+
+
+def _bracketed_root(
+    func: Callable[[np.ndarray, np.ndarray], np.ndarray], low: float, high: float, size: int
+) -> np.ndarray:
+    """Roots of ``size`` increasing functions on ``[low, high]`` by Chandrupatla's method.
+
+    Inverse quadratic steps, or bisection where they are not safe. ``func(x, at)`` evaluates the elements ``at``.
+    NaN where the bracket holds no root.
+    """
+    out, at = np.full(size, np.nan), np.arange(size)
+    a, b = np.full(size, high), np.full(size, low)
+    fa, fb = func(a, at), func(b, at)
+    keep = (fa > 0) & (fb < 0)
+    a, b, fa, fb, at = (x[keep] for x in (a, b, fa, fb, at))
+    frac = np.full(at.size, 0.5)
+    for _ in range(_ROOT_ITER):
+        if at.size == 0:
+            break
+        x = a + frac * (b - a)
+        fx = func(x, at)
+        same = (fx > 0) == (fa > 0)
+        c, fc = np.where(same, a, b), np.where(same, fa, fb)  # the last point replaced
+        b, fb = np.where(same, b, a), np.where(same, fb, fa)
+        a, fa = x, fx
+        best = np.where(np.abs(fa) < np.abs(fb), a, b)
+        width = np.abs(b - a)
+        done = (width < _ROOT_TOL) | (fa == 0)
+        out[at[done]] = np.where(fa == 0, a, best)[done]
+        a, b, c, fa, fb, fc, width, at = (v[~done] for v in (a, b, c, fa, fb, fc, width, at))
+        if at.size == 0:
+            break
+        with np.errstate(divide="ignore", invalid="ignore"):
+            xi, ph = (a - b) / (c - b), (fa - fb) / (fc - fb)
+            quad = (ph**2 < xi) & ((1.0 - ph) ** 2 < 1.0 - xi)
+            step = fa / (fb - fa) * fc / (fb - fc) + (c - a) / (b - a) * fa / (fc - fa) * fb / (fc - fb)
+        frac = np.where(quad & np.isfinite(step), step, 0.5)
+        edge = 0.5 * _ROOT_TOL / width
+        frac = np.clip(frac, edge, 1.0 - edge)
+    return out
+
+
+def american_implied_vol(
+    price: Any,
+    f: Any,
+    k: Any,
+    t: Any,
+    r: Any = 0.0,
+    is_call: Any = True,
+    model: str = "baw",
+    steps: int = TREE_STEPS,
+) -> Any:
+    """Implied volatility of American premiums by a bracketed root search on the log of the vol.
+
+    One element takes about 15 prices of the model.
+
+    Args:
+        price: Market premiums.
+        f: Futures prices (> 0).
+        k: Strikes (> 0).
+        t: Years to expiry.
+        r: Continuously compounded rates.
+        is_call: True for calls, False for puts.
+        model: ``baw``, ``bjs`` or ``tree``.
+        steps: Tree steps (``tree`` only).
+
+    Returns:
+        Lognormal vols, broadcast (a float for all-scalar input). NaN (one warning) where the premium is at or below
+        the intrinsic value (every vol low enough to exercise now gives that price), not below the price at a vol of
+        1000 %, or ``t <= 0``; NaN for bad inputs.
+    """
+    premium = np.asarray(price, dtype=float)
+    shape = np.broadcast_shapes(*(np.shape(x) for x in (premium, f, k, t, r, is_call)))
+    (fs, ks, ts, _, rs, cs), bad, _ = _american_inputs(model, steps, np.broadcast_to(is_call, shape), f, k, t, 1.0, r)
+    p = np.broadcast_to(premium, shape).ravel()
+    excess = p - np.maximum(np.where(cs, fs - ks, ks - fs), 0.0)
+    itm = np.where(cs, fs > ks, fs < ks)
+    ok = ~bad & (ts > 0) & np.isfinite(p) & (excess > np.where(itm, 1e-12 * ks, 0.0))
+    out = np.full(p.shape, np.nan)
+    if ok.any():
+        fl, kl, tl, rl, cl, target = (x[ok] for x in (fs, ks, ts, rs, cs, p))
+
+        def miss(log_vol: np.ndarray, at: np.ndarray) -> np.ndarray:
+            return _american(model, steps, fl[at], kl[at], tl[at], np.exp(log_vol), rl[at], cl[at]) - target[at]
+
+        root = _bracketed_root(miss, np.log(_AM_VOL_LOW), np.log(_AM_VOL_HIGH), target.size)
+        out[ok] = np.exp(root)
+    missing = int((np.isnan(out) & ~bad & np.isfinite(p)).sum())
+    if missing:
+        logger.warning("american_implied_vol: %d premium(s) without an implied vol (at or below intrinsic, above every "
+                       "model price, or expired); NaN", missing)  # fmt: skip
+    out = out.reshape(shape)
+    return float(out) if out.ndim == 0 else out
+
+
+def resolve_model(model: str | None = None, style: str | None = None) -> tuple[str, str]:
+    """The model and the exercise style of a request that names either, both or neither.
+
+    Args:
+        model: ``black76``, ``bachelier`` (European), ``baw``, ``bjs``, ``tree`` (American) or None.
+        style: ``european``, ``american`` or None.
+
+    Returns:
+        ``(model, style)``: no model gives the style's default (:data:`STYLES`), neither gives Black-76.
+
+    Raises:
+        ConfigError: An unknown name, or a model that does not price the style.
+    """
+    if style is not None and style not in STYLES:
+        raise ConfigError(f"style must be european or american, got {style!r}")
+    if model is None:
+        style = style or "european"
+        return STYLES[style], style
+    if model not in EUROPEAN_MODELS + AMERICAN_MODELS:
+        raise ConfigError(f"model must be one of {', '.join(EUROPEAN_MODELS + AMERICAN_MODELS)}, got {model!r}")
+    own = "american" if model in AMERICAN_MODELS else "european"
+    if style is not None and style != own:
+        use = "baw, bjs or tree" if style == "american" else "black76 or bachelier"
+        raise ConfigError(f"{model} prices {own} options; for {style} use {use}")
+    return model, own
+
+
+@dataclass(frozen=True)
+class OptionValue:
+    """Prices of one model, with their Greeks when asked for.
+
+    Attributes:
+        model: The model used.
+        style: ``european`` or ``american``.
+        price: Prices, broadcast.
+        greeks: Greek name -> values (delta, gamma, vega, theta, rho), or None.
+    """
+
+    model: str
+    style: str
+    price: Any
+    greeks: dict[str, Any] | None = None
+
+
+def price_option(
+    f: Any,
+    k: Any,
+    t: Any,
+    sigma: Any,
+    r: Any = 0.0,
+    is_call: Any = True,
+    *,
+    model: str | None = None,
+    style: str | None = None,
+    greeks: bool = False,
+    steps: int = TREE_STEPS,
+    device: str | None = None,
+) -> OptionValue:
+    """Price options on futures with any model of the package (the command and the API call this).
+
+    Args:
+        f: Futures prices.
+        k: Strikes.
+        t: Years to expiry.
+        sigma: Volatilities (lognormal; for ``bachelier`` in price units per sqrt(year)).
+        r: Continuously compounded rates.
+        is_call: True for calls, False for puts.
+        model: See :func:`resolve_model` (a bad choice raises ``ConfigError``).
+        style: ``european`` or ``american``; see :func:`resolve_model`.
+        greeks: Compute the Greeks too.
+        steps: Tree steps (``tree`` only).
+        device: As in :func:`~commodities_quant.options.black76_price` (``black76`` only).
+
+    Returns:
+        :class:`OptionValue`.
+    """
+    model, style = resolve_model(model, style)
+    args = (f, k, t, sigma, r, is_call)
+    if model == "black76":
+        return OptionValue(
+            model, style, black76_price(*args, device), black76_greeks(*args, device) if greeks else None
+        )
+    if model == "bachelier":
+        return OptionValue(model, style, bachelier_price(*args), bachelier_greeks(*args) if greeks else None)
+    if model == "tree":
+        flat, bad, shape = _american_inputs(model, steps, is_call, f, k, t, sigma, r)
+        price = np.full(bad.shape, np.nan)
+        price[~bad] = _tree_prices(steps, *(x[~bad] for x in flat))
+        price = float(price[0]) if shape == () else price.reshape(shape)
+    else:
+        price = (baw_price if model == "baw" else bjs_price)(*args)
+    return OptionValue(model, style, price, american_greeks(*args, model, steps) if greeks else None)
+
+
+def option_vol(
+    price: Any,
+    f: Any,
+    k: Any,
+    t: Any,
+    r: Any = 0.0,
+    is_call: Any = True,
+    *,
+    model: str | None = None,
+    style: str | None = None,
+    steps: int = TREE_STEPS,
+    device: str | None = None,
+) -> Any:
+    """Implied volatility of premiums with any model of the package.
+
+    Args:
+        price: Market premiums.
+        f: Futures prices.
+        k: Strikes.
+        t: Years to expiry.
+        r: Continuously compounded rates.
+        is_call: True for calls, False for puts.
+        model: See :func:`resolve_model` (a bad choice raises ``ConfigError``).
+        style: ``european`` or ``american``; see :func:`resolve_model`.
+        steps: Tree steps (``tree`` only).
+        device: As in :func:`~commodities_quant.options.implied_vol` (``black76`` only).
+
+    Returns:
+        Vols in the model's unit; NaN where the premium has none.
+    """
+    model, _ = resolve_model(model, style)
+    if model == "black76":
+        return implied_vol(price, f, k, t, r, is_call, device)
+    if model == "bachelier":
+        return bachelier_implied_vol(price, f, k, t, r, is_call)
+    return american_implied_vol(price, f, k, t, r, is_call, model, steps)
 
 
 @dataclass(frozen=True)
