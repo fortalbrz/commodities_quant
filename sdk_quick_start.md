@@ -76,7 +76,8 @@ momentum = 126
 print(settings.parameters["backtest"]["target"])  # the value in force
 ```
 
-`commodities-quant parameters` lists them with their origin; `config.example.toml` has them all, commented.
+`commodities-quant parameters` lists them with their origin; `config.example.toml` has them all, commented, and the
+[configuration guide](configuration.md) explains each one.
 
 ## 2. Products, histories and curves
 

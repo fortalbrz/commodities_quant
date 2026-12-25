@@ -1,5 +1,6 @@
 # commodities-quant configuration. Copy to ./config.toml (git-ignored) or point COMMODITIES_QUANT_CONFIG at a copy.
 # Search order: load_settings(path) / --config > $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults.
+# Every key is explained in configuration.md.
 # NO secrets here: paid-provider credentials are environment variables.
 
 # data_dir = "data"        # holds curves/ and backfill/; relative to THIS file's directory.

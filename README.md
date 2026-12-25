@@ -8,7 +8,8 @@
 > [`AGENTS.md`](AGENTS.md).
 
 **New here? Read the [SDK quick start](sdk_quick_start.md)**: every service with its context, the math behind it,
-runnable code and figures. What changed lately is in [What's new](#whats-new).
+runnable code and figures. Every setting is in the [configuration guide](configuration.md). What changed lately is in
+[What's new](#whats-new).
 
 *Status*: **alpha, 1.1.2**  ([changelog](CHANGELOG.md), [roadmap](docs/roadmap.md)). 
 
@@ -272,7 +273,7 @@ from commodities_quant.config import load_settings
 from commodities_quant.fetch import fetch_history
 from commodities_quant.storage import load_history
 
-settings = load_settings()  # ./config.toml if present, else defaults
+settings = load_settings()  # ./config.toml if present, else defaults (see configuration.md)
 zs = settings.spec("ZS")
 history = load_history(settings.history_path("ZS"))
 wide = to_wide(backfill_history(history, zs, n_positions=18))  # base_date x SB01..SB18
