@@ -1,7 +1,8 @@
 # Roadmap to 1.2.0: design
 
 One design for everything still open in [future_features.md](../../future_features.md), at the author's request
-(2026-12-25). The author approves this document once; each delivery then gets a plan, a branch and a pull request.
+(2026-12-25). The author told the work to go on without further approval; each delivery gets a plan, a branch and a pull
+request.
 
 ## Intent
 
@@ -48,8 +49,7 @@ Each is one pull request, stacked on the previous one.
   far (at least 20) until then. Before 20 rows it stays 0, with one log line that counts the affected trades.
 - **Limit lock and `max_gross` together.** Today the gross limit is applied first and the lock second, so a locked asset
   can push the book over the limit. One forward pass replaces both: a locked asset keeps its executed position, and the
-  open assets shrink to fit the room left. If the locked assets alone exceed the limit, the open ones go to 0 and the row
-  is logged. Without `limit_pct` or without `max_gross` the results do not change.
+  open assets shrink to fit the room left. Without `limit_pct` or without `max_gross` the results do not change.
 
 ### D2. Student-t GARCH (`feat/garch-t`)
 
@@ -58,6 +58,7 @@ Each is one pull request, stacked on the previous one.
 - The search covers `alpha` up to 0.95, which today stops near 0.41.
 - `fhs_var` and `rolling_var` accept `dist`; new `garch_t_var` (parametric t tail). `tail-risk --dist t` and the API too.
 - `dist="normal"` gives today's numbers whenever today's fit is inside the old grid (tolerance 1e-6 on the likelihood).
+  Very reactive series change, because the old search stopped too early; the CHANGELOG lists it.
 - Multivariate: constant conditional correlation (`ccc_covariance`: univariate GARCH plus the correlation of the
   residuals). DCC is left out: more parameters than one to two years of data support.
 
@@ -101,6 +102,9 @@ Each is one pull request, stacked on the previous one.
   `POST /v1/regime` and `POST /v1/ml`. The report separates in-sample from out-of-sample rows.
 - `ridge_signal` accepts extra features, so D3 to D5 data can enter it. A signal `ml` in `backtest` trades only
   out-of-sample predictions.
+- The library defaults (756 rows) exceed the stored histories (at most 501 dates). The services default to 756 rows when
+  the history has at least 1,008, otherwise to half the history (at least 250), and the result says the window was short.
+  Notebook 18 uses synthetic series with a planted answer, plus the stored data as an illustration.
 
 ### D7. Option models and command (`feat/option-command`)
 
@@ -117,21 +121,30 @@ Each is one pull request, stacked on the previous one.
   above the limit nothing is downloaded. `--dry-run` only shows the cost.
 - Settlement prices from `statistics`, final over preliminary; outright futures only, from `definition`.
 - CBOT, NYMEX and COMEX roots first. ICE US (`KC`, `SB`) only if a first query with a real key shows settlements there.
-- Its data are saved under `data/` like the others but are git-ignored in a separate folder, `data/databento/`, and never
-  committed.
+- **A separate store.** `AGENTS.md` keeps paid data in the git-ignored `data/vendor/`. `data_source = "databento"` in
+  `config.toml` (or `COMMODITIES_QUANT_SOURCE`, or `--source`) makes every reader and every derived file use
+  `data/vendor/databento/` instead of `data/`. The default stays `free`. The two stores are never merged, so a result
+  comes from one source and nothing derived from paid data lands in a tracked folder.
+- With a paid source the API refuses the routes that return raw prices (`/v1/history`, `/v1/curves`, `/v1/continuous`,
+  spread series) and still serves computed results.
 
 ### D9. Paper simulator (`feat/paper`)
 
 - `paper.py` (pure engine) and `services.paper_*`; commands `paper init`, `paper run`, `paper status`, `paper orders`.
 - **One day:** signal at the close of `t` → target in whole contracts → limits → orders → filled at the settlement of
   the next session, plus cost and slippage → positions, cash and equity. Rolls follow the roll rules already used.
-- A limit-locked day fills nothing: the order waits. After the drawdown stop only orders that reduce risk pass, until
-  `paper resume`.
-- State in `<data_dir>/paper/<account>/` as parquet: orders, fills, positions, equity. Running a day twice changes
+- An account freezes one `backtest` signal with its products and parameters at `init`. Roots only, no spreads.
+- Targets, the 2x and the 40 % are measured on current equity. After the drawdown stop only orders that reduce risk
+  pass, until `paper resume`, which restarts the peak at current equity.
+- A daily price limit is an account option, off by default (no dated table of exchange limits exists here). With it, a
+  locked day fills nothing and the order waits.
+- State in `<data_dir>/paper/<account>/` (git-ignored) as parquet: orders, fills, positions, equity. Running a day twice changes
   nothing. A missed week is replayed in order.
 - `instruments.toml` gains `contract_size` and the conversion of its price unit to dollars; a root without them cannot be
   traded. BRL products need an FX series and are refused without one.
-- Check: with fractional contracts and no limits, the simulator matches `backtest` within 1e-9.
+- Check: `backtest` fills at the close that produced the signal. An account option `fill = "close"` does the same; with it,
+  fractional contracts, no limits and no costs, the daily returns match `backtest` within 1e-9. The default stays
+  `fill = "next"`, which is what a person could trade.
 
 ### D10. Release (`release/1.2.0`)
 
@@ -152,7 +165,8 @@ commands are safe to run from cron or the Windows Task Scheduler); API routes th
 - **Look-ahead.** Every value carries the day it became usable; when a release time is uncertain, the later day wins.
 - **Spending by surprise.** No test, notebook, default or other command calls Databento.
 - **A leaked key.** Keys come only from environment variables; tests check that errors and logs do not contain them.
-- **Silent changes.** Existing calls give the same numbers, except the two D1 fixes, listed in the CHANGELOG.
+- **Silent changes.** Existing calls give the same numbers, except the two D1 fixes and the wider GARCH search of D2, all
+  listed in the CHANGELOG.
 - **Tests that need the network.** Tests use small recorded responses; live checks are marked and off by default.
 
 ## Approaches
@@ -172,6 +186,7 @@ adds about ten packages, so it is an optional extra.
 
 ## Working rules
 
+- An independent reader checked this design; the seven questions raised were settled above on 2026-12-25.
 - Per delivery: plan, failing test first, `ruff`, `pyrefly`, full suite with coverage at 90 % or more, an independent
   review, docs, then the PR. Notebooks: 17 (public data, D3 to D5), 18 (regimes and ML), 19 (paper simulator).
 - US public data: a small COT, ENSO, weather and EIA extract is committed so the notebooks run offline, with its source
