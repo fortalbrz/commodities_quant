@@ -54,8 +54,6 @@ All notable changes to this project are documented here. The format follows
 - `special.student_t_pdf`, `student_t_sf` and `student_t_ppf` (no SciPy needed).
 - **Configuration guide** (`configuration.md`): every table and key of `config.toml`, with its default, valid values,
   meaning, recipes and error messages. A test compares it with the package.
-### Added
-
 - **`price-option` command**: price and Greeks of one option on a future, or its implied vol when `--price` is given instead
   of `--vol`. Models: `black76`, `bachelier` (European), `baw`, `bjs`, `tree` (American); `--style american` alone picks
   `baw`. Defaults in `[parameters.price_option]`. In Python: `price_option`, `option_vol`, `resolve_model`.
@@ -89,6 +87,7 @@ All notable changes to this project are documented here. The format follows
   that does not price the style is refused (422). `baw` now returns Greeks when asked (it used to refuse them). The answer
   also names the `model` and `style` used. With Greeks the American formulas take at most 12,500 elements a request
   (100,000 without). Requests without the new fields give the same prices.
+
 ### Fixed
 
 - **`backtest` with both `limit_pct` and `max_gross`**: the gross limit was applied before the limit lock, so an asset that
