@@ -419,7 +419,7 @@ with $d = (F-K)/(\sigma\sqrt T)$, valid for $F, K \le 0$. The Barone-Adesi-Whale
 value an early-exercise premium $A\,(F/F^{*})^{q}$ above a critical price $F^{*}$. Bjerksund and Stensland (2002) value a
 simple rule instead: exercise when the future touches one flat trigger in the first 61.8 % of the life, another one after
 that. The best rule is worth at least as much, so their price is a **lower bound: it may underprice, never overprice**
-(against a tree: at most 0.14 % of the strike up to a year and within 20 % of the money, up to 2.5 % of the price deep in the
+(against a tree: at most 0.14 % of the strike up to a year and within 20 % of the money, about 2.5 % of the price deep in the
 money at a vol of 60 %). Greeks of the American models are central differences. The raw SVI smile in total
 variance $w = \sigma^2 T$ is
 

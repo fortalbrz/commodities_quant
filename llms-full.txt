@@ -449,11 +449,11 @@ bachelier_price(f, k, t, sigma, r=0.0, is_call=True), bachelier_greeks(...) -> d
   normal model, sigma in price units per sqrt(year); f and k may be <= 0. Premium at or below intrinsic -> NaN + one warning. A row with NaN, t < 0 or sigma < 0 -> NaN + one warning (no exception).
 baw_price(f, k, t, sigma, r=0.0, is_call=True) -> American option on a future (Barone-Adesi-Whaley, vectorised critical price);
   r <= 0 (or r t < 1e-12): the Black-76 value; expired / zero vol: intrinsic; bad rows (NaN, f or k <= 0, t or sigma < 0): NaN + warning. The
-  API caps baw at 100000 elements per array. BAW can miss a fine tree by several % for long tenors with high carry: use american_tree there. american_tree(f, k, t, sigma, r, is_call, steps=500): CRR check.
+  API caps baw and bjs at 100000 prices a request (8 per element with Greeks). BAW can miss a fine tree by several % for long tenors with high carry: use american_tree there. american_tree(f, k, t, sigma, r, is_call, steps=500): CRR check.
 bjs_price(f, k, t, sigma, r=0.0, is_call=True) -> American option by Bjerksund-Stensland (2002): the value of a two-trigger exercise rule, hence
   a LOWER BOUND: it may underprice, never overprice. Floored at the European and the intrinsic value; r <= 0: Black-76; bad rows as baw_price.
-  Shortfall below a tree (vol 15-60 %, rate 1-10 %): within 20 % of the money <= 0.06 % of the strike to 0.5 y, 0.14 % at 1 y, 0.39 % at 3 y; worst
-  2.5 % of the price, deep in the money just before the trigger at a vol of 60 %. baw_price is usually closer but errs on either side.
+  Shortfall below a tree (f/k 0.4-2.5, to 3 y, vol 15-60 %, rate 1-10 %): within 20 % of the money <= 0.06 % of the strike to 0.5 y, 0.14 % at 1 y, 0.39 % at 3 y; worst
+  about 2.5 % of the price (3.9 % of the strike), deep in the money just before the trigger at a vol of 60 %. baw_price is usually closer but errs on either side.
 american_greeks(f, k, t, sigma, r=0.0, is_call=True, model="baw"|"bjs"|"tree", steps=500) -> delta/gamma/vega/theta/rho, central differences (the
   tree moves by nodes and steps of its own lattice; vega = 2 (t dV/dt - r dV/dr) / sigma). Least accurate near the exercise trigger.
 american_implied_vol(price, f, k, t, r=0.0, is_call=True, model="baw", steps=500) -> lognormal vol; NaN + one warning at or below intrinsic value.

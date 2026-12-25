@@ -63,8 +63,9 @@ def test_the_shortfall_below_the_tree_is_the_documented_one(gaps, tree) -> None:
 
 def test_the_tree_noise_allowance_is_justified() -> None:
     f, t, s, r = (x[::37] for x in _grid())
-    coarse, fine = (price_option(f, K, t, s, r, False, model="tree", steps=n).price for n in (STEPS, 4 * STEPS))
-    assert np.abs(coarse - fine).max() / K * 100.0 < TREE_NOISE
+    for is_call in (True, False):
+        coarse, fine = (price_option(f, K, t, s, r, is_call, model="tree", steps=n).price for n in (STEPS, 4 * STEPS))
+        assert np.abs(coarse - fine).max() / K * 100.0 < TREE_NOISE
 
 
 def test_bjs_is_at_least_european_and_at_least_intrinsic() -> None:

@@ -273,7 +273,8 @@ def _bjs_rule(x: np.ndarray, t: np.ndarray, sigma: np.ndarray, r: np.ndarray) ->
     """Value of the two-step exercise rule of Bjerksund and Stensland (2002) for a call, strike 1, 1-D arrays.
 
     ``x = f / k`` with ``t, sigma, r > 0``. The rule exercises when the future first touches ``i2`` before ``t1`` or
-    ``i1`` between ``t1`` and ``t``. Every exponent is taken together with its power of ``x`` so nothing overflows.
+    ``i1`` between ``t1`` and ``t``; the triggers are the authors' trigger function at the times ``t`` and ``t1``. Every
+    exponent is taken together with its power of ``x`` so nothing overflows.
     """
     q = 2.0 * r / sigma**2
     slope = q / (np.sqrt(0.25 + q) + 0.5)  # beta - 1, without the cancellation at small rates
@@ -332,9 +333,10 @@ def bjs_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: Any = T
     European and the intrinsic value, which are lower bounds too. A put is a call with the future and the strike
     swapped. With ``r <= 0`` there is no early-exercise premium and the Black-76 value is returned.
 
-    Size of the shortfall against a binomial tree (vols 15 to 60 %, rates 1 to 10 %): within 20 % of the money at most
-    0.06 % of the strike up to half a year, 0.14 % at one year and 0.4 % at three. It is largest deep in the money, just
-    before the trigger: up to 2.5 % of the option's price at a vol of 60 %. :func:`baw_price` is usually closer, but
+    Size of the shortfall against a binomial tree (future at 0.4 to 2.5 times the strike, up to three years, vols 15 to
+    60 %, rates 1 to 10 %): within 20 % of the money at most 0.06 % of the strike up to half a year, 0.14 % at one year
+    and 0.4 % at three. It is largest deep in the money, just before the trigger: about 2.5 % of the option's price
+    (3.9 % of the strike) at a vol of 60 % and three years. :func:`baw_price` is usually closer, but
     can err on either side.
 
     Args:

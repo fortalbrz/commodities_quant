@@ -12,7 +12,7 @@ All notable changes to this project are documented here. The format follows
   `baw`. In Python: `price_option`, `option_vol`, `resolve_model`.
 - **Bjerksund-Stensland 2002** (`bjs_price`): a lower bound of the American price, so it may underprice. Against a tree the
   shortfall is at most 0.14 % of the strike up to one year within 20 % of the money; deep in the money, just before the
-  exercise trigger, it reaches 2.5 % of the price at a vol of 60 %.
+  exercise trigger, it reaches about 2.5 % of the price at a vol of 60 %.
 - **Greeks and implied vol of the American models** (`american_greeks`, `american_implied_vol`), by central differences and
   a bracketed root search.
 - **SABR smiles** (Hagan 2002): `sabr_vol` (lognormal), `sabr_normal_vol` (beta 0, prices at or below zero), `sabr_fit`
