@@ -42,6 +42,11 @@ _BUMP_F, _BUMP_T, _BUMP_R = 0.01, 3e-4, 1e-5
 #: Volatility bracket of :func:`american_implied_vol`, and the tolerance (relative in the vol) and cap of its search.
 _AM_VOL_LOW, _AM_VOL_HIGH = 1e-4, 10.0
 _ROOT_TOL, _ROOT_ITER = 1e-12, 100
+_SABR_MIN_POINTS = 3
+_SABR_MAX_RHO = 0.9999
+_SABR_ITER = 100
+#: A SABR density factor below this counts as arbitrage (its derivatives are numerical: rounding is about 1e-7).
+_SABR_G_TOL = -1e-6
 
 
 def _arrays(*values: Any) -> tuple[np.ndarray, ...]:
@@ -913,6 +918,290 @@ def svi_skew(params: SviParams, t: float, k: float = 0.1) -> float:
     lo = np.sqrt(float(svi_total_variance(params, -k)) / t)
     hi = np.sqrt(float(svi_total_variance(params, k)) / t)
     return float(lo - hi)
+
+
+def _skew_ratio(z: np.ndarray, rho: np.ndarray) -> np.ndarray:
+    """``z / x(z)`` of Hagan's formula, exact down to ``z = 0`` (``log1p``; ``x`` is odd in ``(z, rho)``)."""
+    a, p = np.abs(z), np.where(z < 0, -rho, rho)
+    root = np.hypot(a - p, np.sqrt(1.0 - p * p))  # sqrt(1 - 2 p a + a^2)
+    x = np.log1p(a * (a - 2.0 * p + root + 1.0) / ((root + 1.0) * (1.0 - p)))
+    return np.where(a > 0, a / np.where(a > 0, x, 1.0), 1.0)
+
+
+def _hagan(f: Any, k: Any, t: Any, alpha: Any, beta: float, rho: Any, nu: Any) -> np.ndarray:
+    """Lognormal vol of Hagan et al. (2002), equation 2.17a, on valid inputs."""
+    b = 1.0 - beta
+    log_fk = np.log(f / k)
+    mid = (f * k) ** (0.5 * b)
+    wing = 1.0 + b**2 / 24.0 * log_fk**2 + b**4 / 1920.0 * log_fk**4
+    drift = (
+        b**2 / 24.0 * (alpha / mid) ** 2 + 0.25 * rho * beta * nu * alpha / mid + (2.0 - 3.0 * rho**2) / 24.0 * nu**2
+    )
+    return alpha / (mid * wing) * _skew_ratio(nu / alpha * mid * log_fk, rho) * (1.0 + drift * t)
+
+
+def _hagan_normal(f: Any, k: Any, t: Any, alpha: Any, rho: Any, nu: Any) -> np.ndarray:
+    """Normal vol of the same paper for ``beta = 0``, on valid inputs."""
+    return alpha * _skew_ratio(nu / alpha * (f - k), rho) * (1.0 + (2.0 - 3.0 * rho**2) / 24.0 * nu**2 * t)
+
+
+def _check_beta(beta: float) -> None:
+    if not 0.0 <= beta <= 1.0:
+        raise ConfigError(f"beta must be in [0, 1], got {beta}")
+
+
+def _sabr(f: Any, k: Any, t: Any, alpha: Any, rho: Any, nu: Any, beta: float, normal: bool) -> Any:
+    fs, ks, ts, al, rh, vv = np.broadcast_arrays(*_arrays(f, k, t, alpha, rho, nu))
+    good = np.isfinite(fs) & np.isfinite(ks) & np.isfinite(ts) & np.isfinite(al) & np.isfinite(vv)
+    good = good & (ts >= 0) & (al > 0) & (np.abs(rh) < 1) & (vv >= 0)
+    if not normal:
+        good = good & (fs > 0) & (ks > 0)
+    fs, ks, ts, al, rh, vv = (
+        np.where(good, x, y) for x, y in ((fs, 1.0), (ks, 1.0), (ts, 0.0), (al, 1.0), (rh, 0.0), (vv, 0.0))
+    )
+    out = _hagan_normal(fs, ks, ts, al, rh, vv) if normal else _hagan(fs, ks, ts, al, beta, rh, vv)
+    good &= out > 0
+    if not good.all():
+        logger.warning("sabr: %d invalid row(s) (NaN, t < 0, alpha <= 0, |rho| >= 1, nu < 0, a non-positive price in "
+                       "the lognormal version, or an expansion that gives no positive vol); result NaN",
+                       int((~good).sum()))  # fmt: skip
+    out = np.where(good, out, np.nan)
+    return float(out) if out.ndim == 0 else out
+
+
+def sabr_vol(f: Any, k: Any, t: Any, alpha: Any, beta: float, rho: Any, nu: Any) -> Any:
+    """Lognormal (Black) implied vol of the SABR model by the formula of Hagan et al. (2002).
+
+    The model is ``dF = a F^beta dW``, ``da = nu a dZ``, ``corr(dW, dZ) = rho``, ``a(0) = alpha``. The formula is an
+    expansion for short expiries: it loses accuracy when ``nu^2 t`` is not small, and at low strikes it can imply a
+    negative density (see :func:`sabr_density`).
+
+    Args:
+        f: Futures prices (> 0; for others see :func:`sabr_normal_vol`).
+        k: Strikes (> 0).
+        t: Years to expiry (>= 0).
+        alpha: Initial vol (> 0), in units of ``F^(1 - beta)`` per sqrt(year).
+        beta: Elasticity in [0, 1], one number, chosen by the caller.
+        rho: Correlation, inside (-1, 1).
+        nu: Vol of vol (>= 0).
+
+    Returns:
+        Vols, broadcast (a float for all-scalar input); an invalid row is NaN (one warning). A beta outside [0, 1]
+        raises ``ConfigError``.
+    """
+    _check_beta(beta)
+    return _sabr(f, k, t, alpha, rho, nu, beta, normal=False)
+
+
+def sabr_normal_vol(f: Any, k: Any, t: Any, alpha: Any, rho: Any, nu: Any) -> Any:
+    """Normal (Bachelier) implied vol of the SABR model with ``beta = 0``: any sign of the future and the strike.
+
+    Args:
+        f: Futures prices.
+        k: Strikes.
+        t: Years to expiry (>= 0).
+        alpha: Initial normal vol (> 0), price units per sqrt(year).
+        rho: Correlation, inside (-1, 1).
+        nu: Vol of vol (>= 0).
+
+    Returns:
+        Vols for :func:`bachelier_price`, broadcast (a float for all-scalar input); an invalid row is NaN (one warning).
+    """
+    return _sabr(f, k, t, alpha, rho, nu, 0.0, normal=True)
+
+
+@dataclass(frozen=True)
+class SabrParams:
+    """SABR parameters of one expiry.
+
+    Attributes:
+        alpha: Initial vol (> 0).
+        beta: Elasticity in [0, 1], fixed by the caller.
+        rho: Correlation, inside (-1, 1).
+        nu: Vol of vol (>= 0).
+    """
+
+    alpha: float
+    beta: float
+    rho: float
+    nu: float
+
+
+@dataclass(frozen=True)
+class SabrFit:
+    """A fitted SABR smile and its arbitrage report.
+
+    Attributes:
+        params: Fitted parameters (NaN when ``ok`` is False).
+        rmse: Root mean squared error in vol units (NaN when ``ok`` is False).
+        min_g: Smallest density factor (:func:`sabr_density`) on the check grid: the quoted strikes widened by half
+            their range on each side.
+        butterfly_ok: ``min_g`` is not below zero (tolerance 1e-6).
+        n: Points used.
+        ok: True when a fit was produced.
+        arbitrage: Lowest and highest strike of the stretch with a negative density around ``min_g``, or None.
+        note: Why there is no fit, or where the fit allows arbitrage; empty when clean.
+    """
+
+    params: SabrParams
+    rmse: float
+    min_g: float
+    butterfly_ok: bool
+    n: int
+    ok: bool
+    arbitrage: tuple[float, float] | None = None
+    note: str = ""
+
+
+def sabr_density(params: SabrParams, f: float, k: Any, t: float, normal: bool = False) -> Any:
+    """Risk-neutral density of a SABR smile over that of a flat smile at the same strike's vol.
+
+    A negative value is a butterfly arbitrage: a call spread around the strike with a negative price. The derivatives
+    of the formula in the strike are central differences.
+
+    Args:
+        params: SABR parameters.
+        f: Futures price.
+        k: Strikes.
+        t: Years to expiry (> 0).
+        normal: The smile is :func:`sabr_normal_vol` (else :func:`sabr_vol`).
+
+    Returns:
+        Density factors, one per strike (1 everywhere for a flat smile); -inf where the formula gives no positive vol,
+        NaN for the parameters of a failed fit.
+    """
+    strikes = np.atleast_1d(np.asarray(k, dtype=float))
+    p, step = params, 1e-4
+
+    def total(shift: float) -> np.ndarray:
+        if normal:
+            return _hagan_normal(f, strikes + shift, t, p.alpha, p.rho, p.nu) * np.sqrt(t)
+        return _hagan(f, strikes * np.exp(shift), t, p.alpha, p.beta, p.rho, p.nu) ** 2 * t
+
+    if normal:
+        step *= p.alpha * np.sqrt(t)
+    with np.errstate(all="ignore"):  # a degenerate fit (alpha near 0) overflows: reported below as -inf
+        mid, up, down = total(0.0), total(step), total(-step)
+        d1, d2 = (up - down) / (2.0 * step), (up - 2.0 * mid + down) / step**2
+        if normal:
+            g = (1.0 + (f - strikes) / mid * d1) ** 2 + mid * d2
+        else:
+            x = np.log(strikes / f)
+            g = (1.0 - x * d1 / (2.0 * mid)) ** 2 - d1**2 / 4.0 * (1.0 / mid + 0.25) + d2 / 2.0
+    out = np.where((mid > 0) & np.isfinite(g), g, np.nan if np.isnan(p.alpha) else -np.inf)
+    return float(out[0]) if np.ndim(k) == 0 else out
+
+
+def _sabr_search(model: Callable[[np.ndarray], np.ndarray], vol: np.ndarray, level: float, t: float) -> np.ndarray:
+    """Least squares over ``(ln alpha, rho nu, nu sqrt(1 - rho^2))``: a grid of starts, then Levenberg-Marquardt."""
+
+    def errors(theta: np.ndarray) -> np.ndarray:
+        with np.errstate(all="ignore"):
+            return np.nan_to_num(model(theta) - vol, nan=1e6, posinf=1e6, neginf=-1e6)
+
+    rho, nu = np.meshgrid(np.linspace(-0.9, 0.9, 13), np.geomspace(0.05, 4.0, 14) / max(np.sqrt(t), 0.25))
+    starts = np.stack([np.full(rho.size, level), (rho * nu).ravel(), (nu * np.sqrt(1.0 - rho**2)).ravel()], axis=1)
+    order = np.argsort((errors(starts) ** 2).sum(axis=1), kind="stable")[:5]
+    best, best_cost = starts[order[0]], np.inf
+    for start in starts[order]:
+        theta = start
+        error = errors(theta[None])[0]
+        cost, damp = float(error @ error), 1e-3
+        for _ in range(_SABR_ITER):
+            step = 1e-6 * np.eye(3)
+            jac = (errors(theta + step) - errors(theta - step)).T / 2e-6
+            grad, hess = jac.T @ error, jac.T @ jac
+            move = np.linalg.solve(hess + damp * np.diag(np.diag(hess) + 1e-12), -grad)
+            trial = errors((theta + move)[None])[0]
+            new = float(trial @ trial)
+            if new < cost:
+                gain = cost - new
+                theta, error, cost, damp = theta + move, trial, new, max(damp / 10.0, 1e-12)
+                if gain <= 1e-14 * cost or np.abs(move).max() < 1e-12:
+                    break
+            else:
+                damp *= 10.0
+                if damp > 1e12:
+                    break
+        if cost < best_cost:
+            best, best_cost = theta, cost
+    return best
+
+
+def sabr_fit(f: float, k: Any, t: float, vol: Any, beta: float, normal: bool = False) -> SabrFit:
+    """Fit ``alpha``, ``rho`` and ``nu`` of one expiry to implied vols, ``beta`` fixed by the caller.
+
+    Beta and rho both tilt the smile, so quotes of one expiry cannot tell them apart: choose beta first (1 lognormal,
+    0 normal, 0.5 between). The fit is not constrained to be free of arbitrage: the density is checked beyond the
+    quoted strikes and what fails is reported in the result and logged.
+
+    Args:
+        f: Futures price of the expiry.
+        k: Strikes, 1-D.
+        t: Years to expiry (> 0).
+        vol: Implied vols at those strikes: lognormal, or normal with ``normal=True``.
+        beta: Elasticity in [0, 1]; 0 with ``normal=True``.
+        normal: Fit :func:`sabr_normal_vol`, for prices near or below zero.
+
+    Returns:
+        :class:`SabrFit`; ``ok`` False (NaN parameters, a note, one warning) with fewer than 3 usable strikes, or a
+        future or expiry the model cannot use. Points that are NaN or not positive are left out.
+
+    Raises:
+        ConfigError: If ``k`` and ``vol`` differ in length, or beta is out of range.
+    """
+    _check_beta(beta)
+    if normal and beta > 0.0:
+        raise ConfigError(f"beta must be 0 for the normal version, got {beta}")
+    ks, vs = np.asarray(k, dtype=float), np.asarray(vol, dtype=float)
+    if ks.shape != vs.shape or ks.ndim != 1:
+        raise ConfigError(f"k and vol must be 1-D with the same length, got {ks.shape} and {vs.shape}")
+    keep = np.isfinite(ks) & np.isfinite(vs) & (vs > 0) & (normal | (ks > 0))
+    ks, vs = ks[keep], vs[keep]
+    count = int(ks.size)
+    note = ""
+    if np.unique(ks).size < _SABR_MIN_POINTS:
+        note = f"no fit: {np.unique(ks).size} usable strike(s), need {_SABR_MIN_POINTS}"
+    elif not (np.isfinite(t) and t > 0):
+        note = f"no fit: t must be > 0, got {t}"
+    elif not (np.isfinite(f) and (normal or f > 0)):
+        note = f"no fit: the future is {f}; a price at or below zero needs normal=True"
+    nan = float("nan")
+    if note:
+        logger.warning("sabr_fit: %s", note)
+        return SabrFit(SabrParams(nan, beta, nan, nan), nan, nan, False, count, False, None, note)
+
+    def unpack(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        nu = np.hypot(theta[:, 1], theta[:, 2])
+        rho = np.where(nu > 0, theta[:, 1] / np.where(nu > 0, nu, 1.0), 0.0)
+        return np.exp(theta[:, 0]), np.clip(rho, -_SABR_MAX_RHO, _SABR_MAX_RHO), nu
+
+    def model(theta: np.ndarray) -> np.ndarray:
+        alpha, rho, nu = (x[:, None] for x in unpack(theta))
+        return _hagan_normal(f, ks, t, alpha, rho, nu) if normal else _hagan(f, ks, t, alpha, beta, rho, nu)
+
+    near = float(vs[np.argmin(np.abs(ks - f))])  # the quote closest to the money sets the starting level
+    theta = _sabr_search(model, vs, np.log(near if normal else near * f ** (1.0 - beta)), t)
+    params = SabrParams(float(unpack(theta[None])[0][0]), float(beta), *(float(x[0]) for x in unpack(theta[None])[1:]))
+    rmse = float(np.sqrt(np.mean((model(theta[None])[0] - vs) ** 2)))
+    axis = ks if normal else np.log(ks)
+    span = float(np.ptp(axis))
+    grid = np.linspace(axis.min() - 0.5 * span, axis.max() + 0.5 * span, 801)
+    grid = grid if normal else np.exp(grid)
+    g = np.asarray(sabr_density(params, f, grid, t, normal))
+    low = high = int(np.argmin(g))
+    min_g = float(g[low])
+    if min_g >= _SABR_G_TOL:
+        return SabrFit(params, rmse, min_g, True, count, True)
+    negative = g < _SABR_G_TOL
+    while low > 0 and negative[low - 1]:
+        low -= 1
+    while high < g.size - 1 and negative[high + 1]:
+        high += 1
+    stretch = (float(grid[low]), float(grid[high]))
+    note = f"butterfly arbitrage between strikes {stretch[0]:.6g} and {stretch[1]:.6g} (density factor {min_g:.3g})"
+    logger.warning("sabr_fit: %s", note)
+    return SabrFit(params, rmse, min_g, False, count, True, stretch, note)
 
 
 def delta_hedged_pnl(
