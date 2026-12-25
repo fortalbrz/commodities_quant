@@ -22,6 +22,10 @@ All notable changes to this project are documented here. The format follows
   message, a log or a file. Built from the EIA documentation and not yet run with a real key.
 - **`commodities-quant keys`** lists which API keys are set, never their values; `sdk_quick_start.md` chapter 16 has the steps to
   get and store them.
+- **Regimes and machine learning on stored data**: `services.regime_run` and `services.ml_run`, the commands `regime` and `ml`,
+  the routes `POST /v1/regime` and `POST /v1/ml`, and the backtest signal `ml`. The reports separate the rows a model was
+  fitted on from the rows that test it. `ridge_signal` takes other features (`extra`) and can predict up to the newest row
+  (`tail`). Notebook `18_regimes_and_ml.ipynb` (`make nb-18`).
 - **Backtest signals `hedging` and `speculative`**, and `flip` / `--flip` to trade any signal with the opposite sign (service,
   command and API). Notebook `17_public_data.ipynb` (`make nb-17`).
 

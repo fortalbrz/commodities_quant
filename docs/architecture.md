@@ -61,6 +61,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `signals/curve.py`, `signals/factors.py`, `signals/trend.py` | Curve factors and basis-momentum; skewness and idiosyncratic volatility; Carver EWMAC ensemble with expanding scalars and FDM. | M9 |
 | `regime.py` | Gaussian HMM (EM, forward filter) and CUSUM. | M9 |
 | `ml.py` | Pooled ridge signal with purged walk-forward evaluation. | M9 |
+| `model_services.py` | Regime and ridge reports on a series or a panel: window choice, in-sample and out-of-sample rows apart. | 1.2.0 |
 | `exogenous.py` | COT / fundamentals / weather from files, `align_release` (point in time). | M9 |
 | `public_data.py`, `public_services.py` | Free public data: download client, release calendars and the vintage store in `data/exogenous/` (COT, weather, ENSO, EIA stocks). Signals read only the store. | 1.2.0 |
 | `weather.py`, `weather.toml` | Weather groups as data; degree days and same-day-of-year anomalies. | 1.2.0 |

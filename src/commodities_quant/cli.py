@@ -477,7 +477,9 @@ def backtest_command(
     assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names.")],
     lookback: Annotated[
         int | None,
-        typer.Option(help="Window (default: 252; value 1260; carry 1; COT 156 weeks; inventory 5 years)."),
+        typer.Option(
+            help="Window (default: 252; value 1260; carry 1; COT 156 weeks; inventory 5 years; ml: automatic)."
+        ),
     ] = None,
     skip: Annotated[int, typer.Option(help="Momentum: most recent rows left out.")] = 21,
     target: Annotated[float, typer.Option(help="Annual volatility per asset.")] = 0.10,
@@ -1012,6 +1014,99 @@ def _weights(text: str | None) -> dict[str, float] | None:
         return {k.strip().upper(): float(v) for k, v in (item.split("=") for item in text.split(",") if item.strip())}
     except ValueError:
         _fail(f"--weights must look like ZS=0.7,ZC=0.3, got {text!r}")
+
+
+def _known(settings: Settings, assets: list[str]) -> None:
+    for asset in assets:
+        if asset.strip().upper() not in settings.instruments and asset.strip().lower() not in settings.spreads:
+            _fail(f"unknown asset {asset!r} (see `instruments` and `spreads`)")
+
+
+@app.command("regime", rich_help_panel=RESEARCH)
+def regime_command(
+    asset: Annotated[str, typer.Argument(help="Root or spread name.")],
+    states: Annotated[int, typer.Option(help="Hidden states (2 to 4).")] = 2,
+    fit_rows: Annotated[int | None, typer.Option(help="Rows the model is fitted on (default: 756, or half).")] = None,
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth.")] = 1,
+    config: Config = None,
+) -> None:
+    """Volatility regimes (hidden Markov model) and mean shifts (CUSUM) of a stored series."""
+    settings = _settings(config)
+    _known(settings, [asset])
+    try:
+        with _data(settings.data_dir), _ui.status("fitting the regimes"):
+            run = services.regime_run(settings, asset, states, fit_rows, depth=depth)
+    except ConfigError as exc:
+        _fail(str(exc))
+    if run.note:
+        _ui.warn(run.note)
+    now = run.result.prob.iloc[-1] if len(run.result.prob) else pd.Series(dtype=float)
+    if run.as_of is None or now.isna().all():
+        _ui.problem(f"no regime for {run.asset}: the history is shorter than the {run.fit_rows}-row window")
+        raise typer.Exit(1)
+    table = pd.DataFrame({
+        "state": run.states.index,
+        "mean a year": [f"{v:+.1%}" for v in run.states["mean"]],
+        "volatility a year": [f"{v:.1%}" for v in run.states["volatility"]],
+        "expected days": [f"{v:.0f}" for v in run.states["expected_days"]],
+        "in sample": [f"{v:.0%}" for v in run.states["in_sample"]],
+        "out of sample": [f"{v:.0%}" for v in run.states["out_of_sample"]],
+        f"on {run.as_of.date()}": [f"{v:.0%}" for v in now],
+    })  # fmt: skip
+    _ui.show(_ui.table(table, title=f"{run.asset}: states by volatility, fitted on the first {run.fit_rows} rows"))
+    shifts = run.shifts["signal"][run.shifts["signal"] != 0]
+    days = pd.DatetimeIndex(shifts.index).strftime("%Y-%m-%d")
+    listed = ", ".join(f"{d} ({'up' if v > 0 else 'down'})" for d, v in list(zip(days, shifts, strict=True))[-5:])
+    _ui.info(f"mean shifts (CUSUM): {len(shifts)}{'; latest ' + listed if listed else ''}")
+
+
+@app.command("ml", rich_help_panel=RESEARCH)
+def ml_command(
+    assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names, modelled together.")],
+    feature: Annotated[
+        list[str] | None, typer.Option(help=f"Add a stored feature (repeatable): {' | '.join(services.ML_FEATURES)}.")
+    ] = None,
+    horizon: Annotated[int, typer.Option(help="Days predicted ahead.")] = 5,
+    train_rows: Annotated[int | None, typer.Option(help="Training window (default: 756, or half).")] = None,
+    step: Annotated[int, typer.Option(help="Rows between refits.")] = 63,
+    alpha: Annotated[float, typer.Option(help="Ridge penalty per sample.")] = 10.0,
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth.")] = 1,
+    config: Config = None,
+) -> None:
+    """Walk-forward ridge prediction of the next days' returns, scored on rows the model never saw."""
+    settings = _settings(config)
+    _known(settings, assets)
+    try:
+        with _ui.status("fitting the ridge walk-forward"):
+            run = services.ml_run(settings, assets, feature, horizon, train_rows, step, alpha, depth)
+    except ConfigError as exc:
+        _fail(str(exc))
+    except DataNotFoundError as exc:
+        _ui.problem(str(exc))
+        raise typer.Exit(1) from None
+    for name, reason in run.skipped.items():
+        _ui.warn(f"skipped {name}: {reason}")
+    if run.note:
+        _ui.warn(run.note)
+    if run.result is None or run.first_prediction is None:
+        _ui.problem("no prediction: no asset has enough stored data")
+        raise typer.Exit(1)
+    res = run.result
+    table = pd.DataFrame({
+        "out-of-sample measure": [
+            "information coefficient", "rank IC", "hit rate", "R2 against zero", "predictions scored",
+        ],
+        "value": [f"{res.ic:.3f}", f"{res.rank_ic:.3f}", f"{res.hit_rate:.1%}", f"{res.r2_oos:.4f}", f"{res.n_obs}"],
+    })  # fmt: skip
+    title = f"{', '.join(run.assets)}: from {run.first_prediction.date()}, trained on {run.train_rows} rows"
+    _ui.show(_ui.table(table, title=title))
+    weights = res.coef.tail(1).T.set_axis(["last coefficient"], axis=1).round(4).rename_axis("feature").reset_index()
+    _ui.show(_ui.table(weights))
+    silent = [str(a) for a in run.latest[run.latest.isna()].index]
+    if silent:
+        _ui.warn(f"no current prediction for {', '.join(silent)}: too few recent returns or a missing feature")
+    latest = run.latest.dropna().rename("prediction (sigma)").round(3).rename_axis("asset").reset_index()
+    _ui.show(_ui.table(latest, title="Latest prediction"))
 
 
 @app.command("tail-risk", rich_help_panel=RISK)

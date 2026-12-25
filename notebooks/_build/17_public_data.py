@@ -165,12 +165,13 @@ CELLS = [
 
     **Question.** How do the signals run in the backtest, and which sign is right?
 
-    **Setup.** `commodities-quant backtest hedging ZS ZM ZL CL HO RB` ranks the pressure and holds its sign, scaled to a
+    **Setup.** `commodities-quant backtest hedging ZS` ranks the pressure and holds its sign, scaled to a
     volatility target. The literature disagrees on the direction, so `--flip` trades the opposite one. Costs are 2 basis
-    points of notional per unit traded, paid either way.
+    points of notional per unit traded, paid either way. Only soybeans have enough returns in the shipped data to size a
+    position; the other roots would stay flat.
     """),
     code("""
-    ROOTS = ["ZS", "ZM", "ZL", "CL", "HO", "RB"]
+    ROOTS = ["ZS"]
     RUNS = {}
     with captured_logs():
         for name in ("hedging", "speculative"):
@@ -191,7 +192,7 @@ CELLS = [
     show(fig, 460)
     """),
     md("""
-    **What to see.** Before costs, each flipped line is the exact mirror of its original. The shipped curves cover about two
+    **What to see.** Before costs, each flipped line is the exact mirror of its original. The shipped curve covers about two
     years, far too little to choose a sign: picking the better line here would be selection on noise. With a longer
     history, test both signs through `commodities_quant.validation`, which charges for the number of tries.
     """),

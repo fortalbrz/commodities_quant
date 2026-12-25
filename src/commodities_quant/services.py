@@ -47,6 +47,7 @@ from commodities_quant.deseasonalize import (
 from commodities_quant.errors import ConfigError, DataNotFoundError, DependencyError
 from commodities_quant.execution import executable_positions, execution_costs, limit_locked, lock_positions
 from commodities_quant.leadlag import CcfResult, GrangerResult, HyResult, cross_correlation, granger, hayashi_yoshida
+from commodities_quant.model_services import MLRun, RegimeRun, ml_report, regime_report
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
 from commodities_quant.performance import PerformanceStats, performance
@@ -409,11 +410,22 @@ def seasonal(
 
 # --- backtests and sweeps --------------------------------------------------------------------------------------------
 
-SIGNALS = ("momentum", "carry", "value", "seasonal", "skewness", "idio_vol", "trend", *COT_SIGNALS, INVENTORY_SIGNAL)
+SIGNALS = (
+    "momentum",
+    "carry",
+    "value",
+    "seasonal",
+    "skewness",
+    "idio_vol",
+    "trend",
+    *COT_SIGNALS,
+    INVENTORY_SIGNAL,
+    "ml",
+)
 #: Panel-only factors, positioned by :func:`factor_positions` instead of a sign.
 FACTORS = ("skewness", "idio_vol", "trend")
-#: Default window per signal (rows; weeks for the COT signals, years for inventory); seasonal and trend (fixed EWMAC
-#: speeds) have none.
+#: Default window per signal: rows, but weeks for the COT signals, years for inventory and training rows for ml (0 =
+#: automatic). Seasonal and trend (fixed EWMAC speeds) have none.
 DEFAULT_LOOKBACK = {
     "momentum": 252,
     "value": 1260,
@@ -425,7 +437,10 @@ DEFAULT_LOOKBACK = {
     "hedging": 156,
     "speculative": 156,
     "inventory": 5,
+    "ml": 0,
 }
+#: Features of :func:`ml_run` read from the stores, besides the trailing returns.
+ML_FEATURES = ("carry", *COT_SIGNALS, INVENTORY_SIGNAL)
 
 
 @dataclass(frozen=True)
@@ -580,6 +595,21 @@ def _check_book_options(sizing: str, buffer: float, max_gross: float | None, lim
         raise ConfigError(f"limit_pct must be > 0, got {limit_pct}")
 
 
+def _signal_score(
+    settings: Settings, data: AssetFrames, panel: AssetPanel, name: str, window: int, skip: int, by: str, min_years: int
+) -> pd.DataFrame | None:
+    """The score of any signal; None for the panel factors, which are turned into positions directly."""
+    if name in FACTORS:
+        return None
+    if name in COT_SIGNALS:
+        return cot_score(settings, panel, name, window)
+    if name == INVENTORY_SIGNAL:
+        return inventory_score(settings, panel, window)
+    if name == "ml":
+        return ml_report(panel, train_rows=window or None).pred
+    return _score(name, panel, data.yields, window, skip, by, min_years)
+
+
 def _tradable(
     positions: pd.DataFrame,
     panel: AssetPanel,
@@ -624,7 +654,8 @@ def backtest_run(
         settings: Configuration.
         signal: One of :data:`SIGNALS` (``trend`` is the Carver EWMAC ensemble forecast; ``idio_vol`` needs two roots;
             ``hedging`` and ``speculative`` are the COT pressures and need ``fetch-data cot``; ``inventory`` is long
-            when US stocks are low for the season and needs ``fetch-data eia``).
+            when US stocks are low for the season and needs ``fetch-data eia``; ``ml`` is the ridge
+            prediction of :func:`ml_run`, flat before its first out-of-sample row).
         assets: Roots and/or spread names.
         lookback: Signal window (default: :data:`DEFAULT_LOOKBACK`).
         skip: Momentum: most recent rows left out.
@@ -663,13 +694,7 @@ def backtest_run(
     if panel.pnl.empty:  # series exist but no row has a price (e.g. a depth beyond the stored contracts)
         return BacktestRun(None, None, [], data.skipped)
     window = lookback if lookback is not None else DEFAULT_LOOKBACK[name]
-    score = None
-    if name in COT_SIGNALS:
-        score = cot_score(settings, panel, name, window)
-    elif name == INVENTORY_SIGNAL:
-        score = inventory_score(settings, panel, window)
-    elif name not in FACTORS:
-        score = _score(name, panel, data.yields, window, skip, by, min_years)
+    score = _signal_score(settings, data, panel, name, window, skip, by, min_years)
     if sizing != "per_asset":
         sig = factor_signal(name, panel, window) if score is None else ts_sign(score)
         positions = portfolio_positions(sig, panel, sizing, target, cov_window)
@@ -687,6 +712,88 @@ def backtest_run(
         costs = execution_costs(panel, costs, slip_sigma=slip_sigma)
     result = backtest(positions, panel, costs, roll_days=roll_days, roll_cost=roll_cost)
     return BacktestRun(result, performance(result), list(map(str, panel.pnl.columns)), data.skipped)
+
+
+def regime_run(
+    settings: Settings,
+    asset: str,
+    n_states: int = 2,
+    fit_rows: int | None = None,
+    k: float = 0.5,
+    h: float = 5.0,
+    depth: int = 1,
+) -> RegimeRun:
+    """Volatility regimes (HMM) and mean shifts (CUSUM) of a stored root or spread.
+
+    Args:
+        settings: Configuration.
+        asset: Root or spread name.
+        n_states: Hidden states (2 to 4).
+        fit_rows: Rows the HMM is fitted on, from the first (default: 756, or half of a short history).
+        k: CUSUM allowance in standard deviations.
+        h: CUSUM threshold in standard deviations.
+        depth: Roll-cycle depth of the series.
+
+    Returns:
+        The run. Its probabilities use data up to each row; the rows of the fit window are flagged in-sample.
+
+    Raises:
+        DataNotFoundError: When the asset has no stored data.
+    """
+    data = asset_frames(settings, [asset], depth)
+    if not data.frames:
+        raise DataNotFoundError(next(iter(data.skipped.values())))
+    name = next(iter(data.frames))
+    return regime_report(asset_panel(data.frames).pnl[name], name, n_states, fit_rows, k, h)
+
+
+def _ml_features(settings: Settings, panel: AssetPanel, yields: dict[str, pd.DataFrame], names: list[str]) -> Any:
+    out = {}
+    for raw in names:
+        name = raw.strip().lower()
+        if name == "carry":
+            out[name] = carry_signal(yields, panel, window=DEFAULT_LOOKBACK["carry"])
+        elif name in COT_SIGNALS:
+            out[name] = cot_score(settings, panel, name, DEFAULT_LOOKBACK[name])
+        elif name == INVENTORY_SIGNAL:
+            out[name] = inventory_score(settings, panel, DEFAULT_LOOKBACK[name])
+        else:
+            raise ConfigError(f"unknown feature {raw!r}; expected one of {', '.join(ML_FEATURES)}")
+    return out
+
+
+def ml_run(
+    settings: Settings,
+    assets: list[str],
+    features: list[str] | None = None,
+    horizon: int = 5,
+    train_rows: int | None = None,
+    step: int = 63,
+    alpha: float = 10.0,
+    depth: int = 1,
+) -> MLRun:
+    """Walk-forward ridge predictions of stored roots and spreads.
+
+    Args:
+        settings: Configuration.
+        assets: Roots and/or spread names, modelled together.
+        features: Names of :data:`ML_FEATURES` added to the trailing returns; an asset without one of them gets no
+            prediction.
+        horizon: Rows predicted ahead.
+        train_rows: Rows of each training window (default: 756, or half of a short history).
+        step: Rows between refits.
+        alpha: Ridge penalty per training sample.
+        depth: Roll-cycle depth of every series.
+
+    Returns:
+        The run; its scores use out-of-sample rows only (``result`` None when no asset has data).
+    """
+    data = asset_frames(settings, assets, depth)
+    if not data.frames:
+        return MLRun(None, 0, (), None, pd.Series(dtype=float), "", [], data.skipped)
+    panel = asset_panel(data.frames)
+    extra = _ml_features(settings, panel, data.yields, features or [])
+    return ml_report(panel, extra, horizon, train_rows, step, alpha, data.skipped)
 
 
 def sweep_run(

@@ -33,6 +33,8 @@ from commodities_quant.errors import (
     DataNotFoundError,
     DependencyError,
 )
+from commodities_quant.ml import MIN_TRAIN_ROWS
+from commodities_quant.regime import MAX_STATES, MIN_FIT_ROWS
 from commodities_quant.risk_models import MAX_FHS_CELLS
 from commodities_quant.rolls import MAX_DEPTH
 from commodities_quant.services import MAX_BOOTSTRAP, MAX_K_AR_DIFF, MAX_LAG
@@ -183,6 +185,31 @@ class BacktestBody(BaseModel):
     limit_pct: float | None = Field(None, gt=0)
     slip_sigma: float = Field(0.0, ge=0)
     flip: bool = False
+    include_daily: bool = False
+
+
+class RegimeBody(BaseModel):
+    """``POST /v1/regime``: :func:`~commodities_quant.services.regime_run` arguments."""
+
+    asset: Asset
+    n_states: int = Field(2, ge=2, le=MAX_STATES)
+    fit_rows: int | None = Field(None, ge=MIN_FIT_ROWS, le=MAX_WINDOW)
+    k: float = Field(0.5, ge=0)
+    h: float = Field(5.0, gt=0)
+    depth: BodyDepth = 1
+    include_daily: bool = False
+
+
+class MLBody(BaseModel):
+    """``POST /v1/ml``: :func:`~commodities_quant.services.ml_run` arguments."""
+
+    assets: list[Asset] = Field(min_length=1, max_length=1000)
+    features: list[Literal["carry", "hedging", "speculative", "inventory"]] = Field([], max_length=4)
+    horizon: int = Field(5, ge=1, le=MAX_HORIZON)
+    train_rows: int | None = Field(None, ge=MIN_TRAIN_ROWS, le=MAX_WINDOW)
+    step: int = Field(63, ge=1, le=MAX_WINDOW)
+    alpha: float = Field(10.0, ge=0)
+    depth: BodyDepth = 1
     include_daily: bool = False
 
 
@@ -515,6 +542,45 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
         }
         if body.include_daily:
             out["daily"] = to_records(run.result.frame) if run.result is not None else []
+        return out
+
+    @app.post("/v1/regime")
+    def regime(body: RegimeBody) -> dict[str, Any]:
+        params = body.model_dump(exclude={"include_daily", "asset"})
+        run = services.regime_run(cfg, body.asset, **params)
+        prob = run.result.prob
+        out: dict[str, Any] = {
+            "asset": run.asset,
+            "as_of": jsonable(run.as_of),
+            "fit_rows": run.fit_rows,
+            "note": run.note,
+            "states": to_records(run.states.reset_index()),
+            "current": [jsonable(v) for v in prob.iloc[-1]] if len(prob) else [],
+        }
+        if body.include_daily:
+            daily = prob.add_prefix("p").assign(in_sample=run.result.in_sample, shift=run.shifts["signal"])
+            out["daily"] = to_records(daily.rename_axis("date").reset_index())
+        return out
+
+    @app.post("/v1/ml")
+    def ml(body: MLBody) -> dict[str, Any]:
+        params = body.model_dump(exclude={"include_daily", "assets", "features"})
+        run = services.ml_run(cfg, body.assets, list(body.features), **params)
+        res = run.result
+        scores = ("ic", "rank_ic", "hit_rate", "r2_oos", "n_obs")
+        out: dict[str, Any] = {
+            "assets": run.assets,
+            "skipped": run.skipped,
+            "note": run.note,
+            "train_rows": run.train_rows,
+            "lookbacks": list(run.lookbacks),
+            "first_prediction": jsonable(run.first_prediction),
+            "out_of_sample": {k: jsonable(getattr(res, k)) for k in scores} if res is not None else None,
+            "coefficients": to_records(res.coef.rename_axis("refit").reset_index()) if res is not None else [],
+            "latest": {str(a): jsonable(v) for a, v in run.latest.items()},
+        }
+        if body.include_daily and res is not None:
+            out["daily"] = to_records(res.pred.dropna(how="all").rename_axis("date").reset_index())
         return out
 
     @app.post("/v1/sweep")

@@ -3,7 +3,7 @@
 UV ?= uv
 RUN := $(UV) run
 
-.PHONY: help sync fmt lint typecheck test check ci cov live graph build dist-check serve clean publish notebooks nb-01 nb-02 nb-03 nb-04 nb-05 nb-06 nb-07 nb-08 nb-09 nb-10 nb-11 nb-12 nb-13 nb-14 nb-15 nb-16 nb-17
+.PHONY: help sync fmt lint typecheck test check ci cov live graph build dist-check serve clean publish notebooks nb-01 nb-02 nb-03 nb-04 nb-05 nb-06 nb-07 nb-08 nb-09 nb-10 nb-11 nb-12 nb-13 nb-14 nb-15 nb-16 nb-17 nb-18
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -86,7 +86,10 @@ nb-16: ## notebooks/16_infrastructure.ipynb (offline, about 30 s)
 nb-17: ## notebooks/17_public_data.ipynb (offline, about 30 s)
 	$(NB)/17_public_data.py
 
-notebooks: nb-01 nb-02 nb-03 nb-04 nb-05 nb-06 nb-07 nb-08 nb-09 nb-10 nb-11 nb-12 nb-13 nb-14 nb-15 nb-16 nb-17 ## Rebuild every notebook
+nb-18: ## notebooks/18_regimes_and_ml.ipynb (offline, about 30 s)
+	$(NB)/18_regimes_and_ml.py
+
+notebooks: nb-01 nb-02 nb-03 nb-04 nb-05 nb-06 nb-07 nb-08 nb-09 nb-10 nb-11 nb-12 nb-13 nb-14 nb-15 nb-16 nb-17 nb-18 ## Rebuild every notebook
 
 # ---- knowledge graph: scope to src/ ----
 graph: ## Build the graphify knowledge graph of src/

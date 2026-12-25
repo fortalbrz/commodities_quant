@@ -61,6 +61,7 @@ Walkthroughs (all run offline on the shipped seed data; `make nb-NN` rebuilds on
  - [15 - risk models](notebooks/15_risk_models.ipynb): a VaR that follows the volatility (GARCH filtered simulation), Kupiec and Christoffersen backtests, the generalised Pareto tail, stress windows and shocks, risk contributions and factor attribution (`make nb-15`)
  - [16 - data infrastructure](notebooks/16_infrastructure.ipynb): revised fundamentals read point in time (vintages, look-ahead gap, revision bias) and a survivorship-aware universe (who was tradable when, what survivors-only hides) (`make nb-16`)
  - [17 - public data](notebooks/17_public_data.ipynb): CFTC positioning with its real release dates, what a government shutdown does to the signal, both signs in the backtest, rain in the Brazilian soybean belt, El Nino when it was known, oil and gas stocks against the season (`make nb-17`)
+ - [18 - regimes and machine learning](notebooks/18_regimes_and_ml.ipynb): the hidden Markov model, the CUSUM and the walk-forward ridge through the services, in and out of sample (`make nb-18`)
 
  
 ## What's new
@@ -232,6 +233,8 @@ commodities-quant weather br_soy              # rain, degree days and their anom
 commodities-quant keys                        # which API keys are set, and where to get them
 commodities-quant fetch-data eia              # weekly US oil and gas stocks (free key in EIA_API_KEY)
 commodities-quant inventories                 # stocks against the same week in the five years before
+commodities-quant regime ZS                   # calm and stressed states (HMM) and mean shifts (CUSUM)
+commodities-quant ml ZS ZC --feature hedging  # walk-forward ridge prediction, scored out of sample; also `backtest ml`
 commodities-quant backtest hedging ZS ZC CL   # also: speculative, inventory (CL RB HO NG); --flip trades the opposite sign
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo
@@ -371,7 +374,7 @@ curl -X POST http://127.0.0.1:8765/v1/options/price \
 ```
 
 GET `/v1/health`, `instruments`, `spreads`, `history/{root}`, `curves/{root}`, `continuous/{root}`, `carry/{root}`,
-`spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `sweep`, `validate`, `options/price`, `options/iv`,
+`spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `regime`, `ml`, `sweep`, `validate`, `options/price`, `options/iv`,
 `options/surface`, `risk`, `risk/tail`, `leadlag`, `cointegration`, `unitroot`, `deseasonalize`, `curve-seasonality`. Frames come back as records with ISO dates and `null` for NaN; errors are
 `{"error", "detail"}` with 400 / 404 (stored data absent) / 422 / 501 / 500. In Python, `create_app(settings)` returns
 the ASGI app (see [`06_http_api`](notebooks/06_http_api.ipynb)).

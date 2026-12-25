@@ -283,8 +283,8 @@ read the store. The literature disagrees on their sign, so `flip=True` (`--flip`
 ```python
 cot = services.cot_frame(settings)  # the shipped extract: six products since 2006
 print(cot[["report_date", "code", "prod_long", "prod_short", "release_date"]].tail(2))
-run = services.backtest_run(settings, "hedging", ["ZS", "ZM", "ZL"])
-opposite = services.backtest_run(settings, "hedging", ["ZS", "ZM", "ZL"], flip=True)
+run = services.backtest_run(settings, "hedging", ["ZS"])
+opposite = services.backtest_run(settings, "hedging", ["ZS"], flip=True)
 print(round(run.stats.sharpe, 2), round(opposite.stats.sharpe, 2))  # two years: not enough to choose a sign
 ```
 
@@ -313,6 +313,24 @@ print(services.enso_frame(settings).tail(3))  # regime: +1 El Nino, -1 La Nina, 
 free key ([chapter 16](#16-keys-and-accounts)). `services.inventory_run(settings)` and `commodities-quant inventories` compare each
 week with the same week in the five years before; the backtest signal `inventory` is
 $-(x_t-\bar x_t)/\bar x_t$ with $\bar x_t$ that mean, so low stocks give a long position in `CL`, `RB`, `HO` and `NG`.
+
+**Regimes and predictions, on stored data.** `services.regime_run` fits the hidden Markov model and the CUSUM to a stored
+root or spread; `services.ml_run` fits the walk-forward ridge to several together, optionally with stored features
+(`carry`, `hedging`, `speculative`, `inventory`). The window is 756 rows, or half of a short history, and the note says so.
+Only out-of-sample rows are scored. The backtest signal `ml` trades those predictions and stays flat before the first
+one:
+
+```python
+reg = services.regime_run(settings, "ZS")
+print(reg.note)
+print(reg.states.round(2))  # per state: mean and volatility a year, expected days, share in and out of sample
+ml = services.ml_run(settings, ["ZS"], features=["hedging"])
+print(ml.first_prediction, round(ml.result.ic, 3), ml.latest.round(2).to_dict())
+```
+
+![Regimes in and out of sample](docs/img/models_regime_out_of_sample.png)
+
+*The filter follows planted spells, also on rows it was not fitted on (synthetic, seeded; notebook 18).*
 
 On the command line the same factors are backtest signals: `commodities-quant backtest trend ZS ZM CL`.
 
@@ -803,6 +821,7 @@ Every service has a command; most have a route. The CLI prints boxed tables on a
 | `spread` | `spread` | GET `/v1/spreads/{name}/series` |
 | `seasonal` | `seasonal` | GET `/v1/seasonal/{target}` |
 | `backtest_run` | `backtest` | POST `/v1/backtest` |
+| `regime_run`, `ml_run` | `regime`, `ml` | POST `/v1/regime`, `/v1/ml` |
 | `sweep_run` | `sweep` | POST `/v1/sweep` |
 | `validate_run` | `validate` | POST `/v1/validate` |
 | `quotes_with_vols`, `surface_from_quotes` | `iv` | POST `/v1/options/iv`, `/v1/options/surface` |
