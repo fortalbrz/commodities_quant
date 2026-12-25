@@ -71,6 +71,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`coint` and `risk` with a negative `seed`** ended with a Python error; they now say what is wrong.
 - **`backtest` with both `limit_pct` and `max_gross`**: the gross limit was applied before the limit lock, so an asset that
   could not be sold pushed the book over the limit. The open assets now make room for it
   (`execution.executable_positions`). Results change only when both options are given.

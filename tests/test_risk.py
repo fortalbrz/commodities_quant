@@ -312,3 +312,8 @@ def test_mc_device_none_is_auto(monkeypatch) -> None:
     monkeypatch.setattr(risk, "array_module", fake)
     monte_carlo_var(book(futures(), AS_OF, UNITS), returns(), n_paths=1000, seed=3)
     assert asked == ["auto"]
+
+
+def test_a_negative_seed_is_refused() -> None:
+    with pytest.raises(ConfigError, match="seed must be >= 0"):
+        monte_carlo_var(book(futures(), AS_OF, UNITS), returns(), n_paths=10, seed=-1)

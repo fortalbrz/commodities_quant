@@ -422,7 +422,7 @@ def johansen(
 
     Raises:
         ConfigError: Fewer than 2 or more than 12 series, an unknown ``det_order`` or ``level``, a negative
-            ``bootstrap`` or ``k_ar_diff``.
+            ``bootstrap``, ``seed`` or ``k_ar_diff``.
     """
     if not 2 <= len(levels.columns) <= JOHANSEN_MAX_SERIES:
         raise ConfigError(f"johansen needs 2..{JOHANSEN_MAX_SERIES} series, got {len(levels.columns)}")
@@ -430,6 +430,8 @@ def johansen(
         raise ConfigError(f"det_order must be -1, 0 or 1, got {det_order}")
     if bootstrap < 0:
         raise ConfigError(f"bootstrap must be >= 0, got {bootstrap}")
+    if seed < 0:
+        raise ConfigError(f"seed must be >= 0, got {seed}")
     if k_ar_diff is not None and k_ar_diff < 0:
         raise ConfigError(f"k_ar_diff must be >= 0, got {k_ar_diff}")
     if level not in _LEVELS:
