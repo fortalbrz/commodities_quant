@@ -60,6 +60,8 @@ Walkthroughs (all run offline on the shipped seed data; `make nb-NN` rebuilds on
  - [14 - option models](notebooks/14_option_models.ipynb): Bachelier for negative prices, American puts (Barone-Adesi-Whaley against a tree), SVI smiles with butterfly and calendar checks, delta-hedged P&L attribution, the variance risk premium (`make nb-14`)
  - [15 - risk models](notebooks/15_risk_models.ipynb): a VaR that follows the volatility (GARCH filtered simulation), Kupiec and Christoffersen backtests, the generalised Pareto tail, stress windows and shocks, risk contributions and factor attribution (`make nb-15`)
  - [16 - data infrastructure](notebooks/16_infrastructure.ipynb): revised fundamentals read point in time (vintages, look-ahead gap, revision bias) and a survivorship-aware universe (who was tradable when, what survivors-only hides) (`make nb-16`)
+ - [17 - public data](notebooks/17_public_data.ipynb): CFTC positioning with its real release dates, what a government shutdown does to the signal, both signs in the backtest, rain in the Brazilian soybean belt, El Nino when it was known, oil and gas stocks against the season (`make nb-17`)
+ - [18 - regimes and machine learning](notebooks/18_regimes_and_ml.ipynb): the hidden Markov model, the CUSUM and the walk-forward ridge through the services, in and out of sample (`make nb-18`)
 
  
 ## What's new
@@ -84,7 +86,8 @@ a verdict (`robust`, `overfit`, `inconclusive`). The best of 58 momentum combina
 EWMAC **trend ensemble**), `regime` (a forward-filtered Gaussian **HMM** and **CUSUM**, no look-ahead), `ml` (a purged
 walk-forward **ridge** signal scored by its out-of-sample information coefficient) and `exogenous` (CFTC **COT**
 positioning, stocks-to-use, report surprises, degree days, ENSO; every number is usable from its **release date**, not
-the date it describes). `skewness`, `idio_vol` and `trend` are also `backtest` signals.
+the date it describes). `skewness`, `idio_vol` and `trend` are also `backtest` signals. The COT is downloaded for you:
+`fetch-data cot`, then `backtest hedging` or `backtest speculative` ([notebook 17](notebooks/17_public_data.ipynb)).
 
 ![Three curve factors per root](docs/img/signals_curve_factors.png)
 
@@ -224,6 +227,18 @@ commodities-quant sweep momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   
 commodities-quant validate momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # is the best cell more than luck? DSR, PBO, SPA
 commodities-quant backtest trend ZS ZM CL --sizing risk_parity --buffer 0.2 --max-gross 3   # book-level sizing, no-trade band, gross cap
 commodities-quant backtest trend ZS ZM CL     # also: skewness, idio_vol (Carver EWMAC ensemble for trend)
+commodities-quant fetch-data cot              # CFTC positioning since 2006, kept point in time (free, no key)
+commodities-quant fetch-data weather          # daily temperature and rain of the crop and heating regions (NASA POWER; also: enso)
+commodities-quant weather br_soy              # rain, degree days and their anomaly against the ten years before
+commodities-quant parameters backtest         # parameters in force; change them in config.toml, [parameters.backtest]
+commodities-quant keys                        # which API keys are set, and where to get them
+commodities-quant fetch ZS --provider databento --start 2010-06-07 --dry-run  # price of the PAID settlement history
+commodities-quant --source databento backtest carry ZS  # the same commands on the paid store
+commodities-quant fetch-data eia              # weekly US oil and gas stocks (free key in EIA_API_KEY)
+commodities-quant inventories                 # stocks against the same week in the five years before
+commodities-quant regime ZS                   # calm and stressed states (HMM) and mean shifts (CUSUM)
+commodities-quant ml ZS ZC --feature hedging  # walk-forward ridge prediction, scored out of sample; also `backtest ml`
+commodities-quant backtest hedging ZS ZC CL   # also: speculative, inventory (CL RB HO NG); --flip trades the opposite sign
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo
 commodities-quant vintages stocks.csv --as-of 2020-03-20  # a revised series as it was known that day; revision bias
@@ -362,7 +377,7 @@ curl -X POST http://127.0.0.1:8765/v1/options/price \
 ```
 
 GET `/v1/health`, `instruments`, `spreads`, `history/{root}`, `curves/{root}`, `continuous/{root}`, `carry/{root}`,
-`spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `sweep`, `validate`, `options/price`, `options/iv`,
+`spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `regime`, `ml`, `sweep`, `validate`, `options/price`, `options/iv`,
 `options/surface`, `risk`, `risk/tail`, `leadlag`, `cointegration`, `unitroot`, `deseasonalize`, `curve-seasonality`. Frames come back as records with ISO dates and `null` for NaN; errors are
 `{"error", "detail"}` with 400 / 404 (stored data absent) / 422 / 501 / 500. In Python, `create_app(settings)` returns
 the ASGI app (see [`06_http_api`](notebooks/06_http_api.ipynb)).

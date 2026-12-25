@@ -3,6 +3,54 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — Unreleased
+
+### Added
+
+- **Databento, a paid provider** (extra `databento`, `fetch ROOT --provider databento`, `services.fetch_paid`): settlements
+  of the CBOT, NYMEX and COMEX roots from June 2010. The price is asked first and nothing is bought above `max_usd`
+  (US$ 5 by default); `--dry-run` only asks. Files received are kept and never bought twice. Paid prices live in
+  `data/vendor/databento/`, chosen with `--source`, `COMMODITIES_QUANT_SOURCE` or `data_source`; the API does not serve
+  them. Not verified with a real key yet.
+- **Every parameter in `config.toml`**: tables `[parameters.<section>]` override the package's `parameters.toml` for the SDK,
+  the commands and the API alike (cost limit of paid downloads, signal windows, targets, costs, training windows, risk
+  settings, verdict thresholds, server port). An argument or option still wins. `commodities-quant parameters` shows the
+  values in force and their origin; `config.example.toml` lists them all.
+- **CFTC positioning, point in time** (`commodities_quant.public_data`, `fetch-data cot`, `services.fetch_public`,
+  `services.cot_frame`): the free Commitments of Traders report for every product with a `cftc` code, kept in
+  `data/exogenous/cot.parquet` with the first day each value could be used. The release calendar knows the holidays, the
+  two reports a week that started in December 2026, and the delays of 2013, 2018-19, 2023 and 2025. A revised value is
+  added, never overwritten.
+- **Weather and ENSO, point in time** (`fetch-data weather`, `fetch-data enso`, `commodities-quant weather GROUP`,
+  `services.weather_run`, `services.enso_frame`): daily temperature and rain from NASA POWER for groups of places in the
+  US and Brazil (`weather.toml`, `[weather.<group>]`), with degree days and the anomaly against earlier years; NOAA's
+  Oceanic Nino Index with its regime from the day it was confirmed. Free, no key.
+- **EIA inventories, point in time** (`fetch-data eia`, `commodities-quant inventories`, `services.inventory_run`): weekly US
+  stocks of crude, Cushing crude, gasoline, distillates and natural gas against the same week in the five years before,
+  and the backtest signal `inventory` for `CL RB HO NG`. Needs a free key in `EIA_API_KEY`; the key never reaches a
+  message, a log or a file. Built from the EIA documentation and not yet run with a real key.
+- **`commodities-quant keys`** lists which API keys are set, never their values; `sdk_quick_start.md` chapter 16 has the steps to
+  get and store them.
+- **Regimes and machine learning on stored data**: `services.regime_run` and `services.ml_run`, the commands `regime` and `ml`,
+  the routes `POST /v1/regime` and `POST /v1/ml`, and the backtest signal `ml`. The reports separate the rows a model was
+  fitted on from the rows that test it. `ridge_signal` takes other features (`extra`) and can predict up to the newest row
+  (`tail`). Notebook `18_regimes_and_ml.ipynb` (`make nb-18`).
+- **Backtest signals `hedging` and `speculative`**, and `flip` / `--flip` to trade any signal with the opposite sign (service,
+  command and API). Notebook `17_public_data.ipynb` (`make nb-17`).
+
+### Changed
+
+- `exogenous.cot_signal` counts weeks, not reports: with two reports a week the window keeps its length. Weekly histories
+  give the same numbers as before. A `release_date` column now decides when a report counts.
+
+### Fixed
+
+- **`backtest` with both `limit_pct` and `max_gross`**: the gross limit was applied before the limit lock, so an asset that
+  could not be sold pushed the book over the limit. The open assets now make room for it
+  (`execution.executable_positions`). Results change only when both options are given.
+- **Slippage (`slip_sigma`) in the first rows**: nothing was charged until the 60-row volatility existed. It now uses the
+  rows seen so far, from the 20th on. Costs rise a little on those rows.
+
 ## [1.1.2] — Unreleased
 
 ### Added

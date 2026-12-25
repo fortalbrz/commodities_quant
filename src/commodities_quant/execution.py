@@ -15,12 +15,15 @@ import pandas as pd
 
 from commodities_quant.errors import ConfigError
 from commodities_quant.panel import AssetPanel, carry_untraded
+from commodities_quant.signals._windows import per_asset
 from commodities_quant.signals.positions import rolling_sigma
 
 logger = logging.getLogger(__name__)
 
 MIN_REF_ROWS = 20
 LIMIT_TOL = 0.01
+#: Trading rows an asset needs before slippage is charged on the volatility seen so far.
+MIN_SLIP_ROWS = 20
 
 
 def _check_assets(names: set[str], panel: AssetPanel, what: str) -> None:
@@ -55,6 +58,18 @@ def _multiplier(
     return np.where(np.isfinite(mult), mult, 1.0)  # no reference or no volume yet: neutral
 
 
+def _slippage_sigma(panel: AssetPanel, window: int) -> np.ndarray:
+    """Trailing volatility of the unit pnl; until the window is full, that of the rows seen so far (0 before 20)."""
+    seen = per_asset(
+        panel.pnl, panel.traded, lambda u: pd.Series(u).expanding(min_periods=MIN_SLIP_ROWS).std().to_numpy()
+    )
+    sigma = rolling_sigma(panel, window).fillna(seen)
+    none = int((sigma.isna() & panel.traded).to_numpy().sum())
+    if none:
+        logger.info("execution_costs: %d traded row(s) have no volatility estimate yet: no slippage there", none)
+    return np.nan_to_num(sigma.to_numpy(), nan=0.0)
+
+
 def execution_costs(
     panel: AssetPanel,
     base: Mapping[str, float] | pd.DataFrame,
@@ -78,7 +93,7 @@ def execution_costs(
         clip: ``(low, high)`` bounds of the multiplier, ``0 < low <= high``.
         slip_sigma: Shortfall of trading at the close instead of the settlement, as a share of the trailing daily
             volatility of the unit pnl (>= 0).
-        sigma_window: Rows of the volatility estimate.
+        sigma_window: Rows of the volatility estimate; before it is full, the rows seen so far (at least 20) are used.
 
     Returns:
         Frame on the panel's index and columns (never NaN from the liquidity or slippage terms).
@@ -100,7 +115,7 @@ def execution_costs(
     if volume is not None:
         cost *= _multiplier(panel, volume, ref_volume, alpha, clip)
     if slip_sigma > 0:
-        cost += slip_sigma * np.nan_to_num(rolling_sigma(panel, sigma_window).to_numpy(), nan=0.0)
+        cost += slip_sigma * _slippage_sigma(panel, sigma_window)
     return pd.DataFrame(cost, index=panel.pnl.index, columns=cols)
 
 
@@ -148,6 +163,47 @@ def lock_positions(positions: pd.DataFrame, locked: pd.DataFrame, traded: pd.Dat
     if traded is not None:
         open_ &= traded.reindex(index=positions.index, columns=positions.columns).fillna(False).astype(bool)
     return carry_untraded(positions, open_)
+
+
+def executable_positions(
+    positions: pd.DataFrame, panel: AssetPanel, locked: pd.DataFrame, max_gross: float
+) -> pd.DataFrame:
+    """The book that can be traded when some markets are locked, inside a gross limit.
+
+    A locked or closed market keeps the position it has. The other assets take their targets, scaled down together so
+    that ``sum |position|`` fits in the room that is left. Limiting first and locking afterwards would let a locked
+    asset push the book over the limit.
+
+    Args:
+        positions: Target positions (multiples of capital in notional).
+        panel: The assets.
+        locked: Boolean frame from :func:`limit_locked` (missing = open).
+        max_gross: Largest ``sum |position|`` (> 0).
+
+    Returns:
+        A new frame on the panel, never above the limit: what is locked was inside it when it was traded. A NaN target
+        on an open row stays NaN (flat).
+
+    Raises:
+        ConfigError: If ``max_gross`` is not > 0.
+    """
+    if not max_gross > 0:
+        raise ConfigError(f"max_gross must be > 0, got {max_gross}")
+    target = positions.reindex(index=panel.pnl.index, columns=panel.pnl.columns).to_numpy(dtype=float)
+    shut = locked.reindex(index=panel.pnl.index, columns=panel.pnl.columns).fillna(False).to_numpy(dtype=bool)
+    traded = panel.traded.to_numpy(dtype=bool)
+    open_ = traded & ~shut
+    alive = np.cumsum(traded[::-1], axis=0)[::-1] > 0  # after its last traded row an asset is no exposure
+    out = np.full(target.shape, np.nan)
+    book = np.zeros(target.shape[1])
+    for t in range(len(target)):
+        want = np.where(open_[t], np.nan_to_num(target[t]), 0.0)
+        kept = np.where(open_[t], 0.0, book * alive[t])
+        fixed, asked = float(np.abs(kept).sum()), float(np.abs(want).sum())
+        scale = min(1.0, max(max_gross - fixed, 0.0) / asked) if asked > 0 else 1.0
+        book = want * scale + kept
+        out[t] = np.where(open_[t] & np.isnan(target[t]), np.nan, book)
+    return pd.DataFrame(out, index=panel.pnl.index, columns=panel.pnl.columns)
 
 
 def fx_adjust(

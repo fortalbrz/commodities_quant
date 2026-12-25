@@ -360,6 +360,7 @@ def backfill_files(
     out_path: str | Path,
     spec: ContractSpec,
     n_positions: int | None = None,
+    tolerance_bdays: int = DEFAULT_TOLERANCE_BDAYS,
 ) -> pd.DataFrame:
     """Read a parquet history, backfill it and write the long result as parquet (atomic, via ``save_frame``).
 
@@ -370,6 +371,7 @@ def backfill_files(
         out_path: Destination parquet file (parent folders are created).
         spec: The product, see :func:`backfill_history`.
         n_positions: Optional position cap, see :func:`backfill_history`.
+        tolerance_bdays: See :func:`backfill_history`.
 
     Returns:
         The backfilled frame (empty on failure).
@@ -383,7 +385,7 @@ def backfill_files(
     if history.empty:
         log.warning("backfill_files: no usable history in %s; nothing written", in_path)
         return _empty()
-    result = backfill_history(history, spec, n_positions=n_positions)
+    result = backfill_history(history, spec, n_positions=n_positions, tolerance_bdays=tolerance_bdays)
     if result.empty:
         log.warning("backfill_files: empty backfill for %s; nothing written", in_path)
         return _empty()

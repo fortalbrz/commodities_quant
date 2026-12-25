@@ -77,8 +77,28 @@ def test_slippage_is_k_sigma_and_point_in_time() -> None:
     cost = execution_costs(panel, base={"A": 0.0, "B": 0.0}, slip_sigma=0.1, sigma_window=60)
     sigma = rolling_sigma(panel, 60)
     np.testing.assert_allclose(cost["A"].iloc[100:], 0.1 * sigma["A"].iloc[100:])
-    assert cost["A"].iloc[:30].isna().sum() == 0  # warm-up rows cost the base only
-    assert (cost["A"].iloc[:30] == 0).all()
+    assert not cost["A"].isna().any()
+
+
+def test_slippage_starts_with_twenty_rows(caplog) -> None:
+    panel = _panel()
+    with caplog.at_level("INFO"):
+        cost = execution_costs(panel, base={"A": 1e-4, "B": 0.0}, slip_sigma=0.1, sigma_window=60)["A"]
+    pnl = panel.pnl["A"]
+    seen = pnl.expanding(min_periods=20).std()
+    first = int(np.flatnonzero(seen.notna())[0])
+    rolling = rolling_sigma(panel, 60)["A"]
+    start = int(np.flatnonzero(rolling.notna())[0])
+    assert first < start
+    assert (cost.iloc[:first] == 1e-4).all()  # too few rows for any estimate: the base only
+    np.testing.assert_allclose(cost.iloc[first:start], 1e-4 + 0.1 * seen.iloc[first:start])
+    np.testing.assert_allclose(cost.iloc[start:], 1e-4 + 0.1 * rolling.iloc[start:])
+    assert sum("no slippage" in r.message for r in caplog.records) == 1
+    later = panel.pnl.copy()
+    later.iloc[35:] *= 5.0
+    changed = type(panel)(later, panel.rolled, panel.traded, panel.kinds)
+    again = execution_costs(changed, base={"A": 1e-4, "B": 0.0}, slip_sigma=0.1, sigma_window=60)["A"]
+    np.testing.assert_allclose(again.iloc[:35], cost.iloc[:35])  # point in time
 
 
 def test_quoted_spread_frame_replaces_the_base() -> None:

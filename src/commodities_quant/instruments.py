@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 import tomllib
 from collections.abc import Mapping
 from importlib.resources import files
@@ -18,9 +19,13 @@ from typing import Any
 
 from commodities_quant.contracts import DEFAULT_ROLL, ContractSpec, ExpiryRule, Mirror, RollRule, parse_months
 from commodities_quant.errors import ConfigError, ContractError
+from commodities_quant.public_data import EIA_SERIES
 
 _REQUIRED = ("exchange", "calendar", "months", "expiry", "unit")
-_OPTIONAL = ("name", "currency", "symbols", "providers", "backfill", "position_prefix", "mirror", "roll", "roll_months")
+_OPTIONAL = (
+    "name", "currency", "symbols", "providers", "backfill", "position_prefix", "mirror", "roll", "roll_months", "cftc",
+    "inventory",
+)  # fmt: skip
 _RULE_KEYS = frozenset({"rule", "day", "n", "month_offset", "n_if_holiday"})
 _MIRROR_KEYS = frozenset({"root", "factor", "tick"})
 
@@ -78,6 +83,18 @@ def _roll(root: str, value: object) -> RollRule:
         raise ConfigError(f"{root}: roll: {exc}") from None
 
 
+def _cftc(root: str, value: object) -> str:
+    if not isinstance(value, str) or (value and not re.fullmatch(r"[0-9A-Z+]{6}", value)):
+        raise ConfigError(f"{root}: cftc must be a contract market code of six characters, got {value!r}")
+    return value
+
+
+def _inventory(root: str, value: object) -> str:
+    if value not in {"", *EIA_SERIES}:
+        raise ConfigError(f"{root}: inventory must be one of {', '.join(EIA_SERIES)}, got {value!r}")
+    return str(value)
+
+
 def _roll_months(root: str, value: object) -> tuple[int, ...]:
     if value is None:
         return ()
@@ -125,6 +142,8 @@ def _spec(root: str, table: Mapping[str, Any]) -> ContractSpec:
             position_prefix=_str(root, "position_prefix", table.get("position_prefix", root)),
             roll=_roll(root, table.get("roll")),
             roll_months=_roll_months(root, table.get("roll_months")),
+            cftc=_cftc(root, table.get("cftc", "")),
+            inventory=_inventory(root, table.get("inventory", "")),
         )
     except ConfigError as exc:
         message = str(exc)

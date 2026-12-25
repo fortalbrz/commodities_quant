@@ -15,6 +15,8 @@ environment to 3.12.
 - One `logger = logging.getLogger(__name__)` per module.
 - Tests: offline by default (fakes, `tmp_path`); real services behind `@pytest.mark.live`.
 - Every new env var / config key goes into `.env.example` / `config.example.toml` and `llms-full.txt`.
+- A new default goes into a section of `src/commodities_quant/parameters.toml` and, commented, into `config.example.toml`; the
+  service is decorated with `@configured("<section>")`. `tests/test_parameters.py` compares both files with the signatures.
 
 ## Adding a feature
 1. Brainstorm → `docs/superpowers/specs/…-design.md` → plan in `docs/superpowers/plans/`.
@@ -44,6 +46,8 @@ symbols = { yahoo = "{root}{month}{yy}.CBT" }
 providers = ["yahoo"]               # priority order
 roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }   # optional; default 5 sessions before expiry
 roll_months = "NX"                  # optional: months a rolled position holds (default: all listed)
+cftc = "039601"                     # optional: CFTC contract market code, for the COT signals
+inventory = "crude"                 # optional: EIA stock series (crude, cushing, gasoline, distillate, gas)
 ```
 
 Expiry rules: `business_days_before` (`day`, `n`, `month_offset`, `n_if_holiday`), `business_days_before_month_end`

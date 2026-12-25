@@ -8,6 +8,7 @@ from commodities_quant.errors import (
     ContractError,
     DataNotFoundError,
     DependencyError,
+    LicenseError,
     UnitError,
 )
 
@@ -18,6 +19,7 @@ __all__ = [
     "ContractError",
     "DataNotFoundError",
     "DependencyError",
+    "LicenseError",
     "UnitError",
     "array_module",
     "gpu_available",
