@@ -35,6 +35,7 @@ How to read it:
 13. [Seasonality of series and of curves](#13-seasonality-of-series-and-of-curves)
 14. [Data infrastructure: revisions and survivorship](#14-data-infrastructure-revisions-and-survivorship)
 15. [Command line and HTTP API map](#15-command-line-and-http-api-map)
+16. [Keys and accounts](#16-keys-and-accounts)
 
 ## 1. Setup
 
@@ -307,6 +308,11 @@ print(services.enso_frame(settings).tail(3))  # regime: +1 El Nino, -1 La Nina, 
 ![Rain in the Brazilian soybean belt](docs/img/public_br_soy_rain.png)
 
 *Thirty-day rain against the ten years before (seed data; notebook 17).*
+
+**Stocks, downloaded.** `fetch-data eia` stores the weekly US stocks of crude, gasoline, distillates and natural gas. It needs a
+free key ([chapter 16](#16-keys-and-accounts)). `services.inventory_run(settings)` and `commodities-quant inventories` compare each
+week with the same week in the five years before; the backtest signal `inventory` is
+$-(x_t-\bar x_t)/\bar x_t$ with $\bar x_t$ that mean, so low stocks give a long position in `CL`, `RB`, `HO` and `NG`.
 
 On the command line the same factors are backtest signals: `commodities-quant backtest trend ZS ZM CL`.
 
@@ -805,6 +811,8 @@ Every service has a command; most have a route. The CLI prints boxed tables on a
 | `tail_risk_run` | `tail-risk` | POST `/v1/risk/tail` |
 | `fetch_public`, `cot_frame` | `fetch-data` | (none: it downloads) |
 | `weather_run`, `enso_frame` | `weather` | (none) |
+| `inventory_run` | `inventories` | (none) |
+| `key_status` | `keys` | (none) |
 | `vintage_run` | `vintages` | (none: it reads files) |
 | `universe_run` | `universe` | (none: it reads files) |
 | `leadlag_run` | `leadlag` | POST `/v1/leadlag` |
@@ -817,3 +825,49 @@ Every service has a command; most have a route. The CLI prints boxed tables on a
 returns the ASGI app (see notebook 06). Library-only features (portfolio, execution inputs other than the backtest
 flags, option models other than the price route, risk models, factor signals beyond the backtest) are used as in the
 sections above.
+
+## 16. Keys and accounts
+
+Most data needs no key: Yahoo and B3 prices, CFTC positioning, NASA weather and the NOAA index. One free source needs one:
+
+| Variable | For | Cost |
+|---|---|---|
+| `EIA_API_KEY` | `fetch-data eia`: US oil and gas stocks | free |
+
+**Get the EIA key**
+
+1. Open <https://www.eia.gov/opendata/register.php>.
+2. Fill in your name and e-mail, accept the terms and send the form.
+3. EIA sends the key by e-mail, a line of about 40 letters and digits. If it is not there after a few minutes, look in the
+   spam folder.
+
+**Store a key.** Keys are read from environment variables only, never from `config.toml`, and the package does not load
+`.env` files. The commands below ask for the key, so it does not stay in the history of the terminal. Never commit a
+key, send it in a chat or put it in a notebook.
+
+Windows (PowerShell), for your user, from the next terminal on:
+
+```powershell
+[Environment]::SetEnvironmentVariable("EIA_API_KEY", (Read-Host "EIA key"), "User")
+```
+
+Without a terminal: Start menu, "Edit environment variables for your account", New, name `EIA_API_KEY`.
+
+Linux and macOS, for the current terminal:
+
+```bash
+read -rs EIA_API_KEY && export EIA_API_KEY
+```
+
+To keep it, add `export EIA_API_KEY=...` to `~/.profile` with an editor and run `chmod 600 ~/.profile`.
+
+**Check.** Open a new terminal. `keys` says `set` or `missing` and never shows the value:
+
+```bash
+commodities-quant keys
+commodities-quant fetch-data eia
+commodities-quant inventories
+```
+
+`HTTP 403` means that EIA refused the key: copy it again, without spaces. To replace a leaked key, register again and store
+the new one.

@@ -34,7 +34,8 @@ change-point), machine learning with purged cross-validation.
 
 **Not done:** regime detection (HMM, change-point) and the ML signals are library-only (no service, CLI or API). The
 COT is fetched since 1.2.0 (`fetch-data cot`, signals `hedging` and `speculative`); temperature, rain and
-ENSO too (`fetch-data weather`, `fetch-data enso`). EIA and WASDE data enter as files you supply.
+ENSO too (`fetch-data weather`, `fetch-data enso`), and EIA stocks (`fetch-data eia`, free key). WASDE data enter as files you
+supply: the USDA page refuses automated access.
 
 ## 3. Portfolio construction — done in 1.1.2 (`commodities_quant.portfolio`, `backtest --sizing / --buffer / --max-gross`)
 

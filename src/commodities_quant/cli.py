@@ -218,7 +218,7 @@ def fetch_data(
     end: Annotated[str | None, typer.Option(help="Last observation (default: today).")] = None,
     config: Config = None,
 ) -> None:
-    """Download free public data (CFTC positioning, weather, ENSO) and keep every published value."""
+    """Download free public data (CFTC positioning, weather, ENSO, EIA stocks) and keep every published value."""
     settings = _settings(config)
     first, last = _parse_date(start, "--start"), _parse_date(end, "--end")
     try:
@@ -265,6 +265,30 @@ def weather_command(
         _ui.problem(str(exc))
         raise typer.Exit(1) from None
     _ui.show(_ui.table(shown.tail(rows), title=title))
+
+
+@app.command(rich_help_panel=DATA)
+def inventories(
+    years: Annotated[int, typer.Option(help="Earlier years compared.")] = 5,
+    config: Config = None,
+) -> None:
+    """Show US stocks of crude, products and gas against the same week in earlier years, from the stored data."""
+    try:
+        run = services.inventory_run(_settings(config), years)
+    except ConfigError as exc:
+        _fail(str(exc))
+    except DataNotFoundError as exc:
+        _ui.problem(str(exc))
+        raise typer.Exit(1) from None
+    table = run.table.drop(columns="series").round({"level": 0, "change": 0, "anomaly": 0, "anomaly_pct": 1})
+    table = table.assign(**{c: table[c].dt.date for c in ("week", "available")})
+    _ui.show(_ui.table(table, title=f"US stocks; anomaly against the same week in the {years} years before"))
+
+
+@app.command(rich_help_panel=DATA)
+def keys() -> None:
+    """Show which API keys are set in the environment (never their values) and where to get them."""
+    _ui.show(_ui.table(services.key_status(), title="API keys"))
 
 
 @app.command(rich_help_panel=DATA)
@@ -453,7 +477,7 @@ def backtest_command(
     assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names.")],
     lookback: Annotated[
         int | None,
-        typer.Option(help="Window (default: momentum, skewness, idio_vol 252; value 1260; carry 1; COT 156 weeks)."),
+        typer.Option(help="Window (default: 252; value 1260; carry 1; COT 156 weeks; inventory 5 years)."),
     ] = None,
     skip: Annotated[int, typer.Option(help="Momentum: most recent rows left out.")] = 21,
     target: Annotated[float, typer.Option(help="Annual volatility per asset.")] = 0.10,

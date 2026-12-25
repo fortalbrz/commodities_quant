@@ -20,7 +20,7 @@ Walkthroughs:
 notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
 notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb,
-notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures), notebooks/12_portfolio.ipynb (7), notebooks/13_execution.ipynb (6), notebooks/14_option_models.ipynb (6), notebooks/15_risk_models.ipynb (6), notebooks/16_infrastructure.ipynb (6), notebooks/17_public_data.ipynb (6).
+notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures), notebooks/12_portfolio.ipynb (7), notebooks/13_execution.ipynb (6), notebooks/14_option_models.ipynb (6), notebooks/15_risk_models.ipynb (6), notebooks/16_infrastructure.ipynb (6), notebooks/17_public_data.ipynb (7).
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.12
 </summary>
 
@@ -64,6 +64,7 @@ ContractSpec (frozen): root, name, exchange, calendar ("us" | "b3" | "weekdays")
   position_prefix (default root; ZS uses "SB"), mirror: Mirror | None, roll: RollRule = DEFAULT_ROLL,
   roll_months: tuple[int] = () (subset of months held by a rolled position; empty = all listed months).
   cftc: str = "" (CFTC contract market code, e.g. ZS "005602"; the product joins the COT download).
+  inventory: str = "" (its EIA stock series: crude | cushing | gasoline | distillate | gas).
   .roll_cycle -> roll_months or months   .roll_date(code) -> date (the position leaves `code` at that close)
   .maturity(code) -> date   .expiry(year, month) -> date   .code(year, month) -> str   .contract(code) -> ContractId
   .symbol(provider, code) -> str   .parse_symbol(provider, symbol) -> code | None   .is_session(day) -> bool
@@ -412,6 +413,9 @@ fetch_cot(codes, start, end, client) -> PublicFetch(frame: series "<code>:<field
 cot_release_dates(reports) -> 3 federal business days after the report date, 2 from 2026-12-14, COT_LATE for announced delays
 fetch_weather(lat, lon, start, end, client) -> series "<lat>,<lon>:<tmax|tmin|rain>" (NASA POWER, C and mm, from 1981), usable day + 3
 fetch_oni(client) -> series "oni"; observed = last day of the 3-month season, usable on the 10th of the next month
+EIA_SERIES {crude, cushing, gasoline, distillate, gas: EiaSeries(code, title, unit, report)}
+eia_release_dates(weeks, report="petroleum"|"gas") -> third federal business day from Monday / Tuesday; EIA_LATE for announced delays
+fetch_eia(names, start, end, client, key) -> one series per name, usable the day after its release; failed series in errors; no message or log holds the key
 merge_vintages(stored | None, new, today) -> (store, added, revised)   a changed value is a new row usable from today + 1;
   store columns: series, observed, vintage, value, reconstructed (published over 14 days before its download)
 cot_table(store) -> frame for cot_signal (report_date, code, market, ..., release_date), first published values
@@ -582,12 +586,13 @@ services.instruments_table(settings), services.spreads_table(settings) -> DataFr
 services.asset_frames(settings, assets, depth=1) -> AssetFrames(frames, yields, spread_names, skipped)
 services.backtest_run(settings, signal, assets, lookback=None, skip=21, target=0.10, vol_window=60, cost_bps=2.0,
   by="month", min_years=3, depth=1) -> BacktestRun(result | None, stats | None, assets, skipped)
-  also flip=False (opposite sign); signals hedging / speculative read the stored COT (lookback = weeks, default 156; DataNotFoundError
+  also flip=False (opposite sign); signals hedging / speculative read the stored COT (lookback = weeks, default 156; inventory = the stored EIA stocks, lookback = years, default 5; DataNotFoundError
   without `fetch-data cot`, ConfigError when no asset has a cftc code; spreads get no score)
-services.fetch_public(settings, source ("cot" | "weather" | "enso"), start=None, end=None, client=None, today=None) -> PublicRun(source, path, start, end, added,
+services.fetch_public(settings, source ("cot" | "weather" | "enso" | "eia"), start=None, end=None, client=None, today=None) -> PublicRun(source, path, start, end, added,
   revised, last, errors)   merges into <data_dir>/exogenous/<source>.parquet; what failed is left unchanged (weather: per place)
 services.weather_run(settings, group, window=30, years=10) -> WeatherRun(group, frame (tmax, tmin, rain, hdd, cdd, *_anomaly, available),
-  window, years), first stored values;  services.enso_frame(settings) -> season_end, oni, available, regime
+  window, years), first stored values;  services.inventory_run(settings, years=5) -> InventoryRun(table (series, title, unit, week, level,
+  change, anomaly, anomaly_pct, available), history, years);  services.key_status() -> variable, status (set | missing), use;  services.enso_frame(settings) -> season_end, oni, available, regime
 services.public_store(settings, source) -> stored vintages;  services.cot_frame(settings) -> cot_table of the store
 services.sweep_run(settings, assets, lookbacks, skips, vol_windows, target=0.10, cost_bps=2.0, device=None, depth=1)
   -> SweepRun(table, assets, skipped)
@@ -692,11 +697,13 @@ commodities-quant seasonal TARGET [--by month|week|dayofyear] [--depth 1] [--con
   TARGET = a spread name (its pnl) or a root (front continuous log returns); prints the profile
 commodities-quant backtest SIGNAL ASSET... [--lookback N] [--skip 21] [--target 0.10] [--vol-window 60] [--cost-bps 2]
   [--by month] [--min-years 3] [--depth 1] [--config F] [--output F]   -> backtest_path(SIGNAL); prints the statistics
-  SIGNAL = momentum | carry | value | seasonal | skewness | idio_vol | trend | hedging | speculative; --flip = opposite sign (skewness / idio_vol: cs_rank positions; trend:
+  SIGNAL = momentum | carry | value | seasonal | skewness | idio_vol | trend | hedging | speculative | inventory; --flip = opposite sign (skewness / idio_vol: cs_rank positions; trend:
   vol_target(forecast / 10); the others vol_target(ts_sign(score))); ASSET = roots and/or spread names; positions = vol_target(ts_sign(score));
   roots cost --cost-bps of notional per unit traded, spreads 0. An asset without data is skipped (1 if none has data).
 commodities-quant weather GROUP|enso [--window 30] [--years 10] [--rows 10] [--config F]   from the stored data (1 when nothing is stored)
-commodities-quant fetch-data cot|weather|enso [--start D] [--end D] [--config F]   free public data into data/exogenous/ (default: from shortly before the
+commodities-quant inventories [--years 5] [--config F]   US stocks against the same week in earlier years
+commodities-quant keys   which API keys are set (never the values)
+commodities-quant fetch-data cot|weather|enso|eia [--start D] [--end D] [--config F]   free public data into data/exogenous/ (default: from shortly before the
   last stored date, or everything); 1 when a download fails (what failed is left unchanged)
 commodities-quant sweep momentum ASSET... [--lookbacks 63,126,252] [--skips 21] [--vol-windows 60] [--target 0.10]
   [--cost-bps 2] [--device cpu|gpu|auto] [--depth 1] [--config F] [--output F]   -> backtest_path("momentum_sweep");
@@ -739,6 +746,7 @@ Env vars (.env.example):
   COMMODITIES_QUANT_DEVICE = auto | cpu | gpu   compute device; overrides config.toml `device`; default auto
   COMMODITIES_QUANT_CONFIG = path               config file when no --config / path argument is given
   COMMODITIES_QUANT_HOME = path                 default data_dir is $COMMODITIES_QUANT_HOME/data (else ./data)
+  EIA_API_KEY = key                             free EIA key, read only from the environment (fetch-data eia); never logged or stored
 Config file (config.toml, template config.example.toml): keys data_dir, device, [providers.<name>] (constructor
   options), [instruments.<ROOT>] (add a product or override keys of a built-in one), [spreads.<name>] (add a spread
   or override keys of a built-in one). Search order: argument >

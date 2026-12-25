@@ -53,13 +53,18 @@ from commodities_quant.performance import PerformanceStats, performance
 from commodities_quant.portfolio import WEIGHTS, apply_limits, buffer as no_trade_band, portfolio_positions
 from commodities_quant.public_services import (  # ruff: ignore[unused-import] - part of this module's API
     COT_SIGNALS,
+    INVENTORY_SIGNAL,
     PUBLIC_SOURCES,
+    InventoryRun,
     PublicRun,
     WeatherRun,
     cot_frame,
     cot_score,
     enso_frame,
     fetch_public,
+    inventory_run,
+    inventory_score,
+    key_status,
     public_store,
     weather_run,
 )
@@ -404,10 +409,11 @@ def seasonal(
 
 # --- backtests and sweeps --------------------------------------------------------------------------------------------
 
-SIGNALS = ("momentum", "carry", "value", "seasonal", "skewness", "idio_vol", "trend", *COT_SIGNALS)
+SIGNALS = ("momentum", "carry", "value", "seasonal", "skewness", "idio_vol", "trend", *COT_SIGNALS, INVENTORY_SIGNAL)
 #: Panel-only factors, positioned by :func:`factor_positions` instead of a sign.
 FACTORS = ("skewness", "idio_vol", "trend")
-#: Default window per signal (rows; weeks for the COT signals); seasonal and trend (fixed EWMAC speeds) have none.
+#: Default window per signal (rows; weeks for the COT signals, years for inventory); seasonal and trend (fixed EWMAC
+#: speeds) have none.
 DEFAULT_LOOKBACK = {
     "momentum": 252,
     "value": 1260,
@@ -418,6 +424,7 @@ DEFAULT_LOOKBACK = {
     "trend": 0,
     "hedging": 156,
     "speculative": 156,
+    "inventory": 5,
 }
 
 
@@ -616,7 +623,8 @@ def backtest_run(
     Args:
         settings: Configuration.
         signal: One of :data:`SIGNALS` (``trend`` is the Carver EWMAC ensemble forecast; ``idio_vol`` needs two roots;
-            ``hedging`` and ``speculative`` are the COT pressures and need ``fetch-data cot``).
+            ``hedging`` and ``speculative`` are the COT pressures and need ``fetch-data cot``; ``inventory`` is long
+            when US stocks are low for the season and needs ``fetch-data eia``).
         assets: Roots and/or spread names.
         lookback: Signal window (default: :data:`DEFAULT_LOOKBACK`).
         skip: Momentum: most recent rows left out.
@@ -658,6 +666,8 @@ def backtest_run(
     score = None
     if name in COT_SIGNALS:
         score = cot_score(settings, panel, name, window)
+    elif name == INVENTORY_SIGNAL:
+        score = inventory_score(settings, panel, window)
     elif name not in FACTORS:
         score = _score(name, panel, data.yields, window, skip, by, min_years)
     if sizing != "per_asset":

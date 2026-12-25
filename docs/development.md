@@ -45,6 +45,7 @@ providers = ["yahoo"]               # priority order
 roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }   # optional; default 5 sessions before expiry
 roll_months = "NX"                  # optional: months a rolled position holds (default: all listed)
 cftc = "039601"                     # optional: CFTC contract market code, for the COT signals
+inventory = "crude"                 # optional: EIA stock series (crude, cushing, gasoline, distillate, gas)
 ```
 
 Expiry rules: `business_days_before` (`day`, `n`, `month_offset`, `n_if_holiday`), `business_days_before_month_end`

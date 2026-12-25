@@ -16,6 +16,12 @@ All notable changes to this project are documented here. The format follows
   `services.weather_run`, `services.enso_frame`): daily temperature and rain from NASA POWER for groups of places in the
   US and Brazil (`weather.toml`, `[weather.<group>]`), with degree days and the anomaly against earlier years; NOAA's
   Oceanic Nino Index with its regime from the day it was confirmed. Free, no key.
+- **EIA inventories, point in time** (`fetch-data eia`, `commodities-quant inventories`, `services.inventory_run`): weekly US
+  stocks of crude, Cushing crude, gasoline, distillates and natural gas against the same week in the five years before,
+  and the backtest signal `inventory` for `CL RB HO NG`. Needs a free key in `EIA_API_KEY`; the key never reaches a
+  message, a log or a file. Built from the EIA documentation and not yet run with a real key.
+- **`commodities-quant keys`** lists which API keys are set, never their values; `sdk_quick_start.md` chapter 16 has the steps to
+  get and store them.
 - **Backtest signals `hedging` and `speculative`**, and `flip` / `--flip` to trade any signal with the opposite sign (service,
   command and API). Notebook `17_public_data.ipynb` (`make nb-17`).
 
