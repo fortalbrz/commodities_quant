@@ -276,6 +276,7 @@ class ContractSpec:
         roll_months: Months held by continuous series and carry (a subset of ``months``); empty means ``months``.
         cftc: CFTC contract market code of the Commitments of Traders report (empty: not covered).
         inventory: Name of its EIA stock series, see ``public_data.EIA_SERIES`` (empty: none).
+        contract_size: Size of one contract in the quantity of :attr:`unit` (0: unknown).
     """
 
     root: str
@@ -295,6 +296,7 @@ class ContractSpec:
     roll_months: tuple[int, ...] = ()
     cftc: str = ""
     inventory: str = ""
+    contract_size: float = 0.0
 
     def __post_init__(self) -> None:
         """Validate and normalise the fields.

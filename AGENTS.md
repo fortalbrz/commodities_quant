@@ -54,7 +54,7 @@ config already enforces.
 src/commodities_quant/   the package (absolute imports only); instruments.toml = built-in product metadata
 tests/                  offline tests; live tests use the `live` marker (opt-in)
 notebooks/              executed notebooks; generators in notebooks/_build/ (`make notebooks`)
-data/                   seed curves, backfills and public data (committed); vendor/, cache/, drop/ are git-ignored
+data/                   seed curves, backfills and public data (committed); vendor/, paper/, cache/, drop/ are git-ignored
 docs/                   vision, architecture, roadmap, development, future_features, img/ (figures), superpowers/{specs,plans}
 sdk_quick_start.md      every service with theory, code and figures; its python blocks are executed by tests/test_sdk_quick_start.py
 scripts/                benchmarks and export_doc_figures.py (renders notebook figures to docs/img/)

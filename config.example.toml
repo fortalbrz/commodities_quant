@@ -236,6 +236,18 @@
 # backtest_window = 250      # returns of each rolling VaR
 # refit = 63                 # returns between refits
 #
+# --- Paper accounts ----------------------------------------------------------------------------------------------
+# [parameters.paper]                    # money and limits of a new paper account
+# capital = 1_000_000.0      # US$
+# max_gross = 2.0            # largest sum of absolute notionals, multiple of equity
+# max_product = 0.40         # largest notional of one root, fraction of equity
+# max_drawdown = 0.20        # fall from the peak equity after which no order adds risk
+# fill = "next"              # next | close: settlement of the next session, or of the deciding day
+# cost_bps = 2.0             # cost of a trade, bp of its notional
+# slip_bps = 1.0             # slippage of a trade, bp of its notional
+# fractional = false         # allow fractions of a contract
+# limit_pct = "none"         # daily price limit as a return: orders wait on such a day
+#
 # --- Server ------------------------------------------------------------------------------------------------------
 # [parameters.serve]
 # port = 8765                # on 127.0.0.1

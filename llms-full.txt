@@ -20,7 +20,7 @@ Walkthroughs:
 notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
 notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb,
-notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures), notebooks/12_portfolio.ipynb (7), notebooks/13_execution.ipynb (6), notebooks/14_option_models.ipynb (6), notebooks/15_risk_models.ipynb (6), notebooks/16_infrastructure.ipynb (6), notebooks/17_public_data.ipynb (7), notebooks/18_regimes_and_ml.ipynb (4).
+notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures), notebooks/12_portfolio.ipynb (7), notebooks/13_execution.ipynb (6), notebooks/14_option_models.ipynb (6), notebooks/15_risk_models.ipynb (6), notebooks/16_infrastructure.ipynb (6), notebooks/17_public_data.ipynb (7), notebooks/18_regimes_and_ml.ipynb (4), notebooks/19_paper.ipynb (5).
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.12
 </summary>
 
@@ -588,6 +588,21 @@ services.backtest_run(settings, signal, assets, lookback=None, skip=21, target=0
   by="month", min_years=3, depth=1) -> BacktestRun(result | None, stats | None, assets, skipped)
   also flip=False (opposite sign); signals hedging / speculative read the stored COT (lookback = weeks, default 156; inventory = the stored EIA stocks, lookback = years, default 5; DataNotFoundError
   without `fetch-data cot`, ConfigError when no asset has a cftc code; spreads get no score)
+services.signal_positions(settings, signal, assets, lookback=None, skip=21, target=0.10, vol_window=60, by="month", min_years=3, depth=1,
+  sizing="per_asset", cov_window=252, buffer=0.0, flip=False) -> (positions | None, AssetPanel | None, AssetFrames): targets decided at each
+  close, before limits and costs (backtest_run and paper accounts use it)
+services.paper_init(settings, account, signal, roots, start=None, options=None, capital=1e6, max_gross=2.0, max_product=0.40,
+  max_drawdown=0.20, fill="next", cost_bps=2.0, slip_bps=1.0, fractional=False, limit_pct=None, today=None) -> PaperAccount(name, signal, roots,
+  rules: PaperRules, limit_pct, parameters, created, start, state: PaperState, through, resumes). Defaults: [parameters.paper]. Freezes the
+  sections backtest (signal keys), lookback, trend, model_window, public_data. options: those signal keys + lookback. USD roots with a
+  contract_size only; no spreads. ConfigError otherwise. Files: <data_dir>/paper/<account>/account.json + orders|fills|positions|equity.parquet
+services.paper_run(settings, account, end=None) -> PaperRun(account, days, fills, waiting {root: last day}, saved, silent). Idempotent; stops at
+  the last day every root has.   services.paper_account(settings, account) -> PaperAccount
+services.paper_status(settings, account) -> PaperStatus(account, ledgers {orders, fills, positions, equity}, stats: PerformanceStats | None)
+services.paper_resume(settings, account) -> PaperAccount: lifts the drawdown stop, peak = equity
+paper.simulate(state: PaperState, days, markets: {root: Market(prices, held, multiplier)}, targets, rules: PaperRules, locked=None) -> PaperBook(state,
+  orders, fills, positions, equity). Day t: mark, stop check, fill yesterday's orders, decide on equity of t, order for t+1 (fill="close": at t).
+  Stop: orders only reduce; a roll keeps the size; both sides of a roll fill together or wait.
 services.regime_run(settings, asset, n_states=2, fit_rows=None, k=0.5, h=5.0, depth=1) -> RegimeRun(asset, result: RegimeResult, shifts
   (cusum frame), states (mean, volatility a year, expected_days, in_sample, out_of_sample shares), fit_rows, as_of, note)
 services.ml_run(settings, assets, features=None (carry | hedging | speculative | inventory), horizon=5, train_rows=None, step=63,
@@ -714,6 +729,9 @@ commodities-quant backtest SIGNAL ASSET... [--lookback N] [--skip 21] [--target 
   roots cost --cost-bps of notional per unit traded, spreads 0. An asset without data is skipped (1 if none has data).
 commodities-quant weather GROUP|enso [--window 30] [--years 10] [--rows 10] [--config F]   from the stored data (1 when nothing is stored)
 commodities-quant regime ASSET [--states 2] [--fit-rows N] [--depth 1] [--config F]   HMM states and CUSUM shifts (1 when the history is too short)
+commodities-quant paper init ACCOUNT SIGNAL ROOT... [--start D] [--lookback N] [--target X] [--sizing S] [--buffer X] [--flip] [--capital X]
+  [--max-gross 2] [--max-product 0.4] [--max-drawdown 0.2] [--fill next|close] [--cost-bps 2] [--slip-bps 1] [--fractional] [--limit-pct X] [--config F]
+commodities-quant paper run ACCOUNT [--end D] | paper status ACCOUNT | paper orders ACCOUNT | paper resume ACCOUNT   [--config F]
 commodities-quant ml ASSET... [--feature F]... [--horizon 5] [--train-rows N] [--step 63] [--alpha 10] [--depth 1] [--config F]
 commodities-quant inventories [--years 5] [--config F]   US stocks against the same week in earlier years
 commodities-quant [--source free|databento] COMMAND ...   price store of any command

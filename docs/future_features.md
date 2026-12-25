@@ -84,7 +84,7 @@ binomial tree by several percent on long, high-carry options (documented).
 
 - Paid providers: Databento done in 1.2.0 (`fetch --provider databento`), not verified with a real key yet.
 - Point-in-time handling of revised fundamentals.
-- Paper and live trading with an order layer.
+- Paper trading: done in 1.2.0 (`paper`). Real orders need a broker and are not planned.
 - A survivorship-aware universe; seed data longer than the current 1-2 years.
 
 **Done:** vintage tables and the survivorship-aware universe (`commodities_quant.vintages`, `commodities_quant.universe`,
@@ -97,7 +97,7 @@ Everything left needs a decision or a resource only the author has:
 
 - **Databento, first live run:** needs the author's key. Open until then: the price unit of each root, the settlement flags
   before November 2015, and whether ICE US (`KC`, `SB`) has settlements there.
-- **Paper and live trading with an order layer:** needs the risk and broker decisions.
+- **Paper accounts:** spreads, products priced in reais (they need an FX series) and dated exchange limits are not covered.
 - **Seed data longer than 1-2 years:** Databento gives it from 2010 for private use; the committed seed stays short.
 - **Version label:** 1.1.2 was applied literally (the earlier releases were 0.1.0 and 0.1.1); if 0.1.2 was meant, it is
   a one-line change per file.

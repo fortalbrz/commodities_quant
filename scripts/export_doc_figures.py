@@ -52,6 +52,7 @@ FIGURES = {
     "public_cot_shutdown": ("17_public_data", 2),
     "public_br_soy_rain": ("17_public_data", 4),
     "models_regime_out_of_sample": ("18_regimes_and_ml", 0),
+    "paper_frictions": ("19_paper", 1),
 }
 
 

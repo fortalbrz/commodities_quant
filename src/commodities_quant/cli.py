@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 _SOURCE: ContextVar[str | None] = ContextVar("source", default=None)
 
 #: Command -> section of the parameters, where the names differ.
-_SECTIONS = {"curve-season": "curve_season", "tail-risk": "tail_risk"}
+_SECTIONS = {"curve-season": "curve_season", "tail-risk": "tail_risk", "init": "paper"}
 
 
 class _Command(TyperCommand):
@@ -1358,6 +1358,152 @@ def serve_command(
             return
         _ui.problem(f"could not serve on {api.HOST}:{port} (port in use? see the log)")
         raise typer.Exit(1) from None
+
+
+# --- paper accounts ---------------------------------------------------------------------------------------------------
+
+paper = _App(help="Paper accounts: follow a backtest signal with whole contracts, limits and costs. No real orders.")
+app.add_typer(paper, name="paper", rich_help_panel=RESEARCH)
+
+Account = Annotated[str, typer.Argument(help="Account name.")]
+
+
+def _paper(call: Callable[[], Any]) -> Any:
+    """Run a paper service; missing data exits with 1, a bad argument or account with 2."""
+    try:
+        return call()
+    except DataNotFoundError as exc:
+        _ui.problem(str(exc))
+        raise typer.Exit(1) from None
+    except (ConfigError, ContractError) as exc:
+        _fail(str(exc))
+
+
+@paper.command("init")
+def paper_init_command(
+    account: Account,
+    signal: Annotated[str, typer.Argument(help=" | ".join(SIGNALS))],
+    roots: Annotated[list[str], typer.Argument(help="Roots to trade (no spreads).")],
+    start: Annotated[str | None, typer.Option(help="First deciding day (default: the last stored day).")] = None,
+    lookback: Annotated[int | None, typer.Option(help="Signal window (default: [parameters.lookback]).")] = None,
+    target: Annotated[float | None, typer.Option(help="Annual volatility (default: [parameters.backtest]).")] = None,
+    sizing: Annotated[str | None, typer.Option(help="Sizing (default: [parameters.backtest]).")] = None,
+    buffer: Annotated[float | None, typer.Option(help="No-trade band (default: [parameters.backtest]).")] = None,
+    flip: Annotated[bool | None, typer.Option("--flip/--no-flip", help="Trade the opposite sign.")] = None,
+    capital: Annotated[float, typer.Option(help="Starting equity, US$.")] = 1_000_000.0,
+    max_gross: Annotated[float, typer.Option(help="Largest sum of notionals, multiple of equity.")] = 2.0,
+    max_product: Annotated[float, typer.Option(help="Largest notional of one root, fraction of equity.")] = 0.40,
+    max_drawdown: Annotated[float, typer.Option(help="Fall from the peak after which no order adds risk.")] = 0.20,
+    fill: Annotated[str, typer.Option(help="next | close: the settlement that fills an order.")] = "next",
+    cost_bps: Annotated[float, typer.Option(help="Cost, bp of the notional traded.")] = 2.0,
+    slip_bps: Annotated[float, typer.Option(help="Slippage, bp of the notional traded.")] = 1.0,
+    fractional: Annotated[bool, typer.Option("--fractional/--whole", help="Allow fractions of a contract.")] = False,
+    limit_pct: Annotated[float | None, typer.Option(help="Daily price limit (return): orders wait.")] = None,
+    config: Config = None,
+) -> None:
+    """Open an account. Its signal, roots and every parameter are frozen, those of config.toml included."""
+    given = {"lookback": lookback, "target": target, "sizing": sizing, "buffer": buffer, "flip": flip}
+    settings = _settings(config)
+    opened = _paper(
+        lambda: services.paper_init(
+            settings, account, signal, roots, _parse_date(start, "--start"),
+            {k: v for k, v in given.items() if v is not None}, capital, max_gross, max_product, max_drawdown, fill,
+            cost_bps, slip_bps, fractional, limit_pct, _today(),
+        )
+    )  # fmt: skip
+    _ui.ok(
+        f"opened {opened.name}: {opened.signal} on {', '.join(opened.roots)}, US$ {opened.rules.capital:,.0f}, "
+        f"from {opened.start}"
+    )
+
+
+@paper.command("run")
+def paper_run_command(
+    account: Account,
+    end: Annotated[str | None, typer.Option(help="Last day (default: the last day every root has).")] = None,
+    config: Config = None,
+) -> None:
+    """Add the stored sessions the account has not seen, in order. Safe to run again."""
+    settings = _settings(config)
+    run = _paper(lambda: services.paper_run(settings, account, _parse_date(end, "--end")))
+    for root, last in run.waiting.items():
+        _ui.warn(f"{root}: last stored day is {last}; the account waits for it (fetch {root})")
+    if not run.saved:
+        _ui.problem(f"could not save {run.account.name} (see the log); nothing changed")
+        raise typer.Exit(1)
+    if not run.days:
+        _ui.ok(f"{run.account.name}: up to date ({run.account.through or 'no day yet'})")
+        return
+    if len(run.fills):
+        _ui.show(_ui.table(run.fills, title="Fills", floatfmt="{:,.2f}"))
+    state = run.account.state
+    _ui.ok(
+        f"{run.account.name}: {run.days} day(s) to {run.account.through}, equity US$ {state.equity:,.0f}, "
+        f"{len(state.orders)} order(s) for the next session"
+    )
+    if run.silent:
+        _ui.warn(f"the signal has no value for {', '.join(run.silent)} on {run.account.through} (too little history?)")
+    _halted(run.account)
+
+
+def _halted(account: services.PaperAccount) -> None:
+    if account.state.halted:
+        limit = account.rules.max_drawdown
+        _ui.warn(f"stopped: the drawdown passed {limit:.0%}; orders only reduce positions until `paper resume`")
+
+
+@paper.command("status")
+def paper_status_command(account: Account, config: Config = None) -> None:
+    """Equity, limits, positions and performance of an account."""
+    settings = _settings(config)
+    status = _paper(lambda: services.paper_status(settings, account))
+    now = status.account
+    rows: dict[str, Any] = {
+        "signal": now.signal,
+        "roots": ", ".join(now.roots),
+        "through": now.through,
+        "equity": f"{now.state.equity:,.2f}",
+        "capital": f"{now.rules.capital:,.2f}",
+        "drawdown": f"{1 - now.state.equity / now.state.peak:.2%}",
+        "stopped": now.state.halted,
+        "fill": now.rules.fill,
+    }
+    if len(status.ledgers["equity"]):
+        gross = float(status.ledgers["equity"]["gross"].iloc[-1])
+        rows["gross"] = (
+            f"{gross / now.state.equity:.2f}x of {now.rules.max_gross:g}x" if now.state.equity > 0 else "n/a"
+        )
+    _ui.show(_ui.kv_table(rows, title=f"Paper account {now.name}"))
+    positions = status.ledgers["positions"]
+    held = positions[positions["base_date"] == pd.Timestamp(now.through)] if now.through else positions
+    if len(held):
+        _ui.show(_ui.table(held.drop(columns="base_date"), title="Positions", floatfmt="{:,.2f}"))
+    if status.stats is not None:
+        _ui.show(_ui.kv_table(status.stats.__dict__, title="Performance"))
+    _halted(now)
+
+
+@paper.command("orders")
+def paper_orders_command(account: Account, config: Config = None) -> None:
+    """Orders waiting for the next session."""
+    settings = _settings(config)
+    now = _paper(lambda: services.paper_account(settings, account))
+    if not now.state.orders:
+        _ui.ok(f"{now.name}: no order waiting ({now.through or 'no day yet'})")
+        return
+    rows = [
+        (o.decided, o.root, o.contract, "buy" if o.quantity > 0 else "sell", abs(o.quantity)) for o in now.state.orders
+    ]
+    frame = pd.DataFrame(rows, columns=["decided", "root", "contract", "side", "contracts"])
+    _ui.show(_ui.table(frame, title="Orders", floatfmt="{:,.2f}"))
+
+
+@paper.command("resume")
+def paper_resume_command(account: Account, config: Config = None) -> None:
+    """Lift the drawdown stop; the peak restarts at the current equity."""
+    settings = _settings(config)
+    now = _paper(lambda: services.paper_resume(settings, account))
+    _ui.ok(f"{now.name}: resumed at US$ {now.state.equity:,.2f}")
 
 
 def main() -> None:

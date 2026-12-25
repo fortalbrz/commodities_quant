@@ -43,6 +43,7 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `models.py`, `storage.py` | History schema, sentinel results, schema-checked atomic Parquet, merge. | M1a |
 | `providers/` | `Provider` / `HistorySource` protocols; Yahoo, B3, B3 mirror, CSV; registry. | M1a |
 | `providers/databento.py`, `vendor_services.py` | Paid settlements: price first, limit, download, separate store. Lazy client, own extra. | 1.2.0 |
+| `paper.py`, `paper_services.py` | Paper accounts: a pure engine (one day: mark, stop, fill, decide) and accounts on disk with dated ledgers. No broker. | 1.2.0 |
 | `parameters.py`, `parameters.toml` | Defaults of the parameters, overridden by `[parameters.<section>]` of `config.toml`. | 1.2.0 |
 | `fetch.py` | Priority fetch across a root's providers. | M1a |
 | `curves.py` | `CurveService` (curve snapshots, histories). | M1a |

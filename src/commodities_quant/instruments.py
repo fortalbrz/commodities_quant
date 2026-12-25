@@ -24,7 +24,7 @@ from commodities_quant.public_data import EIA_SERIES
 _REQUIRED = ("exchange", "calendar", "months", "expiry", "unit")
 _OPTIONAL = (
     "name", "currency", "symbols", "providers", "backfill", "position_prefix", "mirror", "roll", "roll_months", "cftc",
-    "inventory",
+    "inventory", "contract_size",
 )  # fmt: skip
 _RULE_KEYS = frozenset({"rule", "day", "n", "month_offset", "n_if_holiday"})
 _MIRROR_KEYS = frozenset({"root", "factor", "tick"})
@@ -95,6 +95,12 @@ def _inventory(root: str, value: object) -> str:
     return str(value)
 
 
+def _size(root: str, value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ConfigError(f"{root}: contract_size must be a positive number, got {value!r}")
+    return float(value)
+
+
 def _roll_months(root: str, value: object) -> tuple[int, ...]:
     if value is None:
         return ()
@@ -144,6 +150,7 @@ def _spec(root: str, table: Mapping[str, Any]) -> ContractSpec:
             roll_months=_roll_months(root, table.get("roll_months")),
             cftc=_cftc(root, table.get("cftc", "")),
             inventory=_inventory(root, table.get("inventory", "")),
+            contract_size=_size(root, table.get("contract_size", 0)),
         )
     except ConfigError as exc:
         message = str(exc)

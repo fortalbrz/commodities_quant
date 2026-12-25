@@ -12,6 +12,13 @@ All notable changes to this project are documented here. The format follows
   (US$ 5 by default); `--dry-run` only asks. Files received are kept and never bought twice. Paid prices live in
   `data/vendor/databento/`, chosen with `--source`, `COMMODITIES_QUANT_SOURCE` or `data_source`; the API does not serve
   them. Not verified with a real key yet.
+- **Paper accounts** (`commodities-quant paper init | run | status | orders | resume`, `services.paper_init`, `paper_run`,
+  `paper_status`, `paper_account`, `paper_resume`, engine `commodities_quant.paper`): follow a backtest signal day by day with
+  whole contracts, next-day fills, costs, a limit per product and for the book, and a drawdown stop. Limits and capital in
+  `[parameters.paper]`. State in `data/paper/<account>/`, ignored by git. No broker and no real order. Without frictions the
+  daily returns equal `backtest` within 1e-9. Notebook `19_paper.ipynb` (`make nb-19`).
+- **`contract_size`** in `instruments.toml`, from the exchanges' product pages; `services.signal_positions` gives a signal's
+  target positions before limits and costs.
 - **Every parameter in `config.toml`**: tables `[parameters.<section>]` override the package's `parameters.toml` for the SDK,
   the commands and the API alike (cost limit of paid downloads, signal windows, targets, costs, training windows, risk
   settings, verdict thresholds, server port). An argument or option still wins. `commodities-quant parameters` shows the

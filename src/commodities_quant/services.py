@@ -50,6 +50,16 @@ from commodities_quant.leadlag import CcfResult, GrangerResult, HyResult, cross_
 from commodities_quant.model_services import MLRun, RegimeRun, WindowRule, ml_report, regime_report
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
+from commodities_quant.paper_services import (  # ruff: ignore[unused-import] - part of this module's API
+    PaperAccount,
+    PaperRun,
+    PaperStatus,
+    paper_account,
+    paper_init,
+    paper_resume,
+    paper_run,
+    paper_status,
+)
 from commodities_quant.parameters import configured
 from commodities_quant.performance import PerformanceStats, performance
 from commodities_quant.portfolio import WEIGHTS, apply_limits, buffer as no_trade_band, portfolio_positions
@@ -640,6 +650,73 @@ def _tradable(
 
 
 @configured("backtest")
+def signal_positions(
+    settings: Settings,
+    signal: str,
+    assets: list[str],
+    lookback: int | None = None,
+    skip: int = 21,
+    target: float = 0.10,
+    vol_window: int = 60,
+    by: str = "month",
+    min_years: int = 3,
+    depth: int = 1,
+    sizing: str = "per_asset",
+    cov_window: int = 252,
+    buffer: float = 0.0,
+    flip: bool = False,
+) -> tuple[pd.DataFrame | None, AssetPanel | None, AssetFrames]:
+    """Target positions of a signal decided at each close, before limits and costs.
+
+    Args:
+        settings: Configuration.
+        signal: One of :data:`SIGNALS`.
+        assets: Roots and/or spread names.
+        lookback: See :func:`backtest_run`, as the arguments below.
+        skip: Momentum: most recent rows left out.
+        target: Annual volatility per asset or of the book.
+        vol_window: Volatility window (rows).
+        by: Seasonal bucket.
+        min_years: Seasonal: earlier years required.
+        depth: Roll-cycle depth of every series.
+        sizing: ``per_asset`` or a :func:`portfolio_positions` method.
+        cov_window: Covariance window (rows).
+        buffer: No-trade band.
+        flip: Opposite sign.
+
+    Returns:
+        ``(positions, panel, data)``; the first two are None when no asset has a price.
+
+    Raises:
+        ConfigError: If the signal or ``sizing`` is unknown or a parameter is invalid.
+    """
+    name = signal.strip().lower()
+    if name not in SIGNALS:
+        raise ConfigError(f"unknown signal {signal!r}; expected one of {', '.join(SIGNALS)}")
+    _check_book_options(sizing, buffer, None, None)
+    data = asset_frames(settings, assets, depth)
+    if not data.frames:
+        return None, None, data
+    panel = asset_panel(data.frames)
+    if panel.pnl.empty:  # series exist but no row has a price (e.g. a depth beyond the stored contracts)
+        return None, None, data
+    window = lookback if lookback is not None else settings.parameters["lookback"][name]
+    score = _signal_score(settings, data, panel, name, window, skip, by, min_years)
+    if sizing != "per_asset":
+        sig = factor_signal(name, panel, window, _trend_options(settings)) if score is None else ts_sign(score)
+        positions = portfolio_positions(sig, panel, sizing, target, cov_window)
+    elif score is None:
+        positions = factor_positions(name, panel, window, target, vol_window, _trend_options(settings))
+    else:
+        positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
+    if flip:
+        positions = -positions
+    if buffer > 0:
+        positions = no_trade_band(positions, buffer)
+    return positions, panel, data
+
+
+@configured("backtest")
 def backtest_run(
     settings: Settings,
     signal: str,
@@ -693,34 +770,28 @@ def backtest_run(
         flip: Trade the opposite sign of the signal. The literature disagrees on the sign of the COT signals.
 
     Returns:
-        The run (``result`` None when no asset has data).
-
-    Raises:
-        ConfigError: If the signal or ``sizing`` is unknown or a parameter is invalid.
+        The run (``result`` None when no asset has data). An unknown signal or ``sizing`` or an invalid parameter is a
+        ``ConfigError``.
     """
-    name = signal.strip().lower()
-    if name not in SIGNALS:
-        raise ConfigError(f"unknown signal {signal!r}; expected one of {', '.join(SIGNALS)}")
     _check_book_options(sizing, buffer, max_gross, limit_pct)
-    data = asset_frames(settings, assets, depth)
-    if not data.frames:
+    positions, panel, data = signal_positions(
+        settings,
+        signal,
+        assets,
+        lookback,
+        skip,
+        target,
+        vol_window,
+        by,
+        min_years,
+        depth,
+        sizing,
+        cov_window,
+        buffer,
+        flip,
+    )
+    if panel is None or positions is None:
         return BacktestRun(None, None, [], data.skipped)
-    panel = asset_panel(data.frames)
-    if panel.pnl.empty:  # series exist but no row has a price (e.g. a depth beyond the stored contracts)
-        return BacktestRun(None, None, [], data.skipped)
-    window = lookback if lookback is not None else settings.parameters["lookback"][name]
-    score = _signal_score(settings, data, panel, name, window, skip, by, min_years)
-    if sizing != "per_asset":
-        sig = factor_signal(name, panel, window, _trend_options(settings)) if score is None else ts_sign(score)
-        positions = portfolio_positions(sig, panel, sizing, target, cov_window)
-    elif score is None:
-        positions = factor_positions(name, panel, window, target, vol_window, _trend_options(settings))
-    else:
-        positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
-    if flip:
-        positions = -positions
-    if buffer > 0:
-        positions = no_trade_band(positions, buffer)
     positions = _tradable(positions, panel, data.spread_names, max_gross, limit_pct)
     costs: Any = _costs(panel, data.spread_names, cost_bps)
     if slip_sigma:
