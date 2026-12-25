@@ -60,7 +60,7 @@ Each is one pull request, stacked on the previous one.
 - `dist="normal"` gives today's numbers whenever today's fit is inside the old grid (`alpha` below 0.35 and `beta` above
   0.40; tolerance 1e-6 on the likelihood). Other fits change when the wider search finds a higher likelihood: very
   reactive series, series with almost no clusters, and some clustered series on which the old search got stuck at `beta`
-  0.30. Their VaR can move by about 25 %; the CHANGELOG lists it.
+  0.30. Their VaR can move by about 27 %; the CHANGELOG lists it.
 - Multivariate: constant conditional correlation (`ccc_covariance`: univariate GARCH plus the correlation of the
   residuals). DCC is left out: more parameters than one to two years of data support.
 

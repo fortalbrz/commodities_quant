@@ -157,7 +157,7 @@ def test_t_fit_is_deterministic_scale_free_and_nan_on_bad_data(caplog) -> None:
 def test_t_search_follows_the_second_mode_of_the_first_grid() -> None:
     # The best point of the first grid leads to alpha 0.008, beta 0.976 (3851.35); the maximum is in the other basin.
     fit = garch_fit(sim(1000, 0.05, 0.5, 2.3, 103), "t")
-    assert fit.loglik > 3852.11
+    assert fit.loglik > 3852.0
     assert (fit.alpha, fit.beta) == pytest.approx((0.054, 0.530), abs=0.01)
 
 

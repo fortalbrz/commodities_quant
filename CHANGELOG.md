@@ -24,7 +24,7 @@ All notable changes to this project are documented here. The format follows
   - Any other fit is replaced when the wider search finds a higher likelihood. These are very reactive series, series
     with almost no volatility clusters, and now and then an ordinary clustered series on which the old search got stuck
     at `beta` 0.30 (for example 0.30 / 0.30 becomes 0.11 / 0.84).
-  - `fhs_var`, `rolling_var("fhs")` and `tail-risk` follow, and the change can be large: up to about 26 % of the VaR in
+  - `fhs_var`, `rolling_var("fhs")` and `tail-risk` follow, and the change can be large: up to about 27 % of the VaR in
     either direction on simulated series. In 10,000 rolling VaR days of 8 persistent series (250-day window), 6 % of the
     days changed and 0.4 % moved by more than 5 %.
 
