@@ -1042,7 +1042,8 @@ max_usd = 5.0
 ```
 
 The files received stay in `data/vendor/databento/raw/` and are never bought twice. Paid prices have their own store, out of
-git; `--source databento`, `COMMODITIES_QUANT_SOURCE` or `data_source` in `config.toml` selects it. The licence is yours:
+git; `--source databento`, `COMMODITIES_QUANT_SOURCE` or `data_source` in `config.toml` selects it. Choosing the
+store never buys: a purchase needs `--provider databento`. The licence is yours:
 do not commit or pass on the prices. The API refuses to serve them. If the command says that prices are many times the
 free ones, stop and check the unit.
 

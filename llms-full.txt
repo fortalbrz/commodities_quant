@@ -770,7 +770,7 @@ commodities-quant paper run ACCOUNT [--end D] | paper status ACCOUNT | paper ord
 commodities-quant ml ASSET... [--feature F]... [--horizon 5] [--train-rows N] [--step 63] [--alpha 10] [--depth 1] [--config F]
 commodities-quant inventories [--years 5] [--config F]   US stocks against the same week in earlier years
 commodities-quant [--source free|databento] COMMAND ...   price store of any command
-commodities-quant fetch ROOT --provider databento [--start D] [--end D] [--max-usd X] [--dry-run]   PAID; exit 1 above the limit
+commodities-quant fetch ROOT --provider databento [--start D] [--end D] [--max-usd X] [--dry-run]   PAID; exit 1 above the limit; on the paid store fetch without --provider: exit 2
 commodities-quant parameters [SECTION] [--config F]   every parameter in force and its origin (package | config.toml)
 commodities-quant keys   which API keys are set (never the values)
 commodities-quant fetch-data cot|weather|enso|eia [--start D] [--end D] [--config F]   free public data into data/exogenous/ (default: from shortly before the

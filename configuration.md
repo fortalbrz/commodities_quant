@@ -90,7 +90,7 @@ Top-level keys (section 4) must come **before** the first `[table]`.
 | Key | Default | Values | Meaning |
 |---|---|---|---|
 | `data_dir` | `"data"` | a folder | Where the data is read and written. A relative path written here starts at the folder of `config.toml`. Without the key the folder is `$COMMODITIES_QUANT_HOME/data`, or `data` in the current folder. |
-| `data_source` | `"free"` | `free`, `databento` | Which price store every command uses. **With `databento`, a plain `fetch ROOT` is a paid download too**, up to `max_usd` each time. The paid store is `<data_dir>/vendor/databento` and is never mixed with the free one. |
+| `data_source` | `"free"` | `free`, `databento` | Which price store every command uses. It never buys by itself: with `databento`, `fetch ROOT` stops unless you add `--provider databento`. The paid store is `<data_dir>/vendor/databento` and is never mixed with the free one. |
 | `device` | `"auto"` | `auto`, `cpu`, `gpu` | Where batched calculations run. `auto` uses the GPU where it was measured to be faster; `gpu` stops with an error when there is none. |
 
 ```toml
@@ -573,8 +573,8 @@ max_drawdown = 0.10
 commodities-quant backtest carry ZS ZC --config grains.toml
 ```
 
-**Paid prices by default.** After the first paid download. From then on **`fetch` also buys**, up to `max_usd` each time.
-Products of B3 and ICE have no paid prices, the HTTP API gives results but no paid prices, and paper accounts opened on
+**Paid prices by default.** After the first paid download. New days still need
+`fetch ROOT --provider databento`: choosing the store never buys. Products of B3 and ICE have no paid prices, the HTTP API gives results but no paid prices, and paper accounts opened on
 free prices are not seen.
 
 ```toml

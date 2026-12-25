@@ -225,6 +225,9 @@ def fetch(
     chosen = provider.strip().lower() if provider else None
     if chosen is None and settings.data_source != "free":
         chosen = settings.data_source
+        if not dry_run:  # choosing a store to read is not an order to buy
+            _fail(f"the price store is {chosen}, which is PAID: buy with --provider {chosen}, see the price with "
+                  "--dry-run, or fetch free prices with `--source free fetch`")  # fmt: skip
     if chosen in PAID_PROVIDERS:
         if out is not None:
             _fail("--out is not for paid data: it stays in its own git-ignored store")
