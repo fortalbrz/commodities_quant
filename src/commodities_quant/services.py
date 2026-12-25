@@ -55,10 +55,13 @@ from commodities_quant.public_services import (  # ruff: ignore[unused-import] -
     COT_SIGNALS,
     PUBLIC_SOURCES,
     PublicRun,
+    WeatherRun,
     cot_frame,
     cot_score,
+    enso_frame,
     fetch_public,
     public_store,
+    weather_run,
 )
 from commodities_quant.risk import (
     Book,

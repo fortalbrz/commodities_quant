@@ -21,11 +21,12 @@ from commodities_quant.contracts import ContractSpec
 from commodities_quant.errors import ConfigError, ContractError
 from commodities_quant.instruments import get_spec, load_instruments
 from commodities_quant.spreads import SpreadSpec, get_spread, load_spreads
+from commodities_quant.weather import WeatherGroup, load_weather_groups
 
 CONFIG_ENV = "COMMODITIES_QUANT_CONFIG"
 HOME_ENV = "COMMODITIES_QUANT_HOME"
 CONFIG_NAME = "config.toml"
-_KEYS = frozenset({"data_dir", "device", "providers", "instruments", "spreads"})
+_KEYS = frozenset({"data_dir", "device", "providers", "instruments", "spreads", "weather"})
 
 
 def _stem(root: str) -> str:
@@ -50,6 +51,7 @@ class Settings:
         provider_options: Provider name -> constructor options (``[providers.<name>]``).
         source: The config file read, or None when running on defaults.
         spreads: Name -> :class:`SpreadSpec`, built-ins merged with the file's ``[spreads]``.
+        weather: Name -> :class:`WeatherGroup`, built-ins with the file's ``[weather]`` groups replacing or adding.
     """
 
     data_dir: Path
@@ -58,6 +60,7 @@ class Settings:
     provider_options: Mapping[str, Mapping[str, Any]]
     source: Path | None
     spreads: Mapping[str, SpreadSpec] = field(default_factory=dict)
+    weather: Mapping[str, WeatherGroup] = field(default_factory=dict)
 
     def device_for(self, device: str | None = None) -> str | None:
         """The device of a calculation: the caller's ``device`` if given, else the configured one.
@@ -297,4 +300,5 @@ def load_settings(path: str | Path | None = None) -> Settings:
         ),
         source=source,
         spreads=load_spreads(_tables(table, "spreads"), instruments),
+        weather=load_weather_groups(_tables(table, "weather")),
     )

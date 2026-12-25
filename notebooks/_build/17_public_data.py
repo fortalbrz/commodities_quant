@@ -1,4 +1,4 @@
-"""Generator of notebooks/17_public_data.ipynb: free public data kept point in time (CFTC positioning).
+"""Generator of notebooks/17_public_data.ipynb: free public data kept point in time (CFTC positioning, weather, ENSO).
 
 Run from the repo root::
 
@@ -40,7 +40,7 @@ CELLS = [
 
     `commodities-quant fetch-data` downloads free public data and keeps every value with the first day it could be used.
     This notebook runs offline on the small extract in `data/exogenous/`, so its numbers can be reproduced; run
-    `commodities-quant fetch-data cot` to bring it up to date.
+    `commodities-quant fetch-data cot` (or `weather`, `enso`) to bring it up to date.
 
     | # | Section | Function |
     |---|---|---|
@@ -48,6 +48,8 @@ CELLS = [
     | 2 | When a report becomes known | `cot_release_dates` |
     | 3 | What a shutdown does to the signal | `cot_signal` |
     | 4 | The two signals on stored curves | `services.backtest_run`, `flip` |
+    | 5 | Rain where Brazilian soybeans grow | `services.weather_run` |
+    | 6 | El Nino, when it was known | `services.enso_frame` |
 
     Titles say what the data is: **seed data** (the extract and the curves shipped in `data/`) or **synthetic, seeded**.
     """),
@@ -180,8 +182,8 @@ CELLS = [
     display(TABLE.round(2))
     fig = go.Figure()
     for (name, run), colour in zip(RUNS.items(), (BLUE, "#9cc3f0", ORANGE, "#f9c3a4"), strict=True):
-        net = run.result.frame["net"].cumsum()
-        fig.add_scatter(x=net.index, y=net, mode="lines", line=dict(color=colour, width=2), name=name)
+        daily = run.result.frame
+        fig.add_scatter(x=daily["base_date"], y=daily["net"].cumsum(), mode="lines", line=dict(color=colour, width=2), name=name)
     fig.update_xaxes(title_text="Date")
     fig.update_yaxes(title_text="cumulative net return", tickformat=".0%")
     fig.update_layout(title="Two years of curves cannot choose a sign (seed data)")
@@ -191,6 +193,77 @@ CELLS = [
     **What to see.** Before costs, each flipped line is the exact mirror of its original. The shipped curves cover about two
     years, far too little to choose a sign: picking the better line here would be selection on noise. With a longer
     history, test both signs through `commodities_quant.validation`, which charges for the number of tries.
+    """),
+    # ---------------------------------------------------------------------------------------------------------------
+    md("""
+    ---
+    ## 5. Rain where Brazilian soybeans grow  *(seed data)*
+
+    **Question.** Is the current season wet or dry for the time of year?
+
+    **Setup.** NASA POWER gives daily temperature and rain for any place, free and without a key. The group `br_soy`
+    averages four places from Mato Grosso to Rio Grande do Sul; groups are data in `weather.toml` and can be changed in
+    `config.toml`. The anomaly is the rain of the last 30 days minus the mean of the same 30 days in the ten years before.
+    A day is usable three days later. NASA improves its first estimate some months afterwards, so the older history is
+    today's version of the past, not what was visible then; from the first download on, both versions are kept.
+    """),
+    code("""
+    SOY = services.weather_run(settings, "br_soy", window=30, years=10)
+    rain = SOY.frame["rain_anomaly"].loc["2019-01-01":]
+    print(f"RESULT places {len(SOY.group.points)}")
+    print(f"RESULT first_day {SOY.frame.index[0].date()}")
+    print(f"RESULT driest {rain.min():.0f}")
+    print(f"RESULT driest_day {rain.idxmin().date()}")
+    print(f"RESULT wettest {rain.max():.0f}")
+    fig = go.Figure()
+    fig.add_scatter(x=rain.index, y=rain.clip(lower=0), mode="lines", line=dict(width=0), fill="tozeroy",
+                    fillcolor="rgba(37,125,224,0.6)", name="wetter than the ten years before")
+    fig.add_scatter(x=rain.index, y=rain.clip(upper=0), mode="lines", line=dict(width=0), fill="tozeroy",
+                    fillcolor="rgba(244,114,48,0.7)", name="drier")
+    fig.update_xaxes(title_text="Date")
+    fig.update_yaxes(title_text="30-day rain anomaly (mm)")
+    fig.update_layout(title="Brazilian soybean belt: rain against the ten years before (seed data, NASA POWER)")
+    show(fig, 440)
+    """),
+    md("""
+    **What to see.** Orange spells between October and February fall in the growing season and are the ones that matter
+    for the crop; the same deficit in July is in the dry season. An average of four places hides regional droughts: list
+    more places, or one group per state, to see them.
+    """),
+    # ---------------------------------------------------------------------------------------------------------------
+    md("""
+    ---
+    ## 6. El Nino, when it was known  *(seed data)*
+
+    **Question.** From which day could a trader call an El Nino or a La Nina?
+
+    **Setup.** NOAA's Oceanic Nino Index is a three-month mean, published early in the month after the season. An episode
+    needs five seasons in a row beyond 0.5 degrees. The regime below changes on the day it was **known**, not when the
+    episode is dated back to. NOAA recomputes the history when it moves the 30-year base period, so old values are
+    today's version.
+    """),
+    code("""
+    ENSO = services.enso_frame(settings)
+    recent = ENSO[ENSO["season_end"] >= "1995-01-01"]
+    start = (ENSO["regime"] != 0) & (ENSO["regime"].shift(fill_value=0) != ENSO["regime"])
+    print(f"RESULT seasons {len(ENSO)}")
+    print(f"RESULT latest_oni {ENSO['oni'].iloc[-1]:.2f}")
+    print(f"RESULT episodes_since_1995 {int(start[recent.index].sum())}")
+    fig = go.Figure()
+    fig.add_bar(x=recent["available"], y=recent["regime"].clip(lower=0) * 3, marker_color="rgba(236,70,71,0.25)",
+                name="El Nino confirmed", width=32 * 86400000)
+    fig.add_bar(x=recent["available"], y=recent["regime"].clip(upper=0) * 3, marker_color="rgba(37,125,224,0.25)",
+                name="La Nina confirmed", width=32 * 86400000)
+    fig.add_scatter(x=recent["available"], y=recent["oni"], mode="lines", line=dict(color="#191919", width=2), name="index")
+    fig.update_xaxes(title_text="Day the value was usable")
+    fig.update_yaxes(title_text="Oceanic Nino Index (degrees C)", range=[-3, 3])
+    fig.update_layout(title="An episode is confirmed months after it starts (seed data, NOAA)", barmode="relative", bargap=0)
+    show(fig, 440)
+    """),
+    md("""
+    **What to see.** The shaded spells begin well after the line crosses half a degree. The seasons overlap, one starting each
+    month, so the fifth comes four months after the first. NOAA dates an episode from its first season: a backtest that
+    uses that list knows about each episode at least four months too early.
     """),
 ]
 

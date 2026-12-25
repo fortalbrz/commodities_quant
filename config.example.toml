@@ -38,6 +38,11 @@
 # roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }   # or { before_expiry = 5 } (default)
 # cftc = "039601"            # CFTC contract market code: the product joins `fetch-data cot`
 
+# --- Weather groups: replace or add one (see weather.toml in the package); then `fetch-data weather` ---------------
+# [weather.ar_soy]
+# title = "Pampas soybeans"
+# points = [{ name = "Rosario", lat = -32.95, lon = -60.65 }, { name = "Pergamino", lat = -33.89, lon = -60.57 }]
+
 # --- Spreads: add a spread or override keys of a built-in one (see spreads.toml in the package) -------------------
 # [spreads.crush]            # override one key of the built-in board crush
 # name = "Board crush (my desk)"

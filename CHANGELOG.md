@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   `data/exogenous/cot.parquet` with the first day each value could be used. The release calendar knows the holidays, the
   two reports a week that started in December 2026, and the delays of 2013, 2018-19, 2023 and 2025. A revised value is
   added, never overwritten.
+- **Weather and ENSO, point in time** (`fetch-data weather`, `fetch-data enso`, `commodities-quant weather GROUP`,
+  `services.weather_run`, `services.enso_frame`): daily temperature and rain from NASA POWER for groups of places in the
+  US and Brazil (`weather.toml`, `[weather.<group>]`), with degree days and the anomaly against earlier years; NOAA's
+  Oceanic Nino Index with its regime from the day it was confirmed. Free, no key.
 - **Backtest signals `hedging` and `speculative`**, and `flip` / `--flip` to trade any signal with the opposite sign (service,
   command and API). Notebook `17_public_data.ipynb` (`make nb-17`).
 

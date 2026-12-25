@@ -1,4 +1,4 @@
-"""Free public data, downloaded and kept point in time: CFTC positioning.
+"""Free public data, downloaded and kept point in time: CFTC positioning, weather and the Oceanic Nino Index.
 
 A download becomes rows ``series, observed, vintage, value``, where ``vintage`` is the first day the value could be
 used. :func:`merge_vintages` adds them to a store that never forgets: a value that changes later is a new row, so a
@@ -25,6 +25,7 @@ import requests
 from pandas.tseries.holiday import USFederalHolidayCalendar
 
 from commodities_quant.errors import ConfigError
+from commodities_quant.weather import point_key
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,21 @@ _EXTRA_CLOSED = (
     "2007-01-02", "2008-12-26", "2012-12-24", "2014-12-26", "2018-12-05", "2018-12-24", "2019-12-24", "2020-12-24",
     "2025-01-09",
 )  # fmt: skip
+
+#: NASA POWER daily weather (MERRA-2 and GEOS reanalysis), no key.
+POWER_URL = "https://power.larc.nasa.gov/api/temporal/daily/point"
+#: First day served.
+POWER_FIRST = dt.date(1981, 1, 1)
+#: Our field -> NASA POWER parameter (Celsius, Celsius, millimetres a day).
+POWER_FIELDS: Mapping[str, str] = MappingProxyType({"tmax": "T2M_MAX", "tmin": "T2M_MIN", "rain": "PRECTOTCORR"})
+#: A day is served about two days later: usable from the third.
+POWER_LAG_DAYS = 3
+#: NOAA Oceanic Nino Index, one three-month season per line, no key.
+ONI_URL = "https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt"
+#: Day of the month after a season from which its index is used (NOAA updates it in the first days of the month).
+ONI_DAY = 10
+_SEASONS = ("DJF", "JFM", "FMA", "MAM", "AMJ", "MJJ", "JJA", "JAS", "ASO", "SON", "OND", "NDJ")
+
 _CODE_RE = re.compile(r"^[0-9A-Z+]{6}$")
 _RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
 
@@ -276,6 +292,83 @@ def fetch_cot(codes: Sequence[str], start: dt.date, end: dt.date, client: HttpCl
         }
     )
     return PublicFetch(out.sort_values(["series", "observed"], kind="stable").reset_index(drop=True))
+
+
+def fetch_weather(lat: float, lon: float, start: dt.date, end: dt.date, client: HttpClient) -> PublicFetch:
+    """Download the daily weather of one place from NASA POWER.
+
+    Args:
+        lat: Latitude in degrees.
+        lon: Longitude in degrees.
+        start: First day (1981 or later).
+        end: Last day; days not served yet are left out.
+        client: The HTTP client.
+
+    Returns:
+        Series ``<lat>,<lon>:<tmax|tmin|rain>``, usable three days after the day.
+    """
+    place = point_key(lat, lon)
+    what = f"nasa power {place}"
+    params = {
+        "parameters": ",".join(POWER_FIELDS.values()), "community": "AG", "latitude": lat, "longitude": lon,
+        "start": f"{start:%Y%m%d}", "end": f"{end:%Y%m%d}", "format": "JSON",
+    }  # fmt: skip
+    try:
+        response = client.get(POWER_URL, params, what)
+        try:
+            payload = response.json()
+            fill = float(payload["header"]["fill_value"])
+            daily = {ours: payload["properties"]["parameter"][theirs] for ours, theirs in POWER_FIELDS.items()}
+            wide = pd.DataFrame({k: pd.Series(v, dtype=float) for k, v in daily.items()})
+            wide.index = pd.to_datetime(wide.index, format="%Y%m%d")
+        except (ValueError, KeyError, TypeError):
+            raise _FetchError(f"{what}: unexpected answer") from None
+    except _FetchError as exc:
+        logger.warning("%s", exc)
+        return PublicFetch(_empty_download(), (str(exc),))
+    long = wide.where(wide != fill).rename_axis("observed").reset_index()
+    long = long.melt("observed", var_name="field", value_name="value").dropna(subset=["value"])
+    observed = long["observed"].astype("datetime64[ns]")
+    out = pd.DataFrame(
+        {
+            "series": place + ":" + long["field"].astype(str),
+            "observed": observed,
+            "vintage": observed + pd.Timedelta(days=POWER_LAG_DAYS),
+            "value": long["value"].astype(float),
+        }
+    )
+    return PublicFetch(out.reset_index(drop=True))
+
+
+def _oni_rows(text: str) -> list[tuple[str, int, float]]:
+    """``(season, year, index)`` per line of NOAA's table (season, year, sea temperature, anomaly)."""
+    line = re.compile(rf"^\s*({'|'.join(_SEASONS)})\s+(\d{{4}})\s+-?[\d.]+\s+(-?\d+\.\d+)\s*$", re.MULTILINE)
+    found = [(season, int(year), float(value)) for season, year, value in line.findall(text)]
+    if not found:
+        raise _FetchError("noaa oni: unexpected answer")
+    return found
+
+
+def fetch_oni(client: HttpClient) -> PublicFetch:
+    """Download the whole Oceanic Nino Index of NOAA.
+
+    Args:
+        client: The HTTP client.
+
+    Returns:
+        Series ``oni``: ``observed`` is the last day of the three-month season, usable from the 10th of the next month.
+        NOAA recomputes past values when it moves the 30-year base period.
+    """
+    try:
+        found = _oni_rows(client.get(ONI_URL, {}, "noaa oni").text)
+    except _FetchError as exc:
+        logger.warning("%s", exc)
+        return PublicFetch(_empty_download(), (str(exc),))
+    ends = [pd.Timestamp(year, _SEASONS.index(season) + 1, 1) + pd.offsets.MonthEnd(2) for season, year, _ in found]
+    observed = pd.Series(pd.DatetimeIndex(ends)).astype("datetime64[ns]")
+    values = [value for *_, value in found]
+    vintage = observed + pd.Timedelta(days=ONI_DAY)
+    return PublicFetch(pd.DataFrame({"series": "oni", "observed": observed, "vintage": vintage, "value": values}))
 
 
 def merge_vintages(stored: pd.DataFrame | None, new: pd.DataFrame, today: dt.date) -> tuple[pd.DataFrame, int, int]:

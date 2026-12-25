@@ -287,6 +287,27 @@ opposite = services.backtest_run(settings, "hedging", ["ZS", "ZM", "ZL"], flip=T
 print(round(run.stats.sharpe, 2), round(opposite.stats.sharpe, 2))  # two years: not enough to choose a sign
 ```
 
+![The COT signal during the 2025 shutdown](docs/img/public_cot_shutdown.png)
+
+*With the real release dates the signal goes silent during the shutdown; a fixed lag trades on reports nobody had (seed
+data; notebook 17).*
+
+**Weather, downloaded.** `fetch-data weather` stores the daily temperature and rain of groups of places (NASA POWER, no key)
+and `fetch-data enso` NOAA's Oceanic Nino Index. For a window of $w$ days and $Y$ earlier years the anomaly is
+$a_t = S_t - \frac{1}{Y}\sum_{k=1}^{Y} S_{t-k\,\text{years}}$ with $S_t = \sum_{i<w} x_{t-i}$. Degree days are taken per place
+before averaging. The groups are `us_grains`, `us_heating`, `br_soy` and `br_coffee`; `[weather.<group>]` in `config.toml`
+replaces or adds one:
+
+```python
+soy = services.weather_run(settings, "br_soy", window=30, years=10)  # the shipped extract: since 1981
+print(soy.frame[["rain", "rain_anomaly", "available"]].tail(3).round(1))
+print(services.enso_frame(settings).tail(3))  # regime: +1 El Nino, -1 La Nina, once confirmed
+```
+
+![Rain in the Brazilian soybean belt](docs/img/public_br_soy_rain.png)
+
+*Thirty-day rain against the ten years before (seed data; notebook 17).*
+
 On the command line the same factors are backtest signals: `commodities-quant backtest trend ZS ZM CL`.
 
 ![Three curve factors per root](docs/img/signals_curve_factors.png)
@@ -783,6 +804,7 @@ Every service has a command; most have a route. The CLI prints boxed tables on a
 | `risk_run` | `risk` | POST `/v1/risk` |
 | `tail_risk_run` | `tail-risk` | POST `/v1/risk/tail` |
 | `fetch_public`, `cot_frame` | `fetch-data` | (none: it downloads) |
+| `weather_run`, `enso_frame` | `weather` | (none) |
 | `vintage_run` | `vintages` | (none: it reads files) |
 | `universe_run` | `universe` | (none: it reads files) |
 | `leadlag_run` | `leadlag` | POST `/v1/leadlag` |

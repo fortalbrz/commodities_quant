@@ -213,12 +213,12 @@ def fetch(
 def fetch_data(
     source: Annotated[str, typer.Argument(help=" | ".join(services.PUBLIC_SOURCES))],
     start: Annotated[
-        str | None, typer.Option(help="First observation (default: 60 days before the last stored, or all).")
+        str | None, typer.Option(help="First observation (default: shortly before the last stored, or all).")
     ] = None,
     end: Annotated[str | None, typer.Option(help="Last observation (default: today).")] = None,
     config: Config = None,
 ) -> None:
-    """Download free public data (cot: CFTC positioning) and keep every published value."""
+    """Download free public data (CFTC positioning, weather, ENSO) and keep every published value."""
     settings = _settings(config)
     first, last = _parse_date(start, "--start"), _parse_date(end, "--end")
     try:
@@ -229,10 +229,42 @@ def fetch_data(
     if run.errors:
         for line in run.errors:
             _ui.problem(line)
-        _ui.info(f"{run.path} left unchanged")
+        saved = f"the rest was saved: {run.added} new, {run.revised} revised ->"
+        _ui.info(f"{saved} {run.path}" if run.added or run.revised else f"{run.path} left unchanged")
         raise typer.Exit(1)
     until = run.last.date() if run.last is not None else "none"
     _ui.ok(f"{run.source}: {run.added} new, {run.revised} revised; last observation {until} -> {run.path}")
+
+
+@app.command("weather", rich_help_panel=DATA)
+def weather_command(
+    group: Annotated[
+        str, typer.Argument(help="Weather group (us_grains, us_heating, br_soy, br_coffee, ...) or enso.")
+    ],
+    window: Annotated[int, typer.Option(help="Days summed in the anomalies.")] = 30,
+    years: Annotated[int, typer.Option(help="Earlier years compared.")] = 10,
+    rows: Annotated[int, typer.Option(min=1, help="Latest rows shown.")] = 10,
+    config: Config = None,
+) -> None:
+    """Show rain, degree days and their anomaly for a region, or the ENSO index, from the stored data."""
+    settings = _settings(config)
+    try:
+        if group.strip().lower() == "enso":
+            frame = services.enso_frame(settings)
+            title = "Oceanic Nino Index; regime +1 El Nino, -1 La Nina, after five seasons in a row"
+            shown = frame.assign(**{c: frame[c].dt.date for c in ("season_end", "available")})
+        else:
+            run = services.weather_run(settings, group, window, years)
+            title = f"{run.group.title}: Celsius, mm; anomalies of {window}-day sums against {years} earlier years"
+            numbers = run.frame.drop(columns="available").round(1)
+            shown = numbers.assign(available=run.frame["available"]).reset_index()
+            shown = shown.assign(**{c: shown[c].dt.date for c in ("date", "available")})
+    except ConfigError as exc:
+        _fail(str(exc))
+    except DataNotFoundError as exc:
+        _ui.problem(str(exc))
+        raise typer.Exit(1) from None
+    _ui.show(_ui.table(shown.tail(rows), title=title))
 
 
 @app.command(rich_help_panel=DATA)

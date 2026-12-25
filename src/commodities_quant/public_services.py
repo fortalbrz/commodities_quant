@@ -6,6 +6,7 @@ Re-exported by :mod:`commodities_quant.services`. Only :func:`fetch_public` touc
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,20 +15,37 @@ import numpy as np
 import pandas as pd
 
 from commodities_quant.errors import ConfigError, DataNotFoundError
-from commodities_quant.exogenous import cot_signal
-from commodities_quant.public_data import COT_FIRST, STORE_COLUMNS, HttpClient, cot_table, fetch_cot, merge_vintages
+from commodities_quant.exogenous import cot_signal, enso_regime
+from commodities_quant.public_data import (
+    COT_FIRST,
+    POWER_FIRST,
+    STORE_COLUMNS,
+    HttpClient,
+    PublicFetch,
+    cot_table,
+    fetch_cot,
+    fetch_oni,
+    fetch_weather,
+    merge_vintages,
+)
 from commodities_quant.storage import load_frame, save_frame
+from commodities_quant.weather import WEATHER_FIELDS, WeatherGroup, anomaly, group_days
 
 if TYPE_CHECKING:
     from commodities_quant.config import Settings
     from commodities_quant.panel import AssetPanel
 
 #: Sources of :func:`fetch_public`.
-PUBLIC_SOURCES = ("cot",)
-#: Days re-read before the last stored observation, so late revisions are seen.
-REFRESH_DAYS = 60
+PUBLIC_SOURCES = ("cot", "weather", "enso")
+#: Days re-read before the last stored observation, so late revisions are seen. NASA replaces its first estimate of a
+#: day some months later.
+REFRESH_DAYS = {"cot": 60, "weather": 120}
 #: Backtest signals read from the stored COT -> its pressure column.
 COT_SIGNALS = {"hedging": "hedging", "speculative": "speculative"}
+#: Start of the Oceanic Nino Index.
+ONI_FIRST = dt.date(1950, 1, 1)
+
+type _Got = tuple[dt.date, list[PublicFetch]]
 
 
 @dataclass(frozen=True)
@@ -42,7 +60,7 @@ class PublicRun:
         added: New observations.
         revised: Observations whose value changed since the last download.
         last: Latest stored observation (None when the store is empty).
-        errors: One line per failure; when there is one, the store was not changed.
+        errors: One line per failure. What failed left the store unchanged; the other parts were merged.
     """
 
     source: str
@@ -69,6 +87,45 @@ def _load_store(path: Path) -> pd.DataFrame:
     return store
 
 
+def _cot(settings: Settings, store: pd.DataFrame, start: dt.date | None, end: dt.date, client: HttpClient) -> _Got:
+    codes = sorted({spec.cftc for spec in settings.instruments.values() if spec.cftc})
+    if not codes:
+        raise ConfigError("no instrument has a cftc code")
+    complete = set(codes) <= set(store["series"].str.split(":").str[0])
+    first = start
+    if first is None:  # a product added later needs its whole history
+        first = _refresh_from(store, "cot") if complete else COT_FIRST
+    return first, [fetch_cot(codes, first, end, client)]
+
+
+def _weather(settings: Settings, store: pd.DataFrame, start: dt.date | None, end: dt.date, client: HttpClient) -> _Got:
+    points = {p.key: p for group in settings.weather.values() for p in group.points}
+    if not points:
+        raise ConfigError("no weather group is configured")
+    if start is not None and start > end:
+        raise ConfigError(f"start {start} is after end {end}")
+    place = store["series"].str.split(":").str[0]
+    firsts, got = [], []
+    for key, p in points.items():
+        mine = store[place == key]
+        first = start if start is not None else POWER_FIRST if mine.empty else _refresh_from(mine, "weather")
+        firsts.append(first)
+        got.append(fetch_weather(p.lat, p.lon, first, end, client))
+    return min(firsts), got
+
+
+def _enso(settings: Settings, store: pd.DataFrame, start: dt.date | None, end: dt.date, client: HttpClient) -> _Got:
+    del settings, store, start, end  # one small file, always read whole
+    return ONI_FIRST, [fetch_oni(client)]
+
+
+def _refresh_from(store: pd.DataFrame, source: str) -> dt.date:
+    return store["observed"].max().date() - dt.timedelta(days=REFRESH_DAYS[source])
+
+
+_DOWNLOADS: dict[str, Callable[..., _Got]] = {"cot": _cot, "weather": _weather, "enso": _enso}
+
+
 def fetch_public(
     settings: Settings,
     source: str,
@@ -80,43 +137,35 @@ def fetch_public(
     """Download a public source and merge it into its store.
 
     Args:
-        settings: Configuration; ``cot`` covers every instrument with a ``cftc`` code.
+        settings: Configuration; ``cot`` covers every instrument with a ``cftc`` code, ``weather`` every point of the
+            weather groups.
         source: One of :data:`PUBLIC_SOURCES`.
-        start: First observation date (default: 60 days before the last stored one, or the whole history).
+        start: First observation date (default: some days before the last stored one, see :data:`REFRESH_DAYS`, or the
+            whole history). ``enso`` is one small file, always read whole.
         end: Last observation date (default: today).
         client: HTTP client (default: a new one).
         today: Day of the download (default: the local date).
 
     Returns:
-        The outcome. A failed download leaves the store as it was.
-
-    Raises:
-        ConfigError: Unknown source, ``start`` after ``end``, no instrument to cover, or an unreadable store.
+        The outcome. A failed download leaves the store as it was; for ``weather`` that is per point. An unknown
+        source, ``start`` after ``end``, nothing to cover or an unreadable store raises ``ConfigError``.
     """
     name = _source(source)
     day = today if today is not None else dt.date.today()
     path = settings.public_path(name)
     store = _load_store(path)
     last = end if end is not None else day
-    first = start
-    if first is None:
-        first = COT_FIRST if store.empty else store["observed"].max().date() - dt.timedelta(days=REFRESH_DAYS)
-    codes = sorted({spec.cftc for spec in settings.instruments.values() if spec.cftc})
-    if not codes:
-        raise ConfigError("no instrument has a cftc code")
-    stored_codes = set(store["series"].str.split(":").str[0])
-    if start is None and not set(codes) <= stored_codes:
-        first = COT_FIRST  # a product added later needs its whole history
-    got = fetch_cot(codes, first, last, client if client is not None else HttpClient())
-    errors = got.errors
+    first, parts = _DOWNLOADS[name](settings, store, start, last, client if client is not None else HttpClient())
+    errors = tuple(line for part in parts for line in part.errors)
+    frames = [part.frame for part in parts if not part.frame.empty]
     added = revised = 0
-    if not errors:
-        merged, added, revised = merge_vintages(store, got.frame, day)
+    if frames:
+        merged, added, revised = merge_vintages(store, pd.concat(frames, ignore_index=True), day)
         if added or revised:
             if save_frame(merged, path):
                 store = merged
             else:
-                errors, added, revised = (f"could not save {path}",), 0, 0
+                errors, added, revised = (*errors, f"could not save {path}"), 0, 0
     seen = None if store.empty else pd.Timestamp(store["observed"].max())
     return PublicRun(name, path, first, last, added, revised, seen, errors)
 
@@ -173,3 +222,69 @@ def cot_score(settings: Settings, panel: AssetPanel, name: str, window: int) -> 
     if not markets:
         raise ConfigError(f"signal {name!r} needs roots covered by the CFTC report (a cftc code in `instruments`)")
     return cot_signal(cot_frame(settings), panel, markets, column=COT_SIGNALS[name], window=window).astype(np.float64)
+
+
+@dataclass(frozen=True)
+class WeatherRun:
+    """Outcome of :func:`weather_run`.
+
+    Attributes:
+        group: The places.
+        frame: Daily rows (``date`` index): ``tmax, tmin, rain, hdd, cdd`` averaged over the places,
+            ``rain_anomaly, hdd_anomaly, cdd_anomaly`` and ``available``, the first day the row could be used.
+        window: Days summed in the anomalies.
+        years: Earlier years compared.
+    """
+
+    group: WeatherGroup
+    frame: pd.DataFrame
+    window: int
+    years: int
+
+
+def weather_run(settings: Settings, group: str, window: int = 30, years: int = 10) -> WeatherRun:
+    """Degree days, rain and their anomalies for a weather group, from the stored data.
+
+    Args:
+        settings: Configuration with the weather groups.
+        group: Group name, e.g. ``"br_soy"``.
+        window: Days summed in the anomalies (>= 1).
+        years: Earlier years compared (>= 1).
+
+    Returns:
+        The run, with the first stored value of each day. Days that some place lacks are left out. NASA corrects recent
+        days some months later; a later correction is stored and never changes these rows.
+
+    Raises:
+        ConfigError: Unknown group, or ``window`` or ``years`` below 1.
+    """
+    chosen = settings.weather.get(group.strip().lower())
+    if chosen is None:
+        raise ConfigError(f"unknown weather group {group!r}; expected one of {', '.join(sorted(settings.weather))}")
+    if window < 1 or years < 1:
+        raise ConfigError(f"need window >= 1 and years >= 1; got {window}, {years}")
+    store = public_store(settings, "weather")
+    names = [f"{p.key}:{f}" for p in chosen.points for f in WEATHER_FIELDS]
+    mine = store[store["series"].isin(names)].drop_duplicates(["series", "observed"], keep="first")
+    values = mine.pivot(index="observed", columns="series", values="value")
+    frame = group_days(values, chosen)
+    for column in ("rain", "hdd", "cdd"):
+        frame[f"{column}_anomaly"] = anomaly(frame[column], window, years)
+    frame["available"] = mine.groupby("observed")["vintage"].max().reindex(frame.index)
+    return WeatherRun(chosen, frame.dropna(subset=[*WEATHER_FIELDS]), window, years)
+
+
+def enso_frame(settings: Settings) -> pd.DataFrame:
+    """The stored Oceanic Nino Index with its confirmed regime.
+
+    Args:
+        settings: Configuration.
+
+    Returns:
+        Frame ``season_end, oni, available, regime`` (+1 El Nino, -1 La Nina, 0 neither, after five seasons in a row),
+        first stored values. ``DataNotFoundError`` when nothing is stored.
+    """
+    first = public_store(settings, "enso").drop_duplicates(["series", "observed"], keep="first")
+    out = first.rename(columns={"observed": "season_end", "value": "oni", "vintage": "available"})
+    out = out[["season_end", "oni", "available"]].reset_index(drop=True)
+    return out.assign(regime=enso_regime(out["oni"]))
