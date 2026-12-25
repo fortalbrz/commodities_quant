@@ -15,8 +15,9 @@ import datetime as dt
 import logging
 import math
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import asdict
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import numpy as np
 import pandas as pd
@@ -32,8 +33,10 @@ from commodities_quant.errors import (
     ContractError,
     DataNotFoundError,
     DependencyError,
+    LicenseError,
 )
 from commodities_quant.ml import MIN_TRAIN_ROWS
+from commodities_quant.parameters import Parameters, configured, defaults_for
 from commodities_quant.regime import MAX_STATES, MIN_FIT_ROWS
 from commodities_quant.risk_models import MAX_FHS_CELLS
 from commodities_quant.rolls import MAX_DEPTH
@@ -53,7 +56,7 @@ except ImportError as exc:  # pragma: no cover - exercised by a test that hides 
 logger = logging.getLogger(__name__)
 
 Day = Annotated[dt.date | None, Query(description="ISO date, e.g. 2026-12-08.")]
-Depth = Annotated[int, Query(ge=1, le=MAX_DEPTH, description="Roll-cycle depth: 1 = front.")]
+Depth = Annotated[int | None, Query(ge=1, le=MAX_DEPTH, description="Roll-cycle depth: 1 = front.")]
 Bucket = Literal["month", "week", "dayofyear"]
 Sizing = Literal["per_asset", "equal", "inverse_vol", "risk_parity", "hrp"]
 OptionModel = Literal["black76", "bachelier", "baw"]
@@ -88,11 +91,11 @@ MAX_BOOT_CELLS = 2 * 10**7
 MAX_PORTFOLIO_ROWS = 10**4
 
 HOST = "127.0.0.1"
-DEFAULT_PORT = 8765
 
 #: Exception type -> HTTP status, most specific first.
 STATUS: tuple[tuple[type[Exception], int], ...] = (
     (DataNotFoundError, 404),
+    (LicenseError, 403),
     (DependencyError, 501),
     (ConfigError, 400),  # includes UnitError
     (ContractError, 400),
@@ -103,7 +106,29 @@ STATUS: tuple[tuple[type[Exception], int], ...] = (
 Asset = Annotated[str, Field(min_length=1, max_length=64)]
 
 
-class LeadLagBody(BaseModel):
+#: Parameters of the application that is answering (set for each request).
+_PARAMETERS: ContextVar[Parameters | None] = ContextVar("parameters", default=None)
+
+
+class _Body(BaseModel):
+    """A request body whose missing fields take the configured value before they are checked."""
+
+    _section: ClassVar[str] = ""
+
+    def __init_subclass__(cls, section: str, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._section = section
+
+    @model_validator(mode="before")
+    @classmethod
+    def _configured(cls, data: Any) -> Any:
+        parameters = _PARAMETERS.get()
+        if parameters is None or not isinstance(data, dict):
+            return data
+        return {**defaults_for(parameters, cls._section, cls.model_fields), **data}
+
+
+class LeadLagBody(_Body, section="leadlag"):
     """``POST /v1/leadlag``: :func:`~commodities_quant.services.leadlag_run` arguments (positive lag: x leads)."""
 
     x: Asset
@@ -112,7 +137,7 @@ class LeadLagBody(BaseModel):
     depth: BodyDepth = 1
 
 
-class CointBody(BaseModel):
+class CointBody(_Body, section="coint"):
     """``POST /v1/cointegration``: :func:`~commodities_quant.services.coint_run` arguments (stored levels)."""
 
     assets: list[Asset] = Field(min_length=2, max_length=JOHANSEN_MAX_SERIES)
@@ -125,7 +150,7 @@ class CointBody(BaseModel):
     device: Device = None
 
 
-class UnitRootBody(BaseModel):
+class UnitRootBody(_Body, section="unitroot"):
     """``POST /v1/unitroot``: :func:`~commodities_quant.services.unitroot_run` arguments."""
 
     asset: Asset
@@ -134,7 +159,7 @@ class UnitRootBody(BaseModel):
     depth: BodyDepth = 1
 
 
-class DeseasonBody(BaseModel):
+class DeseasonBody(_Body, section="deseason"):
     """``POST /v1/deseasonalize``: :func:`~commodities_quant.services.deseason_run` arguments (stored levels)."""
 
     asset: Asset
@@ -147,7 +172,7 @@ class DeseasonBody(BaseModel):
 SORENSEN_MAX_HARMONICS = 2
 
 
-class CurveSeasonBody(BaseModel):
+class CurveSeasonBody(_Body, section="curve_season"):
     """``POST /v1/curve-seasonality``: :func:`~commodities_quant.services.curve_season_run` arguments."""
 
     root: Asset
@@ -163,7 +188,7 @@ class CurveSeasonBody(BaseModel):
         return self
 
 
-class BacktestBody(BaseModel):
+class BacktestBody(_Body, section="backtest"):
     """``POST /v1/backtest``: :func:`~commodities_quant.services.backtest_run` arguments."""
 
     signal: str
@@ -188,7 +213,7 @@ class BacktestBody(BaseModel):
     include_daily: bool = False
 
 
-class RegimeBody(BaseModel):
+class RegimeBody(_Body, section="regime"):
     """``POST /v1/regime``: :func:`~commodities_quant.services.regime_run` arguments."""
 
     asset: Asset
@@ -200,7 +225,7 @@ class RegimeBody(BaseModel):
     include_daily: bool = False
 
 
-class MLBody(BaseModel):
+class MLBody(_Body, section="ml"):
     """``POST /v1/ml``: :func:`~commodities_quant.services.ml_run` arguments."""
 
     assets: list[Asset] = Field(min_length=1, max_length=1000)
@@ -213,7 +238,7 @@ class MLBody(BaseModel):
     include_daily: bool = False
 
 
-class SweepBody(BaseModel):
+class SweepBody(_Body, section="sweep"):
     """``POST /v1/sweep``: :func:`~commodities_quant.services.sweep_run` arguments."""
 
     assets: list[str] = Field(min_length=1, max_length=1000)
@@ -233,7 +258,7 @@ class SweepBody(BaseModel):
         return self
 
 
-class ValidateBody(SweepBody):
+class ValidateBody(SweepBody, section="validate"):
     """``POST /v1/validate``: :func:`~commodities_quant.services.validate_run` arguments (the sweep's grid and more)."""
 
     n_boot: int = Field(1000, ge=2, le=MAX_BOOTSTRAP)
@@ -294,7 +319,7 @@ class QuoteRow(BaseModel):
     rate: float | None = None
 
 
-class QuotesBody(BaseModel):
+class QuotesBody(_Body, section="iv"):
     """``POST /v1/options/iv``: quote rows."""
 
     quotes: list[QuoteRow] = Field(min_length=1, max_length=MAX_ELEMENTS)
@@ -309,7 +334,7 @@ class Grid(BaseModel):
     t: list[float] = Field(min_length=1, max_length=1000)
 
 
-class SurfaceBody(BaseModel):
+class SurfaceBody(_Body, section="iv"):
     """``POST /v1/options/surface``: quote rows of one date and root, and an optional grid."""
 
     quotes: list[QuoteRow] = Field(min_length=1, max_length=MAX_ELEMENTS)
@@ -330,7 +355,7 @@ class PositionRow(BaseModel):
     rate: float | None = None
 
 
-class TailRiskBody(BaseModel):
+class TailRiskBody(_Body, section="tail_risk"):
     """``POST /v1/risk/tail``: :func:`~commodities_quant.services.tail_risk_run` arguments."""
 
     roots: list[Asset] = Field(min_length=1, max_length=1000)
@@ -350,7 +375,7 @@ class TailRiskBody(BaseModel):
         return self
 
 
-class RiskBody(BaseModel):
+class RiskBody(_Body, section="risk"):
     """``POST /v1/risk``: :func:`~commodities_quant.services.risk_run` arguments."""
 
     portfolio: list[PositionRow] = Field(min_length=1, max_length=MAX_PORTFOLIO_ROWS)
@@ -463,6 +488,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="commodities-quant", version=__version__, docs_url="/docs", redoc_url=None)
     _install_handlers(app)
 
+    @app.middleware("http")
+    async def with_parameters(request: Request, call_next: Any) -> Any:
+        _PARAMETERS.set(cfg.parameters)
+        return await call_next(request)
+
+    def chosen(section: str, key: str, value: Any) -> Any:
+        """A query value, or the configured one when it was left out."""
+        return value if value is not None else cfg.parameters[section][key]
+
+    def free_prices() -> None:
+        """Refuse a route that would return prices of a paid vendor."""
+        if cfg.data_source != "free":
+            raise LicenseError(
+                f"prices of {cfg.data_source} are licensed and are not served; ask for a computed result"
+            )
+
     @app.get("/v1/health")
     def health() -> dict[str, Any]:
         try:
@@ -482,11 +523,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/v1/history/{root}")
     def history(root: str, start: Day = None, end: Day = None) -> dict[str, Any]:
         spec = cfg.spec(root)
+        free_prices()
         rows = services.history(cfg, spec.root, start=start, end=end)
         return {"root": spec.root, "unit": spec.unit, "currency": spec.currency, "rows": to_records(rows)}
 
     @app.get("/v1/curves/{root}")
     def curves(root: str, date: Day = None, backfilled: bool = False) -> dict[str, Any]:
+        free_prices()
         view = services.curve(cfg, root, date=date, backfilled=backfilled)
         return {
             "root": view.root,
@@ -497,25 +540,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     @app.get("/v1/continuous/{root}")
-    def continuous(root: str, depth: Depth = 1, start: Day = None, end: Day = None) -> dict[str, Any]:
+    def continuous(root: str, depth: Depth = None, start: Day = None, end: Day = None) -> dict[str, Any]:
+        depth = chosen("continuous", "depth", depth)
         spec = cfg.spec(root)
+        free_prices()
         rows = services.continuous(cfg, spec.root, depth=depth, start=start, end=end)
         return {"root": spec.root, "unit": spec.unit, "depth": depth, "rows": to_records(rows)}
 
     @app.get("/v1/carry/{root}")
-    def carry(root: str, near: Depth = 1, far: Depth = 2, start: Day = None, end: Day = None) -> dict[str, Any]:
+    def carry(root: str, near: Depth = None, far: Depth = None, start: Day = None, end: Day = None) -> dict[str, Any]:
         spec = cfg.spec(root)
         rows = services.carry(cfg, spec.root, near=near, far=far, start=start, end=end)
+        if cfg.data_source != "free":
+            rows = rows.drop(columns=["near_price", "far_price"])
         return {"root": spec.root, "unit": "annualised fraction", "rows": to_records(rows)}
 
     @app.get("/v1/spreads/{name}/series")
-    def spread_series(name: str, depth: Depth = 1, start: Day = None, end: Day = None) -> dict[str, Any]:
+    def spread_series(name: str, depth: Depth = None, start: Day = None, end: Day = None) -> dict[str, Any]:
+        depth = chosen("spread", "depth", depth)
         spec = cfg.spread(name)
+        free_prices()
         rows = services.spread(cfg, spec.name, depth=depth, start=start, end=end)
         return {"name": spec.name, "unit": spec.unit, "depth": depth, "rows": to_records(rows)}
 
     @app.get("/v1/seasonal/{target}")
-    def seasonal(target: str, by: Bucket = "month", depth: Depth = 1) -> dict[str, Any]:
+    def seasonal(target: str, by: Bucket | None = None, depth: Depth = None) -> dict[str, Any]:
+        by = chosen("seasonal", "by", by)
         view = services.seasonal(cfg, target, by=by, depth=depth)
         name = cfg.spread(target).name if target.strip().lower() in cfg.spreads else cfg.spec(target).root
         return {"target": name, "series": view.label, "unit": view.unit, "by": by,
@@ -756,7 +806,8 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
         }
 
 
-def serve(port: int = DEFAULT_PORT, settings: Settings | None = None) -> None:
+@configured("serve")
+def serve(port: int = 8765, settings: Settings | None = None) -> None:
     """Serve :func:`create_app` on ``127.0.0.1:port`` until interrupted.
 
     Args:

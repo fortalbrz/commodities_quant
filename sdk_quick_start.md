@@ -60,6 +60,24 @@ otherwise; results agree between the two, and `device="cpu"` forces one. Errors 
 `ConfigError`; problems in the data (a missing price, a short history) give `NaN`, a note and a log line, never an
 exception.
 
+**Parameters.** Every default used below (windows, targets, costs, seeds, the cost limit of paid downloads) can be changed in
+`config.toml`, for the SDK, the commands and the API at once. An argument still wins:
+
+```toml
+[parameters.backtest]
+target = 0.15
+max_gross = 2.0
+
+[parameters.lookback]
+momentum = 126
+```
+
+```python
+print(settings.parameters["backtest"]["target"])  # the value in force
+```
+
+`commodities-quant parameters` lists them with their origin; `config.example.toml` has them all, commented.
+
 ## 2. Products, histories and curves
 
 **Context.** A *curve history* is one row per (base date, contract): its maturity and last price. Everything else is
@@ -847,11 +865,13 @@ sections above.
 
 ## 16. Keys and accounts
 
-Most data needs no key: Yahoo and B3 prices, CFTC positioning, NASA weather and the NOAA index. One free source needs one:
+Most data needs no key: Yahoo and B3 prices, CFTC positioning, NASA weather and the NOAA index. Two sources need one, and
+one of them costs money:
 
 | Variable | For | Cost |
 |---|---|---|
 | `EIA_API_KEY` | `fetch-data eia`: US oil and gas stocks | free |
+| `DATABENTO_API_KEY` | `fetch --provider databento`: settlements since 2010 | **paid**, by download |
 
 **Get the EIA key**
 
@@ -859,6 +879,15 @@ Most data needs no key: Yahoo and B3 prices, CFTC positioning, NASA weather and 
 2. Fill in your name and e-mail, accept the terms and send the form.
 3. EIA sends the key by e-mail, a line of about 40 letters and digits. If it is not there after a few minutes, look in the
    spam folder.
+
+**Get the Databento key**
+
+1. Create an account at <https://databento.com/signup>. New accounts get a credit (US$ 125 for six months when this was
+   written; the site has the current terms).
+2. **Before anything else, set a monthly limit** in the portal, under Billing. Without one, spending has no ceiling on their
+   side.
+3. Open <https://databento.com/portal/keys> and copy the key: 32 characters that start with `db-`.
+4. Install the client: `pip install "commodities-quant[databento]"` (in this repository, `uv sync --all-extras`).
 
 **Store a key.** Keys are read from environment variables only, never from `config.toml`, and the package does not load
 `.env` files. The commands below ask for the key, so it does not stay in the history of the terminal. Never commit a
@@ -870,7 +899,8 @@ Windows (PowerShell), for your user, from the next terminal on:
 [Environment]::SetEnvironmentVariable("EIA_API_KEY", (Read-Host "EIA key"), "User")
 ```
 
-Without a terminal: Start menu, "Edit environment variables for your account", New, name `EIA_API_KEY`.
+Without a terminal: Start menu, "Edit environment variables for your account", New, name `EIA_API_KEY`. For Databento, do
+the same with the name `DATABENTO_API_KEY`.
 
 Linux and macOS, for the current terminal:
 
@@ -888,5 +918,25 @@ commodities-quant fetch-data eia
 commodities-quant inventories
 ```
 
-`HTTP 403` means that EIA refused the key: copy it again, without spaces. To replace a leaked key, register again and store
-the new one.
+**Buy the first history.** Ask the price, then buy. Above the limit nothing is bought:
+
+```bash
+commodities-quant fetch ZS --provider databento --start 2010-06-07 --dry-run
+commodities-quant fetch ZS --provider databento --start 2010-06-07
+commodities-quant --source databento show ZS
+```
+
+The limit is US$ 5 per download. Change it for one call with `--max-usd`, or for good in `config.toml`:
+
+```toml
+[parameters.databento]
+max_usd = 5.0
+```
+
+The files received stay in `data/vendor/databento/raw/` and are never bought twice. Paid prices have their own store, out of
+git; `--source databento`, `COMMODITIES_QUANT_SOURCE` or `data_source` in `config.toml` selects it. The licence is yours:
+do not commit or pass on the prices. The API refuses to serve them. If the command says that prices are many times the
+free ones, stop and check the unit.
+
+`HTTP 403` means that EIA refused the key, and `401` that Databento did: copy it again, without spaces. To
+replace a leaked key, register again at EIA or delete it in the Databento portal, and store the new one.

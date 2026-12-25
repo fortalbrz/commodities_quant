@@ -6,41 +6,65 @@ No I/O: :mod:`commodities_quant.services` loads the stored data and calls these.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
+from commodities_quant.errors import ConfigError
 from commodities_quant.ml import MLResult, ridge_signal
 from commodities_quant.panel import AssetPanel
 from commodities_quant.regime import RegimeResult, cusum, hmm_filter
 
-#: Rows of a full training window, and the history from which it is used.
-FULL_WINDOW, FULL_HISTORY = 756, 1008
-#: Smallest automatic window.
-MIN_WINDOW = 250
-#: Lookbacks of the ridge features with a full and with a short window.
-LOOKBACKS, SHORT_LOOKBACKS = (21, 63, 126, 252), (5, 21, 63)
 _YEAR = 252
 
 
-def fit_window(rows: int) -> tuple[int, str]:
+@dataclass(frozen=True)
+class WindowRule:
+    """How the automatic training window is chosen.
+
+    Attributes:
+        full: Rows of a full window.
+        full_history: Rows of history from which it is used; below, half the history.
+        minimum: Smallest window.
+        lookbacks: Lookbacks of the ridge features with a full window.
+        short_lookbacks: And with a shorter one.
+    """
+
+    full: int = 756
+    full_history: int = 1008
+    minimum: int = 250
+    lookbacks: Sequence[int] = (21, 63, 126, 252)
+    short_lookbacks: Sequence[int] = (5, 21, 63)
+
+    def __post_init__(self) -> None:
+        """Check the rule."""
+        if not (1 <= self.minimum <= self.full <= self.full_history):
+            raise ConfigError(
+                f"model_window needs 1 <= minimum <= full <= full_history, got {self.minimum}, {self.full}, "
+                f"{self.full_history}"
+            )
+
+
+def fit_window(rows: int, rule: WindowRule | None = None) -> tuple[int, str]:
     """The training window for a history of ``rows`` rows.
 
     Args:
         rows: Rows available.
+        rule: The rule (default: :class:`WindowRule`'s).
 
     Returns:
         ``(window, note)``: 756 rows when there are at least 1,008, otherwise half of them and at least 250. The note is
         empty for a full window.
     """
-    if rows >= FULL_HISTORY:
-        return FULL_WINDOW, ""
-    window = max(MIN_WINDOW, rows // 2)
-    if rows <= MIN_WINDOW:
-        return window, f"only {rows} rows; at least {MIN_WINDOW} are needed to fit and more to test"
-    return window, f"short history: {rows} rows, fitted on {window} instead of {FULL_WINDOW}"
+    rule = rule or WindowRule()
+    if rows >= rule.full_history:
+        return rule.full, ""
+    window = min(rule.full, max(rule.minimum, rows // 2))
+    if rows <= rule.minimum:
+        return window, f"only {rows} rows; at least {rule.minimum} are needed to fit and more to test"
+    return window, f"short history: {rows} rows, fitted on {window} instead of {rule.full}"
 
 
 @dataclass(frozen=True)
@@ -68,7 +92,13 @@ class RegimeRun:
 
 
 def regime_report(
-    returns: pd.Series, asset: str, n_states: int = 2, fit_rows: int | None = None, k: float = 0.5, h: float = 5.0
+    returns: pd.Series,
+    asset: str,
+    n_states: int = 2,
+    fit_rows: int | None = None,
+    k: float = 0.5,
+    h: float = 5.0,
+    rule: WindowRule | None = None,
 ) -> RegimeRun:
     """Volatility regimes and mean shifts of one return series.
 
@@ -79,11 +109,12 @@ def regime_report(
         fit_rows: Rows the HMM is fitted on, from the first (default: :func:`fit_window`).
         k: CUSUM allowance in standard deviations.
         h: CUSUM threshold in standard deviations.
+        rule: Of the automatic window.
 
     Returns:
         The run; the states are NaN when the history is shorter than the window. ``ConfigError`` on bad arguments.
     """
-    auto, note = fit_window(len(returns))
+    auto, note = fit_window(len(returns), rule)
     window = auto if fit_rows is None else fit_rows
     result = hmm_filter(returns, n_states=n_states, fit_rows=window)
     likely = result.prob.dropna().idxmax(axis=1)
@@ -142,6 +173,7 @@ def ml_report(
     step: int = 63,
     alpha: float = 10.0,
     skipped: Mapping[str, str] | None = None,
+    rule: WindowRule | None = None,
 ) -> MLRun:
     """Walk-forward ridge predictions of a panel, up to its last row.
 
@@ -153,13 +185,15 @@ def ml_report(
         step: Rows between refits.
         alpha: Ridge penalty per training sample.
         skipped: Passed through to the result.
+        rule: Of the automatic window and the lookbacks.
 
     Returns:
         The run. ``ConfigError`` on bad arguments.
     """
-    auto, note = fit_window(len(panel.pnl))
+    rule = rule or WindowRule()
+    auto, note = fit_window(len(panel.pnl), rule)
     window = auto if train_rows is None else train_rows
-    lookbacks = LOOKBACKS if window >= FULL_WINDOW else SHORT_LOOKBACKS
+    lookbacks = tuple(rule.lookbacks if window >= rule.full else rule.short_lookbacks)
     result = ridge_signal(panel, horizon, lookbacks, window, step, alpha, extra=extra, tail=True)
     some = result.pred.dropna(how="all")
     first = pd.Timestamp(some.index[0]) if len(some) else None
