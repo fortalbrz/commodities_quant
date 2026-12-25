@@ -25,6 +25,7 @@ from commodities_quant.config import Settings, load_settings
 from commodities_quant.contracts import ContractSpec
 from commodities_quant.errors import BackendError, ConfigError, ContractError, DataNotFoundError, DependencyError
 from commodities_quant.fetch import fetch_history
+from commodities_quant.option_models import TREE_STEPS, option_vol, price_option, resolve_model
 from commodities_quant.options import load_option_quotes
 from commodities_quant.providers import PROVIDERS
 from commodities_quant.risk import load_portfolio
@@ -628,6 +629,56 @@ def iv_command(
             "k": f"{atm['k']:+.3f}" if atm is not None else "", "quotes": len(group),
         })  # fmt: skip
     _ui.show(_ui.table(pd.DataFrame(rows), title="At-the-money vols"))
+
+
+@app.command("price-option", rich_help_panel=RISK)
+def price_option_command(
+    forward: Annotated[float, typer.Option(help="Futures price (negative only with bachelier).")],
+    strike: Annotated[float, typer.Option(help="Strike.")],
+    years: Annotated[float, typer.Option(min=0.0, help="Years to expiry (calendar days / 365).")],
+    vol: Annotated[
+        float | None, typer.Option(min=0.0, help="Volatility: 0.2 = 20 %; price units per sqrt(year) for bachelier.")
+    ] = None,
+    price: Annotated[float | None, typer.Option(help="Premium: solve for its implied vol instead of --vol.")] = None,
+    rate: Annotated[float, typer.Option(help="Continuously compounded rate, 0.04 = 4 %.")] = 0.0,
+    call: Annotated[bool, typer.Option("--call/--put", help="Option kind.")] = True,
+    model: Annotated[
+        str | None, typer.Option(help="black76 | bachelier (European), baw | bjs | tree (American).")
+    ] = None,
+    style: Annotated[
+        str | None, typer.Option(help="european | american: picks black76 or baw when --model is omitted.")
+    ] = None,
+    steps: Annotated[int, typer.Option(min=1, help="Steps of the tree model.")] = TREE_STEPS,
+) -> None:
+    """Price and Greeks of one option on a future, or its implied vol when --price is given."""
+    if (vol is None) == (price is None):
+        _fail("give --vol or --price" + ("" if vol is None else ", not both"))
+    option = (forward, strike, years)
+    try:
+        name, exercise = resolve_model(model, style)
+        if price is not None:
+            vol = float(option_vol(price, *option, rate, call, model=name, steps=steps))
+            if math.isnan(vol):
+                _ui.problem(
+                    f"no implied vol: no {name} vol gives a premium of {price:g} (at or below the intrinsic value, above "
+                    "every model price, expired, or a price at or below zero in a lognormal model)"
+                )
+                raise typer.Exit(1)
+        value = price_option(*option, vol, rate, call, model=name, greeks=True, steps=steps)
+    except ConfigError as exc:
+        _fail(str(exc))
+    if math.isnan(float(value.price)) or value.greeks is None:
+        _ui.problem(f"no price from {name}: it needs a positive forward and strike (--model bachelier takes any)")
+        raise typer.Exit(1)
+    rows = {
+        "model": f"{name} ({exercise})",
+        "price": float(value.price),
+        "vol" if price is None else "implied vol": vol,
+    }
+    kind = "Call" if call else "Put"
+    _ui.info(f"{kind} {strike:g} on a future at {forward:g}, {years:g} years, rate {rate:g}")
+    _ui.show(_ui.kv_table(rows | {k: float(v) for k, v in value.greeks.items()}, floatfmt="{:.6g}"))
+    _ui.info("vega per 1.00 of vol, theta per year, rho per 1.00 of rate")
 
 
 def _relationship(call: Callable[[], Any], label: str) -> Any:

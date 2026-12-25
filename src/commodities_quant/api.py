@@ -33,6 +33,7 @@ from commodities_quant.errors import (
     DataNotFoundError,
     DependencyError,
 )
+from commodities_quant.option_models import AMERICAN_MODELS, TREE_STEPS, price_option, resolve_model
 from commodities_quant.risk_models import MAX_FHS_CELLS
 from commodities_quant.rolls import MAX_DEPTH
 from commodities_quant.services import MAX_BOOTSTRAP, MAX_K_AR_DIFF, MAX_LAG
@@ -54,7 +55,8 @@ Day = Annotated[dt.date | None, Query(description="ISO date, e.g. 2026-12-08.")]
 Depth = Annotated[int, Query(ge=1, le=MAX_DEPTH, description="Roll-cycle depth: 1 = front.")]
 Bucket = Literal["month", "week", "dayofyear"]
 Sizing = Literal["per_asset", "equal", "inverse_vol", "risk_parity", "hrp"]
-OptionModel = Literal["black76", "bachelier", "baw"]
+OptionModel = Literal["black76", "bachelier", "baw", "bjs", "tree"]
+ExerciseStyle = Literal["european", "american"]
 
 Device = Literal["cpu", "gpu", "auto"] | None
 
@@ -78,7 +80,11 @@ Rows = Annotated[int, Field(ge=1, le=MAX_WINDOW)]
 #: Request size limits (422 beyond).
 MAX_ELEMENTS = 10**6
 MAX_TAIL_SIMS = 10**5
-MAX_BAW_ELEMENTS = 10**5  # BAW solves a critical price per element (about 50 us each, vectorised)
+MAX_AMERICAN_PRICES = 10**5  # the baw and bjs formulas cost about 50 us an element, vectorised
+#: Prices per element when an American model also returns Greeks (central differences).
+AMERICAN_GREEKS_PRICES = 8
+MAX_TREE_STEPS = 2_000
+MAX_TREE_WORK = 500_000  # prices x steps of one request: a tree is a loop (about 8 ms a price at 500 steps)
 MAX_PATHS = 10**7
 MAX_COMBINATIONS = 10**4
 #: Replicates x combinations of one ``/v1/validate`` request (each such array is 8 bytes a cell).
@@ -224,8 +230,9 @@ class ValidateBody(SweepBody):
 class PriceBody(BaseModel):
     """``POST /v1/options/price``: option inputs, scalars or equal-length lists.
 
-    ``model``: ``black76`` (default), ``bachelier`` (normal vol, negative prices allowed) or ``baw`` (American,
-    no Greeks).
+    ``model``: ``black76`` and ``bachelier`` (normal vol, negative prices allowed) are European; ``baw``, ``bjs`` and
+    ``tree`` (``steps``) are American. ``style`` alone picks ``black76`` or ``baw``; neither means ``black76``. A model
+    that does not price the style is refused.
     """
 
     f: float | list[float]
@@ -236,17 +243,28 @@ class PriceBody(BaseModel):
     is_call: bool | list[bool] = True
     greeks: bool = False
     device: Device = None
-    model: OptionModel = "black76"
+    model: OptionModel | None = None
+    style: ExerciseStyle | None = None
+    steps: int = Field(TREE_STEPS, ge=1, le=MAX_TREE_STEPS)
 
     @model_validator(mode="after")
     def _lengths(self) -> PriceBody:
-        if self.model == "baw" and self.greeks:
-            raise ValueError("greeks are not available for the baw model")
+        try:
+            model, _ = resolve_model(self.model, self.style)
+        except ConfigError as exc:
+            raise ValueError(str(exc)) from exc
         lengths = {len(v) for v in (self.f, self.k, self.t, self.sigma, self.r, self.is_call) if isinstance(v, list)}
         if lengths and max(lengths) > MAX_ELEMENTS:
             raise ValueError(f"at most {MAX_ELEMENTS} elements per array")
-        if self.model == "baw" and lengths and max(lengths) > MAX_BAW_ELEMENTS:
-            raise ValueError(f"at most {MAX_BAW_ELEMENTS} elements per array for the baw model")
+        if model in AMERICAN_MODELS:
+            prices = max(lengths, default=1) * (AMERICAN_GREEKS_PRICES if self.greeks else 1)
+            if prices > MAX_AMERICAN_PRICES:
+                raise ValueError(f"{prices} prices ({AMERICAN_GREEKS_PRICES} per element with Greeks); at most "
+                                 f"{MAX_AMERICAN_PRICES} per request for the {model} model")  # fmt: skip
+            if model == "tree" and prices * self.steps > MAX_TREE_WORK:
+                raise ValueError(f"{prices} prices x {self.steps} steps; at most {MAX_TREE_WORK} for the tree model")
+            if model == "tree" and self.greeks and self.steps < 3:
+                raise ValueError("tree Greeks need steps >= 3")
         if len(lengths - {1}) > 1:
             raise ValueError(f"lists must have equal lengths (or length 1), got {sorted(lengths)}")
         return self
@@ -499,8 +517,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 def _compute_routes(app: FastAPI, cfg: Settings) -> None:
     from commodities_quant import services
-    from commodities_quant.option_models import bachelier_greeks, bachelier_price, baw_price
-    from commodities_quant.options import black76_greeks, black76_price
 
     @app.post("/v1/backtest")
     def backtest(body: BacktestBody) -> dict[str, Any]:
@@ -546,16 +562,11 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
     def price(body: PriceBody) -> dict[str, Any]:
         args = (_array(body.f), _array(body.k), _array(body.t), _array(body.sigma), _array(body.r),
                 _array(body.is_call, bool))  # fmt: skip
-        if body.model == "bachelier":
-            out: dict[str, Any] = {"price": jsonable(bachelier_price(*args))}
-            if body.greeks:
-                out["greeks"] = jsonable(bachelier_greeks(*args))
-            return out
-        if body.model == "baw":
-            return {"price": jsonable(baw_price(*args))}
-        out = {"price": jsonable(black76_price(*args, device=cfg.device_for(body.device)))}
-        if body.greeks:
-            out["greeks"] = jsonable(black76_greeks(*args, device=cfg.device_for(body.device)))
+        value = price_option(*args, model=body.model, style=body.style, greeks=body.greeks, steps=body.steps,
+                             device=cfg.device_for(body.device))  # fmt: skip
+        out: dict[str, Any] = {"model": value.model, "style": value.style, "price": jsonable(value.price)}
+        if value.greeks is not None:
+            out["greeks"] = jsonable(value.greeks)
         return out
 
     @app.post("/v1/options/iv")
