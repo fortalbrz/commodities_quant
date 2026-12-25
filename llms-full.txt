@@ -2,7 +2,7 @@
 
 <summary>
 Commodity futures research toolkit: curves and rolls, spreads, seasonality, signals, backtests, options and risk.
-Status: alpha, 1.1.2 (all milestones through deseasonalization, plus the seven feature sets of docs/future_features.md). Implemented today: the CPU/GPU compute backend, the error
+Status: alpha, 1.2.0 (all milestones through deseasonalization, plus the seven feature sets of docs/future_features.md). Implemented today: the CPU/GPU compute backend, the error
 hierarchy, metadata-driven products (any root from instruments.toml / config.toml), free providers (Yahoo, B3, B3
 mirror, CSV), Parquet storage, the curve service, the generic proxy backfill, roll schedules, tradable continuous
 series, roll yield, units, spreads (metadata-driven, tradable pnl), seasonality, half-life / ADF / Engle-Granger, signals,
@@ -25,7 +25,7 @@ Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Pyth
 </summary>
 
 <install>
-pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"   # PyPI: 1.1.2 pending
+pip install "commodities-quant[all]"
 core: numpy, pandas, pyarrow, requests.  extras: cli (typer, rich), stats (statsmodels>=0.15, arch>=9),
 api (fastapi>=0.115, uvicorn>=0.32), all (cli, stats, api), gpu (cupy-cuda13x[ctk]; NVIDIA GPU, CUDA 13, driver >= 580; not in `all`;
 skipped on macOS). Dependencies are added only when code uses them.

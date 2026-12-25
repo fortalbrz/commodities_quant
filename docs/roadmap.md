@@ -29,6 +29,11 @@ written.
   `backtest / sweep`; notebook 04.
   Spec: [signals](superpowers/specs/2026-12-19-signals-backtest-design.md) ·
   plan: [plan](superpowers/plans/2026-12-19-signals-backtest.md).
+- [x] **M15 — Release 1.2.0**: public data with release dates (COT, weather, ENSO, EIA stocks), Databento settlements,
+  regimes and ML in the services, paper accounts, Student-t GARCH, `price-option` with Bjerksund-Stensland and SABR, every
+  parameter in `config.toml`; notebooks 17 to 19. EIA and Databento are not verified with a real key.
+  Spec: [roadmap to 1.2.0](superpowers/specs/2026-12-25-roadmap-1-2-0-design.md); plans of 2026-12-25 in
+  `docs/superpowers/plans/`.
 - [x] **M14 — Point-in-time revisions and a survivorship-aware universe** (`feat/infrastructure`, release 1.1.2): vintage
   tables (`as_of`, `pit_series`, look-ahead gap, revision bias), universe membership and survivorship bias;
   `vintage_run`, `universe_run`, commands `vintages` and `universe`; notebook 16. Paid providers, the order layer and

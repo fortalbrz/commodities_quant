@@ -23,7 +23,7 @@ def test_version_single_source() -> None:
     assert meta["project"]["dynamic"] == ["version"]
     assert "version" not in meta["project"]
     assert meta["tool"]["hatch"]["version"]["path"] == "src/commodities_quant/__init__.py"
-    assert __version__ == "1.1.2"
+    assert __version__ == "1.2.0"
 
 
 def test_changelog_has_version() -> None:
