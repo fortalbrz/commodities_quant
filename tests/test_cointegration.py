@@ -13,7 +13,7 @@ import pytest
 pytest.importorskip("arch")
 from commodities_quant import cointegration
 from commodities_quant.backend import gpu_available
-from commodities_quant.errors import DependencyError
+from commodities_quant.errors import ConfigError, DependencyError
 
 
 def _pair(seed: int = 0, n: int = 800, beta: float = 2.0) -> tuple[pd.Series, pd.Series]:
@@ -394,3 +394,9 @@ def test_johansen_hedge_does_not_warn_asymptotic(caplog) -> None:
     with caplog.at_level(logging.WARNING):
         cointegration.hedge_ratio(levels["a"], levels["b"], method="johansen")
     assert "asymptotic" not in caplog.text  # the hedge uses only the vector, never the rank
+
+
+def test_a_negative_seed_is_refused() -> None:
+    levels = pd.DataFrame(np.random.default_rng(0).normal(size=(200, 2)).cumsum(axis=0), columns=["a", "b"])
+    with pytest.raises(ConfigError, match="seed must be >= 0"):
+        cointegration.johansen(levels, seed=-1)

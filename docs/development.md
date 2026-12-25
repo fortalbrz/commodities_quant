@@ -14,7 +14,8 @@ environment to 3.12.
 - Absolute imports, Google docstrings, lazy `%` logging, no `print` outside the CLI — enforced by `ruff.toml`.
 - One `logger = logging.getLogger(__name__)` per module.
 - Tests: offline by default (fakes, `tmp_path`); real services behind `@pytest.mark.live`.
-- Every new env var / config key goes into `.env.example` / `config.example.toml` and `llms-full.txt`.
+- Every new env var / config key goes into `.env.example` / `config.example.toml` and `llms-full.txt`; a config key also goes
+  into `configuration.md` (`tests/test_configuration_doc.py` fails on drift).
 - A new default goes into a section of `src/commodities_quant/parameters.toml` and, commented, into `config.example.toml`; the
   service is decorated with `@configured("<section>")`. `tests/test_parameters.py` compares both files with the signatures.
 

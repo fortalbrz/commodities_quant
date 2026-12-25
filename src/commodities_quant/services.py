@@ -631,7 +631,10 @@ def _signal_score(
     if name == INVENTORY_SIGNAL:
         return inventory_score(settings, panel, window)
     if name == "ml":
-        return ml_report(panel, train_rows=window or None, rule=_window_rule(settings)).pred
+        own = settings.parameters["ml"]
+        extra = _ml_features(settings, panel, data.yields, own["features"])
+        rule = _window_rule(settings)
+        return ml_report(panel, extra, own["horizon"], window or None, own["step"], own["alpha"], rule=rule).pred
     return _score(name, panel, data.yields, window, skip, by, min_years)
 
 

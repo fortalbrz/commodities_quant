@@ -52,6 +52,7 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/exogenous.py](src/commodities_quant/exogenous.py): COT, fundamentals and weather from user-supplied files, aligned as of the release date (`align_release`)
 - [src/commodities_quant/providers/databento.py](src/commodities_quant/providers/databento.py): PAID settlements; price first, `max_usd`, separate store (`fetch --provider databento`, `fetch_paid` in `vendor_services.py`)
 - [src/commodities_quant/paper.py](src/commodities_quant/paper.py): paper account engine (`simulate`, `PaperRules`); accounts on disk in `paper_services.py` (`paper_init`, `paper_run`, `paper_status`, `paper_resume`, command `paper`). No real orders
+- [configuration.md](configuration.md): every table and key of config.toml, with default, valid values and meaning
 - [src/commodities_quant/parameters.toml](src/commodities_quant/parameters.toml): default parameters, overridden by `[parameters.<section>]` of config.toml
 - [src/commodities_quant/public_data.py](src/commodities_quant/public_data.py): CFTC COT download, release calendar, vintage store (`fetch_public`, `fetch-data cot`, signals `hedging` / `speculative`), NASA POWER weather, the Oceanic Nino Index, EIA stocks (`inventory_run`, `inventories`, signal `inventory`, key in `EIA_API_KEY`)
 - [src/commodities_quant/weather.py](src/commodities_quant/weather.py): weather groups (`weather.toml`), degree days, anomalies (`weather_run`, `weather`)

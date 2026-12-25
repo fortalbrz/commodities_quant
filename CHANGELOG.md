@@ -52,6 +52,8 @@ All notable changes to this project are documented here. The format follows
   Notebook 15 has a new section with two figures. On 1,000 returns with a 250-day window and a refit every 21 days,
   `rolling_var("fhs")` takes about 1 s with `dist="t"`, about twice the time of `dist="normal"`.
 - `special.student_t_pdf`, `student_t_sf` and `student_t_ppf` (no SciPy needed).
+- **Configuration guide** (`configuration.md`): every table and key of `config.toml`, with its default, valid values,
+  meaning, recipes and error messages. A test compares it with the package.
 
 ### Changed
 
@@ -69,6 +71,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`coint` and `risk` with a negative `seed`** ended with a Python error; they now say what is wrong.
 - **`backtest` with both `limit_pct` and `max_gross`**: the gross limit was applied before the limit lock, so an asset that
   could not be sold pushed the book over the limit. The open assets now make room for it
   (`execution.executable_positions`). Results change only when both options are given.
