@@ -319,11 +319,12 @@ def test_fetch_command(settings, faked) -> None:
     assert runner.invoke(cli.app, ["--source", "databento", "fetch", "ZS", "--provider", "yahoo", *cfg]).exit_code == 2
 
 
-def test_the_source_option_makes_fetch_paid(settings, faked) -> None:
+def test_a_dry_run_on_the_paid_store_only_asks_the_price(settings, faked) -> None:
     got = runner.invoke(cli.app, ["--source", "databento", "fetch", "ZS", "--start", "2026-12-01", "--dry-run",
                                   "--config", str(settings.source)])  # fmt: skip
     assert got.exit_code == 0, got.output
     assert len(faked.costs) == 2
+    assert faked.bought == []
 
 
 def test_a_vendor_error_is_one_line(settings, faked, monkeypatch) -> None:
@@ -397,3 +398,18 @@ def test_live_price_question_is_free(settings) -> None:
     run = services.fetch_paid(settings, "ZS", dt.date(2026, 11, 30), dt.date(2026, 12, 4), dry_run=True)
     assert run.status == "quoted"
     assert 0 <= run.usd < 5
+
+
+@pytest.mark.parametrize("by_file", [True, False])
+def test_the_paid_store_alone_never_buys(settings, monkeypatch, by_file) -> None:
+    def refuse(*_: object, **__: object) -> None:
+        raise AssertionError("the vendor was called")
+
+    monkeypatch.setattr(cli.services, "fetch_paid", refuse)
+    text = settings.source.read_text(encoding="utf-8")
+    if by_file:
+        settings.source.write_text('data_source = "databento"\n' + text, encoding="utf-8")
+    chosen = [] if by_file else ["--source", "databento"]
+    result = runner.invoke(cli.app, [*chosen, "fetch", "ZS", "--config", str(settings.source)])
+    assert result.exit_code == 2, result.output
+    assert "--provider databento" in result.output

@@ -11,7 +11,7 @@ All notable changes to this project are documented here. The format follows
   of the CBOT, NYMEX and COMEX roots from June 2010. The price is asked first and nothing is bought above `max_usd`
   (US$ 5 by default); `--dry-run` only asks. Files received are kept and never bought twice. Paid prices live in
   `data/vendor/databento/`, chosen with `--source`, `COMMODITIES_QUANT_SOURCE` or `data_source`; the API does not serve
-  them. Not verified with a real key yet.
+  them. Choosing the paid store never buys: `fetch` needs `--provider databento` for that. Not verified with a real key yet.
 - **Paper accounts** (`commodities-quant paper init | run | status | orders | resume`, `services.paper_init`, `paper_run`,
   `paper_status`, `paper_account`, `paper_resume`, engine `commodities_quant.paper`): follow a backtest signal day by day with
   whole contracts, next-day fills, costs, a limit per product and for the book, and a drawdown stop. Limits and capital in
