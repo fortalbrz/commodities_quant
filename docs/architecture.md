@@ -42,7 +42,8 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `instruments.py`, `instruments.toml` | Built-in product metadata and the override merge. | M1a |
 | `models.py`, `storage.py` | History schema, sentinel results, schema-checked atomic Parquet, merge. | M1a |
 | `providers/` | `Provider` / `HistorySource` protocols; Yahoo, B3, B3 mirror, CSV; registry. | M1a |
-| `providers/<vendor>.py` | Paid providers (Bloomberg, LSEG, Databento), lazy SDK import, own extra. | M1b |
+| `providers/databento.py`, `vendor_services.py` | Paid settlements: price first, limit, download, separate store. Lazy client, own extra. | 1.2.0 |
+| `parameters.py`, `parameters.toml` | Defaults of the parameters, overridden by `[parameters.<section>]` of `config.toml`. | 1.2.0 |
 | `fetch.py` | Priority fetch across a root's providers. | M1a |
 | `curves.py` | `CurveService` (curve snapshots, histories). | M1a |
 | `rolls.py` | `held_contract`, `held_contracts`, `roll_schedule`: which contract a rolled position holds. | M1b |
@@ -61,8 +62,9 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `signals/curve.py`, `signals/factors.py`, `signals/trend.py` | Curve factors and basis-momentum; skewness and idiosyncratic volatility; Carver EWMAC ensemble with expanding scalars and FDM. | M9 |
 | `regime.py` | Gaussian HMM (EM, forward filter) and CUSUM. | M9 |
 | `ml.py` | Pooled ridge signal with purged walk-forward evaluation. | M9 |
+| `model_services.py` | Regime and ridge reports on a series or a panel: window choice, in-sample and out-of-sample rows apart. | 1.2.0 |
 | `exogenous.py` | COT / fundamentals / weather from files, `align_release` (point in time). | M9 |
-| `public_data.py`, `public_services.py` | Free public data: download client, release calendars and the vintage store in `data/exogenous/` (COT, weather, ENSO). Signals read only the store. | 1.2.0 |
+| `public_data.py`, `public_services.py` | Free public data: download client, release calendars and the vintage store in `data/exogenous/` (COT, weather, ENSO, EIA stocks). Signals read only the store. | 1.2.0 |
 | `weather.py`, `weather.toml` | Weather groups as data; degree days and same-day-of-year anomalies. | 1.2.0 |
 | `portfolio.py` | Ledoit-Wolf covariance, inverse-vol / risk-parity / HRP weights, book-level `portfolio_positions`, no-trade bands, gross / margin limits, square-root impact and capacity curve. Pure and point in time. | M10 |
 | `execution.py` | Liquidity-aware cost frame (volume multiplier, slippage), limit-move locks, FX conversion of unit pnl; `backtest` takes the cost frame, `roll_days`, `roll_cost`. | M11 |

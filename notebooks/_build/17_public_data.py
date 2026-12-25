@@ -1,4 +1,4 @@
-"""Generator of notebooks/17_public_data.ipynb: free public data kept point in time (CFTC positioning, weather, ENSO).
+"""Generator of notebooks/17_public_data.ipynb: free public data kept point in time (CFTC positioning, weather, ENSO, EIA stocks).
 
 Run from the repo root::
 
@@ -50,6 +50,7 @@ CELLS = [
     | 4 | The two signals on stored curves | `services.backtest_run`, `flip` |
     | 5 | Rain where Brazilian soybeans grow | `services.weather_run` |
     | 6 | El Nino, when it was known | `services.enso_frame` |
+    | 7 | Oil and gas stocks against the season | `services.inventory_run` |
 
     Titles say what the data is: **seed data** (the extract and the curves shipped in `data/`) or **synthetic, seeded**.
     """),
@@ -164,12 +165,13 @@ CELLS = [
 
     **Question.** How do the signals run in the backtest, and which sign is right?
 
-    **Setup.** `commodities-quant backtest hedging ZS ZM ZL CL HO RB` ranks the pressure and holds its sign, scaled to a
+    **Setup.** `commodities-quant backtest hedging ZS` ranks the pressure and holds its sign, scaled to a
     volatility target. The literature disagrees on the direction, so `--flip` trades the opposite one. Costs are 2 basis
-    points of notional per unit traded, paid either way.
+    points of notional per unit traded, paid either way. Only soybeans have enough returns in the shipped data to size a
+    position; the other roots would stay flat.
     """),
     code("""
-    ROOTS = ["ZS", "ZM", "ZL", "CL", "HO", "RB"]
+    ROOTS = ["ZS"]
     RUNS = {}
     with captured_logs():
         for name in ("hedging", "speculative"):
@@ -190,7 +192,7 @@ CELLS = [
     show(fig, 460)
     """),
     md("""
-    **What to see.** Before costs, each flipped line is the exact mirror of its original. The shipped curves cover about two
+    **What to see.** Before costs, each flipped line is the exact mirror of its original. The shipped curve covers about two
     years, far too little to choose a sign: picking the better line here would be selection on noise. With a longer
     history, test both signs through `commodities_quant.validation`, which charges for the number of tries.
     """),
@@ -264,6 +266,67 @@ CELLS = [
     **What to see.** The shaded spells begin well after the line crosses half a degree. The seasons overlap, one starting each
     month, so the fifth comes four months after the first. NOAA dates an episode from its first season: a backtest that
     uses that list knows about each episode at least four months too early.
+    """),
+    # ---------------------------------------------------------------------------------------------------------------
+    md("""
+    ---
+    ## 7. Oil and gas stocks against the season  *(synthetic, seeded)*
+
+    **Question.** Are stocks low, once the season is taken out?
+
+    **Setup.** `fetch-data eia` needs a free key in `EIA_API_KEY` (steps in `sdk_quick_start.md`, chapter 16), so this
+    section does not download: it feeds invented numbers, in the format EIA documents, through the same code. The planted
+    fact: gas stocks follow a yearly cycle and lose 300 bcf from July 2026 on. `inventory_run` compares each week with the same
+    week of the five years before. The backtest signal `inventory` is minus that distance as a share of the mean: low stocks
+    are positive.
+    """),
+    code("""
+    from commodities_quant.public_data import EIA_SERIES, HttpClient
+
+    WEEKS = pd.date_range("2015-01-02", "2026-12-18", freq="7D")
+    rng = np.random.default_rng(17)
+    CYCLE = 2700 - 900 * np.cos(2 * np.pi * (WEEKS.day_of_year.to_numpy() - 90) / 365.25)
+    STOCKS = CYCLE + rng.normal(0, 40, len(WEEKS)) - 300.0 * (WEEKS >= "2026-07-01")
+
+
+    class Recorded:
+        \"\"\"Answers every request with the invented series, in the EIA format.\"\"\"
+
+        status_code = 200
+
+        def get(self, url, params=None, timeout=None):
+            return self
+
+        def json(self):
+            rows = [{"period": str(w.date()), "value": f"{v:.0f}"} for w, v in zip(WEEKS, STOCKS, strict=True)]
+            return {"response": {"total": str(len(rows)), "data": rows}}
+
+
+    before = os.environ.get("EIA_API_KEY")
+    os.environ["EIA_API_KEY"] = "invented"
+    demo = replace(settings, data_dir=Path(tempfile.mkdtemp()))
+    services.fetch_public(demo, "eia", client=HttpClient(session=Recorded()), today=dt.date(2026, 12, 25))
+    os.environ.pop("EIA_API_KEY") if before is None else os.environ.__setitem__("EIA_API_KEY", before)
+    STOCK = services.inventory_run(demo, years=5)
+    gas = STOCK.history[STOCK.history["series"] == "gas"].set_index("week")
+    last = STOCK.table.set_index("series").loc["gas"]
+    print(f"gas on {last['week'].date()}: {last['level']:.0f} bcf, {last['anomaly_pct']:+.1f} % against the season")
+    print(f"RESULT planted_loss {gas.loc['2026-07-15':, 'anomaly'].mean():.0f}")
+    print(f"RESULT before_loss {gas.loc['2021-01-01':'2026-06-30', 'anomaly'].mean():.0f}")
+    fig = go.Figure()
+    shown = gas.loc["2023-01-01":]
+    fig.add_scatter(x=shown.index, y=shown["level"] - shown["anomaly"], mode="lines", line=dict(color=GREY, width=2, dash="dash"),
+                    name="same week, mean of five years")
+    fig.add_scatter(x=shown.index, y=shown["level"], mode="lines", line=dict(color=BLUE, width=3), name="stocks")
+    fig.update_xaxes(title_text="Week ending")
+    fig.update_yaxes(title_text="working gas (bcf, invented)")
+    fig.update_layout(title="The seasonal mean shows the missing gas (synthetic, seeded)")
+    show(fig, 440)
+    """),
+    md("""
+    **What to see.** The blue line falls below the dashed one from July 2026: the printed mean distance recovers the planted
+    300 bcf, and before July it is close to zero. In the backtest each week counts from the day after its release:
+    Wednesday for petroleum and Thursday for gas, later after a holiday.
     """),
 ]
 

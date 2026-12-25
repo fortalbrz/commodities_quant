@@ -1,4 +1,6 @@
-"""Free public data, downloaded and kept point in time: CFTC positioning, weather and the Oceanic Nino Index.
+"""Free public data, downloaded and kept point in time.
+
+Sources: CFTC positioning, NASA POWER weather, the NOAA Oceanic Nino Index and EIA inventories.
 
 A download becomes rows ``series, observed, vintage, value``, where ``vintage`` is the first day the value could be
 used. :func:`merge_vintages` adds them to a store that never forgets: a value that changes later is a new row, so a
@@ -83,7 +85,7 @@ COT_LATE: Mapping[str, str] = MappingProxyType(
 #: Days federal offices were closed by executive order (not in the statutory calendar).
 _EXTRA_CLOSED = (
     "2007-01-02", "2008-12-26", "2012-12-24", "2014-12-26", "2018-12-05", "2018-12-24", "2019-12-24", "2020-12-24",
-    "2025-01-09",
+    "2025-01-09", "2025-12-24", "2025-12-26",
 )  # fmt: skip
 
 #: NASA POWER daily weather (MERRA-2 and GEOS reanalysis), no key.
@@ -100,8 +102,72 @@ ONI_URL = "https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt"
 ONI_DAY = 10
 _SEASONS = ("DJF", "JFM", "FMA", "MAM", "AMJ", "MJJ", "JJA", "JAS", "ASO", "SON", "OND", "NDJ")
 
+
+#: EIA API v2, addressed by the series names of version 1. The key goes in the URL: EIA takes it nowhere else.
+EIA_URL = "https://api.eia.gov/v2/seriesid/"
+
+
+@dataclass(frozen=True)
+class EiaSeries:
+    """A weekly EIA series.
+
+    Attributes:
+        code: EIA series identifier.
+        title: Description.
+        unit: Unit of the values.
+        report: ``petroleum`` (Weekly Petroleum Status Report) or ``gas`` (Weekly Natural Gas Storage Report).
+    """
+
+    code: str
+    title: str
+    unit: str
+    report: str
+
+
+#: Weekly US stocks, by our name.
+EIA_SERIES: Mapping[str, EiaSeries] = MappingProxyType(
+    {
+        "crude": EiaSeries("PET.WCESTUS1.W", "Crude oil without the strategic reserve", "thousand bbl", "petroleum"),
+        "cushing": EiaSeries("PET.W_EPC0_SAX_YCUOK_MBBL.W", "Crude oil at Cushing", "thousand bbl", "petroleum"),
+        "gasoline": EiaSeries("PET.WGTSTUS1.W", "Total gasoline", "thousand bbl", "petroleum"),
+        "distillate": EiaSeries("PET.WDISTUS1.W", "Distillate fuel oil", "thousand bbl", "petroleum"),
+        "gas": EiaSeries("NG.NW2_EPG0_SWO_R48_BCF.W", "Working gas in storage", "bcf", "gas"),
+    }
+)
+#: Weekday after which the third federal business day is the release: petroleum counts from Monday, gas from Tuesday.
+_EIA_FIRST_DAY = MappingProxyType({"petroleum": 0, "gas": 1})
+#: Week ending -> release date where the rule does not hold. Sources: EIA statements of 19 October 2023, June 2022 and 3
+#: December 2025, and press reports for October 2013. The gas report of 11 October 2013 has no confirmed date: the next
+#: scheduled release is used. The petroleum report of 3 December 2025 came out late that day: the next day is used.
+EIA_LATE: Mapping[str, Mapping[str, str]] = MappingProxyType(
+    {
+        "petroleum": MappingProxyType(
+            {
+                "2013-10-11": "2013-10-21",
+                "2022-06-17": "2022-06-29",
+                "2023-11-03": "2023-11-15",
+                "2025-11-28": "2025-12-04",
+            }
+        ),
+        "gas": MappingProxyType({"2013-10-11": "2013-10-24", "2023-11-03": "2023-11-16"}),
+    }
+)
+
 _CODE_RE = re.compile(r"^[0-9A-Z+]{6}$")
 _RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+
+
+class _HideKeys(logging.Filter):
+    """Removes ``api_key`` values from the request lines urllib3 logs at DEBUG level."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(_KEY_RE.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
+_KEY_RE = re.compile(r"(api_key=)[^&\s\"]+")
+logging.getLogger("urllib3.connectionpool").addFilter(_HideKeys())
 
 
 class _FetchError(Exception):
@@ -206,6 +272,11 @@ def _federal_closed(first_year: int, last_year: int) -> np.ndarray:
     return np.unique(np.concatenate([days.to_numpy("datetime64[D]"), np.array(_EXTRA_CLOSED, dtype="datetime64[D]")]))
 
 
+def _with_exceptions(dates: pd.Series, released: np.ndarray, late: Mapping[str, str]) -> pd.Series:
+    announced = pd.to_datetime(dates.dt.strftime("%Y-%m-%d").map(dict(late)))
+    return announced.fillna(pd.Series(released, index=dates.index)).astype("datetime64[ns]")
+
+
 def cot_release_dates(reports: pd.Series) -> pd.Series:
     """Day each COT report was (or will be) released, at 15:30 Eastern.
 
@@ -225,8 +296,7 @@ def cot_release_dates(reports: pd.Series) -> pd.Series:
     days = dates.to_numpy("datetime64[D]")
     wait = np.where(dates >= COT_TWICE_WEEKLY, 2, 3)
     released = np.busday_offset(np.busday_offset(days, 0, "backward", holidays=closed), wait, holidays=closed)
-    late = dates.dt.strftime("%Y-%m-%d").map(dict(COT_LATE))
-    return pd.to_datetime(late).fillna(pd.Series(released, index=dates.index)).astype("datetime64[ns]")
+    return _with_exceptions(dates, released, COT_LATE)
 
 
 def fetch_cot(codes: Sequence[str], start: dt.date, end: dt.date, client: HttpClient) -> PublicFetch:
@@ -338,6 +408,77 @@ def fetch_weather(lat: float, lon: float, start: dt.date, end: dt.date, client: 
         }
     )
     return PublicFetch(out.reset_index(drop=True))
+
+
+def eia_release_dates(weeks: pd.Series, report: str) -> pd.Series:
+    """Day each EIA weekly report was (or will be) released, in the morning, Eastern time.
+
+    Petroleum: the third federal business day from Monday (Wednesday, or Thursday after a holiday). Gas: the third from
+    Tuesday (Thursday, or Friday). Before some holidays EIA publishes the gas report early; the rule is then later than
+    the truth, never earlier. :data:`EIA_LATE` holds the announced delays.
+
+    Args:
+        weeks: Dates the reports describe (the Friday a week ends).
+        report: ``petroleum`` or ``gas``.
+
+    Returns:
+        Release dates on the same index.
+    """
+    dates = pd.to_datetime(weeks).astype("datetime64[ns]")
+    if dates.empty:
+        return dates
+    closed = _federal_closed(int(dates.dt.year.min()), int(dates.dt.year.max()) + 1)
+    monday = dates + pd.to_timedelta(7 - dates.dt.day_of_week, unit="D")
+    start = (monday + pd.Timedelta(days=_EIA_FIRST_DAY[report])).to_numpy("datetime64[D]")
+    return _with_exceptions(dates, np.busday_offset(start, 2, "forward", holidays=closed), EIA_LATE[report])
+
+
+def _eia_series(name: str, client: HttpClient, key: str) -> pd.DataFrame:
+    spec = EIA_SERIES[name]
+    what = f"eia {name}"
+    try:
+        payload = client.get(EIA_URL + spec.code, {"api_key": key}, what).json()
+        rows = payload["response"]["data"]
+        total = int(payload["response"].get("total") or len(rows))
+        raw = pd.DataFrame({"observed": [r["period"] for r in rows], "value": [r["value"] for r in rows]})
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise _FetchError(f"{what}: unexpected answer") from None
+    if len(rows) < total:
+        raise _FetchError(f"{what}: the answer has {len(rows)} of {total} rows")
+    raw["observed"] = pd.to_datetime(raw["observed"], errors="coerce").astype("datetime64[ns]")
+    raw["value"] = pd.to_numeric(raw["value"], errors="coerce")
+    good = raw.dropna()
+    if len(good) < len(raw):
+        logger.warning("%s: %d value(s) without a date or a number dropped", what, len(raw) - len(good))
+    vintage = eia_release_dates(good["observed"], spec.report) + pd.Timedelta(days=1)
+    out = good.assign(series=name, vintage=vintage).loc[:, list(_DOWNLOAD_COLUMNS)]
+    return out.sort_values("observed").reset_index(drop=True)
+
+
+def fetch_eia(names: Sequence[str], start: dt.date, end: dt.date, client: HttpClient, key: str) -> PublicFetch:
+    """Download weekly EIA stocks.
+
+    Args:
+        names: Keys of :data:`EIA_SERIES`.
+        start: First week kept. The whole history is downloaded: one request per series.
+        end: Last week kept.
+        client: The HTTP client.
+        key: EIA API key. It appears in no message, log line or stored row.
+
+    Returns:
+        One series per name, usable from the day after its release. A series that fails is left out and reported.
+    """
+    frames, errors = [_empty_download()], []
+    for name in names:
+        try:
+            frames.append(_eia_series(name, client, key))
+        except _FetchError as exc:
+            hint = "; check EIA_API_KEY" if "HTTP 403" in str(exc) else ""
+            errors.append(f"{exc}{hint}")
+            logger.warning("%s", errors[-1])
+    out = pd.concat([f for f in frames if not f.empty] or frames[:1], ignore_index=True)
+    inside = out["observed"].between(pd.Timestamp(start), pd.Timestamp(end))
+    return PublicFetch(out[inside].reset_index(drop=True), tuple(errors))
 
 
 def _oni_rows(text: str) -> list[tuple[str, int, float]]:

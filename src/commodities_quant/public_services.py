@@ -6,6 +6,7 @@ Re-exported by :mod:`commodities_quant.services`. Only :func:`fetch_public` touc
 from __future__ import annotations
 
 import datetime as dt
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,15 +16,19 @@ import numpy as np
 import pandas as pd
 
 from commodities_quant.errors import ConfigError, DataNotFoundError
-from commodities_quant.exogenous import cot_signal, enso_regime
+from commodities_quant.exogenous import align_release, cot_signal, enso_regime, seasonal_anomaly
+from commodities_quant.parameters import configured
+from commodities_quant.providers.databento import DATABENTO_KEY
 from commodities_quant.public_data import (
     COT_FIRST,
+    EIA_SERIES,
     POWER_FIRST,
     STORE_COLUMNS,
     HttpClient,
     PublicFetch,
     cot_table,
     fetch_cot,
+    fetch_eia,
     fetch_oni,
     fetch_weather,
     merge_vintages,
@@ -36,14 +41,27 @@ if TYPE_CHECKING:
     from commodities_quant.panel import AssetPanel
 
 #: Sources of :func:`fetch_public`.
-PUBLIC_SOURCES = ("cot", "weather", "enso")
+PUBLIC_SOURCES = ("cot", "weather", "enso", "eia")
 #: Days re-read before the last stored observation, so late revisions are seen. NASA replaces its first estimate of a
 #: day some months later.
-REFRESH_DAYS = {"cot": 60, "weather": 120}
+REFRESH_DAYS = {"cot": 60, "weather": 120, "eia": 365}
 #: Backtest signals read from the stored COT -> its pressure column.
 COT_SIGNALS = {"hedging": "hedging", "speculative": "speculative"}
+#: Backtest signal read from the stored EIA inventories.
+INVENTORY_SIGNAL = "inventory"
 #: Start of the Oceanic Nino Index.
 ONI_FIRST = dt.date(1950, 1, 1)
+#: Environment variable of the EIA key.
+EIA_KEY = "EIA_API_KEY"
+#: Environment variable -> what it is for and where to get it.
+API_KEYS = {
+    EIA_KEY: "EIA inventories, free: https://www.eia.gov/opendata/register.php",
+    DATABENTO_KEY: "Databento prices, PAID: https://databento.com/portal/keys",
+}
+#: First week of the oldest EIA series.
+EIA_FIRST = dt.date(1982, 1, 1)
+#: Days of tolerance of "the same week" in earlier years.
+_SAME_WEEK = 3
 
 type _Got = tuple[dt.date, list[PublicFetch]]
 
@@ -119,11 +137,24 @@ def _enso(settings: Settings, store: pd.DataFrame, start: dt.date | None, end: d
     return ONI_FIRST, [fetch_oni(client)]
 
 
+def _eia(settings: Settings, store: pd.DataFrame, start: dt.date | None, end: dt.date, client: HttpClient) -> _Got:
+    del settings
+    key = os.environ.get(EIA_KEY, "").strip()
+    if not key:
+        raise ConfigError(f"{EIA_KEY} is not set; get a free key at https://www.eia.gov/opendata/register.php")
+    first = start
+    if first is None:
+        first = _refresh_from(store, "eia") if set(EIA_SERIES) <= set(store["series"]) else EIA_FIRST
+    if first > end:
+        raise ConfigError(f"start {first} is after end {end}")
+    return first, [fetch_eia(list(EIA_SERIES), first, end, client, key)]
+
+
 def _refresh_from(store: pd.DataFrame, source: str) -> dt.date:
     return store["observed"].max().date() - dt.timedelta(days=REFRESH_DAYS[source])
 
 
-_DOWNLOADS: dict[str, Callable[..., _Got]] = {"cot": _cot, "weather": _weather, "enso": _enso}
+_DOWNLOADS: dict[str, Callable[..., _Got]] = {"cot": _cot, "weather": _weather, "enso": _enso, "eia": _eia}
 
 
 def fetch_public(
@@ -138,7 +169,7 @@ def fetch_public(
 
     Args:
         settings: Configuration; ``cot`` covers every instrument with a ``cftc`` code, ``weather`` every point of the
-            weather groups.
+            weather groups, ``eia`` the stocks of ``public_data.EIA_SERIES`` (key in ``EIA_API_KEY``).
         source: One of :data:`PUBLIC_SOURCES`.
         start: First observation date (default: some days before the last stored one, see :data:`REFRESH_DAYS`, or the
             whole history). ``enso`` is one small file, always read whole.
@@ -147,7 +178,8 @@ def fetch_public(
         today: Day of the download (default: the local date).
 
     Returns:
-        The outcome. A failed download leaves the store as it was; for ``weather`` that is per point. An unknown
+        The outcome. A failed download leaves the store as it was; for ``weather`` that is per point,
+        for ``eia`` per series. An unknown
         source, ``start`` after ``end``, nothing to cover or an unreadable store raises ``ConfigError``.
     """
     name = _source(source)
@@ -221,7 +253,14 @@ def cot_score(settings: Settings, panel: AssetPanel, name: str, window: int) -> 
     }
     if not markets:
         raise ConfigError(f"signal {name!r} needs roots covered by the CFTC report (a cftc code in `instruments`)")
-    return cot_signal(cot_frame(settings), panel, markets, column=COT_SIGNALS[name], window=window).astype(np.float64)
+    return cot_signal(
+        cot_frame(settings),
+        panel,
+        markets,
+        column=COT_SIGNALS[name],
+        window=window,
+        max_age_days=settings.parameters["public_data"]["max_age_days"],
+    ).astype(np.float64)
 
 
 @dataclass(frozen=True)
@@ -242,6 +281,7 @@ class WeatherRun:
     years: int
 
 
+@configured("weather")
 def weather_run(settings: Settings, group: str, window: int = 30, years: int = 10) -> WeatherRun:
     """Degree days, rain and their anomalies for a weather group, from the stored data.
 
@@ -288,3 +328,105 @@ def enso_frame(settings: Settings) -> pd.DataFrame:
     out = first.rename(columns={"observed": "season_end", "value": "oni", "vintage": "available"})
     out = out[["season_end", "oni", "available"]].reset_index(drop=True)
     return out.assign(regime=enso_regime(out["oni"]))
+
+
+@dataclass(frozen=True)
+class InventoryRun:
+    """Outcome of :func:`inventory_run`.
+
+    Attributes:
+        table: One row per series: ``series, title, unit, week, level, change, anomaly, anomaly_pct, available``.
+        history: One row per series and week: ``series, week, level, anomaly, anomaly_pct, available``.
+        years: Earlier years compared.
+    """
+
+    table: pd.DataFrame
+    history: pd.DataFrame
+    years: int
+
+
+def _stock_history(store: pd.DataFrame, name: str, years: int) -> pd.DataFrame:
+    """First published level of one series, and its distance from the same week in the ``years`` years before."""
+    mine = store[store["series"] == name].drop_duplicates("observed", keep="first").set_index("observed")
+    level = mine["value"]
+    distance = seasonal_anomaly(level, years=years, tol_days=_SAME_WEEK)
+    return pd.DataFrame(
+        {
+            "series": name,
+            "week": level.index,
+            "level": level.to_numpy(),
+            "anomaly": distance.to_numpy(),
+            "anomaly_pct": (100.0 * distance / (level - distance)).to_numpy(),
+            "available": mine["vintage"].to_numpy(),
+        }
+    )
+
+
+@configured("inventories")
+def inventory_run(settings: Settings, years: int = 5) -> InventoryRun:
+    """US weekly stocks: level, weekly change and distance from the same week in earlier years.
+
+    Args:
+        settings: Configuration.
+        years: Earlier years averaged (>= 1); all of them are needed.
+
+    Returns:
+        The run, with the first stored value of each week. ``DataNotFoundError`` when nothing is stored, ``ConfigError``
+        when ``years`` is below 1.
+    """
+    if years < 1:
+        raise ConfigError(f"need years >= 1; got {years}")
+    store = public_store(settings, "eia")
+    present = [name for name in EIA_SERIES if (store["series"] == name).any()]
+    history = pd.concat([_stock_history(store, name, years) for name in present], ignore_index=True)
+    last = history.assign(change=history.groupby("series")["level"].diff()).groupby("series", sort=False).tail(1)
+    table = last.assign(
+        title=[EIA_SERIES[n].title for n in last["series"]], unit=[EIA_SERIES[n].unit for n in last["series"]]
+    )
+    columns = ["series", "title", "unit", "week", "level", "change", "anomaly", "anomaly_pct", "available"]
+    return InventoryRun(table[columns].reset_index(drop=True), history, years)
+
+
+def inventory_score(settings: Settings, panel: AssetPanel, years: int) -> pd.DataFrame:
+    """Score of the ``inventory`` backtest signal: stocks below the seasonal mean are positive.
+
+    Args:
+        settings: Configuration; a root's ``inventory`` names its series.
+        panel: The assets.
+        years: Earlier years averaged.
+
+    Returns:
+        Minus the relative distance from the seasonal mean, from the day after each release and for at most 21 days; NaN
+        for spreads and for roots without a series.
+
+    Raises:
+        ConfigError: When no asset of the panel has an ``inventory`` series.
+    """
+    specs = settings.instruments
+    names = {a: specs[a].inventory for a in map(str, panel.pnl.columns) if a in specs and specs[a].inventory}
+    if not names:
+        raise ConfigError("signal 'inventory' needs roots with an inventory series (CL, RB, HO, NG)")
+    history = inventory_run(settings, years).history
+    out = pd.DataFrame(np.nan, index=panel.pnl.index, columns=panel.pnl.columns)
+    for asset, name in names.items():
+        mine = history[history["series"] == name].assign(score=lambda f: -f["anomaly_pct"] / 100.0)
+        aligned = align_release(
+            mine,
+            panel.pnl.index,
+            "score",
+            "week",
+            release_col="available",
+            max_age_days=settings.parameters["public_data"]["max_age_days"],
+        )
+        out[asset] = aligned.where(panel.traded[asset])
+    return out
+
+
+def key_status() -> pd.DataFrame:
+    """Which API keys the environment holds. The values are never returned.
+
+    Returns:
+        Frame ``variable, status`` (``set`` or ``missing``) ``, use``.
+    """
+    state = ["set" if os.environ.get(name, "").strip() else "missing" for name in API_KEYS]
+    return pd.DataFrame({"variable": list(API_KEYS), "status": state, "use": list(API_KEYS.values())})

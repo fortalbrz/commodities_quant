@@ -11,7 +11,7 @@ nbformat = pytest.importorskip("nbformat")
 
 PATH = Path(__file__).resolve().parents[1] / "notebooks" / "17_public_data.ipynb"
 PLOTLY = "application/vnd.plotly.v1+json"
-N_FIGURES = 6
+N_FIGURES = 7
 
 
 def _outputs(nb):
@@ -93,3 +93,5 @@ def test_numbers_the_text_states(nb) -> None:
     assert float(r["driest"]) < 0 < float(r["wettest"])
     assert float(r["seasons"]) >= 922
     assert float(r["episodes_since_1995"]) > 5
+    assert float(r["planted_loss"]) == pytest.approx(-300, abs=25)
+    assert abs(float(r["before_loss"])) < 25
