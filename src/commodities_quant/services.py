@@ -62,11 +62,13 @@ from commodities_quant.risk import (
     validate_portfolio,
 )
 from commodities_quant.risk_models import (
+    GARCH_DISTS,
     TailRisk,
     christoffersen_cc,
     christoffersen_independence,
     evt_var,
     fhs_var,
+    garch_t_var,
     historical_tail,
     kupiec_pof,
     normal_tail,
@@ -800,6 +802,7 @@ TAIL_METHODS: dict[str, tuple[str, ...]] = {
     "normal": ("normal",),
     "fhs": ("fhs",),
     "evt": ("evt",),
+    "garch_t": ("garch_t",),
 }
 #: Returns of every rolling estimate in the tail-risk backtest.
 TAIL_BACKTEST_WINDOW = 250
@@ -933,13 +936,13 @@ def _evt(port: pd.Series, level: float, horizon: int) -> TailRisk:
     return evt_var(port, level, _evt_threshold(level), horizon)
 
 
-def _tail_backtest(port: pd.Series, method: str, level: float) -> dict[str, float]:
+def _tail_backtest(port: pd.Series, method: str, level: float, dist: str) -> dict[str, float]:
     """Coverage and independence tests of the one-day rolling VaR of ``method`` (empty when too short)."""
     w = TAIL_BACKTEST_WINDOW
     if len(port) < w + 30:
         logger.warning("tail_risk_run: %d returns, need %d to backtest %s", len(port), w + 30, method)
         return {}
-    var = rolling_var(port, method, level, window=w, refit=63)
+    var = rolling_var(port, method, level, window=w, refit=63, dist=dist)
     ex = var_exceptions(port, var).to_numpy()[w:][np.isfinite(var.to_numpy(dtype=float)[w:])]  # days with a VaR only
     if ex.size == 0:
         logger.warning("tail_risk_run: %s gave no VaR to backtest", method)
@@ -960,6 +963,7 @@ def tail_risk_run(
     sims: int = 10_000,
     seed: int = 0,
     backtest: bool = True,
+    dist: str = "normal",
 ) -> TailRiskRun:
     """Tail-risk VaR and ES of a weighted portfolio of roots on their stored front continuous returns.
 
@@ -971,24 +975,27 @@ def tail_risk_run(
         settings: Configuration.
         roots: Roots (at least one; each needs a stored history, else ``DataNotFoundError``).
         weights: Root -> fraction of capital; None = equal weights.
-        methods: ``all``, ``historical``, ``normal``, ``fhs`` or ``evt``.
+        methods: ``all``, ``historical``, ``normal``, ``fhs``, ``evt`` or ``garch_t`` (a parametric Student-t tail).
         level: Confidence level in (0, 1).
         horizon: Days (>= 1).
         window: Latest common return dates used (>= 2).
-        sims: Simulated paths of the ``fhs`` method (>= 1).
-        seed: Seed of the ``fhs`` simulation.
+        sims: Simulated paths of ``fhs``, and of ``garch_t`` beyond one day (>= 1).
+        seed: Seed of the simulations.
         backtest: Also test the rolling VaR of the methods that have one.
+        dist: Shocks of the GARCH behind ``fhs``: ``normal`` or ``t``. With ``t``, ``all`` also gives ``garch_t``.
 
     Returns:
         The run; a method that cannot be computed is NaN with a note, never an exception.
 
     Raises:
-        ConfigError: On no roots, an unknown method or weight root, non-finite, huge or all-zero weights, or a bad
+        ConfigError: On no roots, an unknown method, dist or weight root, non-finite, huge or all-zero weights, or a bad
             level, horizon, window or sims.
     """
     choice = methods.strip().lower()
     if choice not in TAIL_METHODS:
         raise ConfigError(f"unknown method {methods!r}; expected one of {', '.join(TAIL_METHODS)}")
+    if dist not in GARCH_DISTS:
+        raise ConfigError(f"unknown dist {dist!r}; expected one of {', '.join(GARCH_DISTS)}")
     if not roots:
         raise ConfigError("need at least one root")
     if not 0.0 < level < 1.0:
@@ -1011,7 +1018,7 @@ def tail_risk_run(
     if not active:
         raise ConfigError("the weights are all zero")
     returns = risk_returns({n: frames[n] for n in active}, pd.Timestamp.max.normalize(), window=window)
-    wanted = TAIL_METHODS[choice]
+    wanted = TAIL_METHODS[choice] + (("garch_t",) if choice == "all" and dist == "t" else ())
     if returns.empty:
         note = "no date on which every root has a return"
         nan = [TailRisk(m, level, horizon, math.nan, math.nan, 0, math.nan, note) for m in wanted]
@@ -1020,11 +1027,12 @@ def tail_risk_run(
     run = {
         "historical": lambda: historical_tail(port, level, horizon),
         "normal": lambda: normal_tail(port, level, horizon),
-        "fhs": lambda: fhs_var(port, level, horizon, sims, seed),
+        "fhs": lambda: fhs_var(port, level, horizon, sims, seed, dist),
         "evt": lambda: _evt(port, level, horizon),
+        "garch_t": lambda: garch_t_var(port, level, horizon, sims, seed),
     }
     results = [run[m]() for m in wanted]
-    tests = {m: _tail_backtest(port, m, level) for m in wanted if backtest and m != "evt"}
+    tests = {m: _tail_backtest(port, m, level, dist) for m in wanted if backtest and m != "evt"}
     return TailRiskRun(results, {m: t for m, t in tests.items() if t}, w, pd.Timestamp(port.index.max()), len(port))
 
 

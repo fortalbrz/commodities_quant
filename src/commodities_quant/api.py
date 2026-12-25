@@ -307,7 +307,8 @@ class TailRiskBody(BaseModel):
 
     roots: list[Asset] = Field(min_length=1, max_length=1000)
     weights: dict[str, float] | None = None
-    method: Literal["all", "historical", "normal", "fhs", "evt"] = "all"
+    method: Literal["all", "historical", "normal", "fhs", "evt", "garch_t"] = "all"
+    dist: Literal["normal", "t"] = "normal"
     level: float = Field(0.99, gt=0, lt=1)
     horizon: int = Field(1, ge=1, le=MAX_HORIZON)
     window: int = Field(1000, ge=2, le=MAX_WINDOW)
@@ -317,7 +318,7 @@ class TailRiskBody(BaseModel):
 
     @model_validator(mode="after")
     def _cells(self) -> TailRiskBody:
-        if self.method in {"all", "fhs"} and self.sims * self.horizon > MAX_FHS_CELLS:
+        if self.method in {"all", "fhs", "garch_t"} and self.sims * self.horizon > MAX_FHS_CELLS:
             raise ValueError(f"sims * horizon = {self.sims * self.horizon} cells; at most {MAX_FHS_CELLS}")
         return self
 
@@ -668,7 +669,7 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
     def risk_tail(body: TailRiskBody) -> dict[str, Any]:
         run = services.tail_risk_run(cfg, body.roots, body.weights, methods=body.method, level=body.level,
                                      horizon=body.horizon, window=body.window, sims=body.sims, seed=body.seed,
-                                     backtest=body.backtest)  # fmt: skip
+                                     backtest=body.backtest, dist=body.dist)  # fmt: skip
         return {
             "as_of": jsonable(run.as_of),
             "weights": run.weights,

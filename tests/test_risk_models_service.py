@@ -147,3 +147,39 @@ def test_api_rejects_paths_times_horizon_beyond_the_cap(client) -> None:
     big = client.post("/v1/risk/tail", json={"roots": ["ZS"], "method": "fhs", "sims": 100_000, "horizon": 1000})
     assert big.status_code == 422
     assert "cells" in big.text
+
+
+def test_dist_t_adds_the_parametric_tail_and_its_backtest(long_settings) -> None:
+    def run(**kwargs: Any) -> services.TailRiskRun:
+        return services.tail_risk_run(long_settings, ["ZS", "ZC"], window=900, sims=1000, **kwargs)
+
+    normal, t = run(), run(dist="t")
+    assert run(dist="normal").backtests == normal.backtests
+    assert [r.method for r in normal.results] == ["historical", "normal", "fhs", "evt"]
+    assert [r.method for r in t.results] == ["historical", "normal", "fhs", "evt", "garch_t"]
+    assert set(t.backtests) == {"historical", "normal", "fhs", "garch_t"}
+    by_n, by_t = {r.method: r for r in normal.results}, {r.method: r for r in t.results}
+    assert by_t["fhs"].var != by_n["fhs"].var  # the t filter
+    assert by_t["evt"] == by_n["evt"]
+    assert by_t["garch_t"].es > by_t["garch_t"].var > 0
+    only = run(methods="garch_t", backtest=False)  # always Student-t, whatever `dist` says
+    assert [r.method for r in only.results] == ["garch_t"]
+    assert only.results[0].var == by_t["garch_t"].var
+    with pytest.raises(ConfigError, match="dist"):
+        run(dist="cauchy")
+
+
+def test_dist_on_the_command_and_the_route(seeded, cfg, client) -> None:
+    out = runner.invoke(app, ["tail-risk", "ZS", "ZC", "--dist", "t", "--config", str(cfg)])
+    assert out.exit_code == 0, out.output
+    assert "garch_t" in out.output  # too short to fit: named with its note
+    plain = runner.invoke(app, ["tail-risk", "ZS", "ZC", "--config", str(cfg)])
+    assert "garch_t" not in plain.output
+    bad = runner.invoke(app, ["tail-risk", "ZS", "--dist", "cauchy", "--config", str(cfg)])
+    assert bad.exit_code == 2
+    ok = client.post("/v1/risk/tail", json={"roots": ["ZS", "ZC"], "dist": "t"})
+    assert ok.status_code == 200, ok.text
+    assert [r["method"] for r in ok.json()["results"]] == ["historical", "normal", "fhs", "evt", "garch_t"]
+    assert client.post("/v1/risk/tail", json={"roots": ["ZS"], "dist": "cauchy"}).status_code == 422
+    big = {"roots": ["ZS"], "method": "garch_t", "sims": 100_000, "horizon": 1000}
+    assert client.post("/v1/risk/tail", json=big).status_code == 422
