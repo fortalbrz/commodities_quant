@@ -52,7 +52,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: Sections of the parameters an account freezes; of ``backtest`` only :data:`SIGNAL_KEYS`.
-FROZEN = ("backtest", "lookback", "trend", "model_window", "public_data")
+FROZEN = ("backtest", "lookback", "trend", "ml", "model_window", "public_data")
 #: Parameters of a backtest that make the signal. Its limits, costs and rolls are the account's own.
 SIGNAL_KEYS = ("skip", "target", "vol_window", "by", "min_years", "depth", "sizing", "cov_window", "buffer", "flip")
 #: Facts of a product that decide sizes, rolls and signals: frozen as well.

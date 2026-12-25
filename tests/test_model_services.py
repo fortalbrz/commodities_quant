@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +15,7 @@ from commodities_quant import ConfigError, DataNotFoundError, api, cli, services
 from commodities_quant.config import Settings, load_settings
 from commodities_quant.model_services import fit_window, ml_report, regime_report
 from commodities_quant.panel import asset_panel
+from commodities_quant.parameters import load_parameters
 from commodities_quant.storage import save_history
 from tests.conftest import seasonal_history
 
@@ -145,6 +147,17 @@ def test_ml_signal_trades_only_out_of_sample_and_never_looks_ahead(stored) -> No
     fixed = services.backtest_run(stored, "ml", ["ZS", "ZC"], lookback=300)
     assert fixed.result is not None
     assert not fixed.result.frame["gross"].equals(frame["gross"])
+
+
+@pytest.mark.parametrize("own", [{"horizon": 20}, {"step": 21}, {"alpha": 0.001}, {"features": ["carry"]}])
+def test_the_ml_signal_takes_its_parameters_from_the_configuration(stored, own) -> None:
+    changed = replace(stored, parameters=load_parameters({"ml": own}))
+    plain, _, _ = services.signal_positions(stored, "ml", ["ZS", "ZC"])
+    other, _, _ = services.signal_positions(changed, "ml", ["ZS", "ZC"])
+    assert plain is not None
+    assert other is not None
+    assert np.nansum(other.abs()) > 0
+    assert not other.equals(plain)
 
 
 def test_ml_prediction_ignores_the_future() -> None:

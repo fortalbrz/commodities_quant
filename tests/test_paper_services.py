@@ -233,6 +233,7 @@ def test_the_products_are_frozen_too(seeded) -> None:
 def test_the_automatic_window_of_ml_is_fixed_when_the_account_opens(seeded, monkeypatch) -> None:
     monkeypatch.setattr(paper_services, "fit_window", lambda rows, rule: (rows, ""))
     account = services.paper_init(seeded, "ml", "ml", ROOTS)
+    assert account.parameters["ml"] == dict(seeded.parameters["ml"])
     _, panel, _ = services.signal_positions(seeded, "momentum", ROOTS, **FAST)
     assert panel is not None
     assert account.parameters["lookback"]["ml"] == len(panel.pnl)

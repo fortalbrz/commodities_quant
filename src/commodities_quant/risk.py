@@ -461,11 +461,13 @@ def monte_carlo_var(
         The result; NaN with a note below :data:`MIN_DATES` dates.
 
     Raises:
-        ConfigError: If ``n_paths < 1``.
+        ConfigError: If ``n_paths < 1`` or ``seed < 0``.
     """
     _check_level(level)
     if n_paths < 1:
         raise ConfigError(f"n_paths must be >= 1, got {n_paths}")
+    if seed < 0:
+        raise ConfigError(f"seed must be >= 0, got {seed}")
     x = _scenario_returns(book_, returns, window)
     if x.shape[0] < MIN_DATES:
         n = x.shape[0]
