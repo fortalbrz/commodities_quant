@@ -82,3 +82,53 @@ def test_deterministic_and_short_input_is_an_error_free_nan() -> None:
 def test_bad_arguments(kwargs) -> None:
     with pytest.raises(ConfigError):
         ridge_signal(_world(0.0, n=800), **kwargs)
+
+
+# --- extra features and the newest rows ------------------------------------------------------------------------------
+
+
+def _with_driver(n: int = 900, seed: int = 0) -> tuple[AssetPanel, pd.DataFrame]:
+    """Three assets whose next return follows a known driver that past returns do not show."""
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2019-01-01", periods=n)
+    driver = pd.DataFrame(rng.normal(size=(n, 3)), index=days, columns=list("ABC"))
+    ret = 0.01 * (0.4 * driver.shift(1).fillna(0.0) + rng.normal(size=(n, 3)))
+    frames = {a: pd.DataFrame({"base_date": days, "ret": ret[a].to_numpy()}) for a in "ABC"}
+    return asset_panel(frames), driver
+
+
+def test_an_extra_feature_adds_what_returns_do_not_know() -> None:
+    panel, driver = _with_driver()
+    args = {"train_rows": 500, "horizon": 1}
+    plain, rich = ridge_signal(panel, **args), ridge_signal(panel, extra={"driver": driver}, **args)
+    assert abs(plain.ic) < 0.1
+    assert rich.ic > 0.25
+    assert "driver" in rich.coef.columns
+
+
+def test_a_row_without_the_extra_feature_has_no_prediction() -> None:
+    panel, driver = _with_driver()
+    day = panel.pnl.index[700]
+    driver.loc[day, "A"] = np.nan
+    pred = ridge_signal(panel, train_rows=500, extra={"driver": driver.drop(columns="C")}).pred
+    assert np.isnan(pred.loc[day, "A"])
+    assert np.isfinite(pred.loc[day, "B"])
+    assert pred["C"].isna().all()
+
+
+def test_extra_feature_names_are_checked() -> None:
+    panel, driver = _with_driver(n=600)
+    with pytest.raises(ConfigError, match="r21"):
+        ridge_signal(panel, train_rows=300, extra={"r21": driver})
+
+
+def test_tail_predicts_the_newest_rows_and_changes_nothing_before() -> None:
+    panel, _ = _with_driver(n=870)
+    base = ridge_signal(panel, train_rows=500, step=100)
+    full = ridge_signal(panel, train_rows=500, step=100, tail=True)
+    assert base.pred.iloc[800:].isna().all().all()
+    assert full.pred.iloc[800:].notna().all().all()
+    pd.testing.assert_frame_equal(base.pred.iloc[:800], full.pred.iloc[:800])
+    assert full.train_end[-1] == 800 - 5 - 1
+    only = ridge_signal(panel, train_rows=820, step=100, tail=True)  # no full step at all
+    assert only.refits == [820]

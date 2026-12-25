@@ -19,6 +19,7 @@
 #   roll             when positions leave each contract: an expiry-rule table, or { before_expiry = n } (n sessions
 #                    before the last trading day); default { before_expiry = 5 }
 #   cftc             CFTC contract market code of the Commitments of Traders report, e.g. "005602"
+#   inventory        EIA weekly stocks of the product: crude | cushing | gasoline | distillate | gas
 #   roll_months      months held by continuous series and carry, e.g. "NX" (default: every listed month)
 #
 # Expiry rules (counted in sessions of `calendar`; `month` = contract month + month_offset)
@@ -147,6 +148,7 @@ calendar = "us"
 months = "FGHJKMNQUVXZ"
 unit = "US$/bbl"
 cftc = "067651"
+inventory = "crude"
 # NYMEX 200102.F: trading ends "the third business day prior to the twenty-fifth calendar day of the month preceding
 # the delivery month"; if the 25th is not a business day, "the third business day prior to the last business day
 # preceding the twenty-fifth calendar day" (i.e. four sessions before the 25th). (NYMEX filing, 2012-11-14:
@@ -162,6 +164,7 @@ calendar = "us"
 months = "FGHJKMNQUVXZ"
 unit = "US$/MMBtu"
 cftc = "023651"
+inventory = "gas"
 # NYMEX 220102.F: trading ends "the third business day prior to the first day of the delivery month" (source above).
 expiry = { rule = "business_days_before", day = 1, n = 3 }
 symbols = { yahoo = "{root}{month}{yy}.NYM" }
@@ -237,6 +240,7 @@ calendar = "us"
 months = "FGHJKMNQUVXZ"
 unit = "US$/gal"  # 42,000 U.S. gallons; "Prices shall be quoted in dollars and cents per gallon."
 cftc = "111659"
+inventory = "gasoline"
 # 191102.F: "No trades in RBOB Gasoline futures in the expiring contract month shall be made after the last business
 # day of the month preceding the delivery month for such expiring contract."
 expiry = { rule = "business_days_before_month_end", n = 0, month_offset = -1 }
@@ -251,6 +255,7 @@ calendar = "us"
 months = "FGHJKMNQUVXZ"
 unit = "US$/gal"  # 42,000 U.S. gallons; "Prices shall be quoted in dollars and cents per gallon."
 cftc = "022651"
+inventory = "distillate"
 # 150102.F: "No trades in [NY Harbor ULSD] futures in the expiring contract month shall be made after the last business
 # day of the month preceding the delivery month for such expiring contract."
 expiry = { rule = "business_days_before_month_end", n = 0, month_offset = -1 }

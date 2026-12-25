@@ -11,7 +11,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -20,12 +20,17 @@ from commodities_quant.backend import DEVICE_ENV, DEVICES
 from commodities_quant.contracts import ContractSpec
 from commodities_quant.errors import ConfigError, ContractError
 from commodities_quant.instruments import get_spec, load_instruments
+from commodities_quant.parameters import Parameters, builtin_parameters, load_parameters
 from commodities_quant.spreads import SpreadSpec, get_spread, load_spreads
+from commodities_quant.weather import WeatherGroup, load_weather_groups
 
 CONFIG_ENV = "COMMODITIES_QUANT_CONFIG"
 HOME_ENV = "COMMODITIES_QUANT_HOME"
 CONFIG_NAME = "config.toml"
-_KEYS = frozenset({"data_dir", "device", "providers", "instruments", "spreads"})
+SOURCE_ENV = "COMMODITIES_QUANT_SOURCE"
+#: Price stores: the free one, and one per paid vendor under ``<data_dir>/vendor/``. They are never merged.
+SOURCES = ("free", "databento")
+_KEYS = frozenset({"data_dir", "data_source", "device", "providers", "instruments", "spreads", "weather", "parameters"})
 
 
 def _stem(root: str) -> str:
@@ -44,12 +49,17 @@ class Settings:
     """Resolved configuration.
 
     Attributes:
-        data_dir: Absolute directory holding ``curves/``, ``backfill/``, ``continuous/`` and ``carry/``.
+        data_dir: Absolute directory holding ``curves/``, ``backfill/``, ``continuous/`` and ``carry/``. With a paid
+            source it is that vendor's own directory, ``<data_dir>/vendor/<source>``.
         device: ``auto``, ``cpu`` or ``gpu`` (``COMMODITIES_QUANT_DEVICE`` overrides the file).
         instruments: Root -> :class:`ContractSpec`, built-ins merged with the file's ``[instruments]``.
         provider_options: Provider name -> constructor options (``[providers.<name>]``).
         source: The config file read, or None when running on defaults.
         spreads: Name -> :class:`SpreadSpec`, built-ins merged with the file's ``[spreads]``.
+        weather: Name -> :class:`WeatherGroup`, built-ins with the file's ``[weather]`` groups replacing or adding.
+        data_source: ``free``, or the paid vendor whose store is used (``COMMODITIES_QUANT_SOURCE`` overrides the file).
+        parameters: Section -> key -> default of a calculation or download, the file's ``[parameters.<section>]`` on top
+            of the package's ``parameters.toml``.
     """
 
     data_dir: Path
@@ -58,6 +68,27 @@ class Settings:
     provider_options: Mapping[str, Mapping[str, Any]]
     source: Path | None
     spreads: Mapping[str, SpreadSpec] = field(default_factory=dict)
+    weather: Mapping[str, WeatherGroup] = field(default_factory=dict)
+    data_source: str = "free"
+    parameters: Parameters = field(default_factory=builtin_parameters)
+
+    def with_source(self, source: str) -> Settings:
+        """These settings on another price store.
+
+        Args:
+            source: One of :data:`SOURCES`.
+
+        Returns:
+            The settings, with ``data_dir`` moved (``ConfigError`` for an unknown source).
+        """
+        name = source.strip().lower()
+        if name not in SOURCES:
+            raise ConfigError(f"data_source must be one of {SOURCES}, got {source!r}")
+        return replace(self, data_source=name, data_dir=_store(self._free_dir, name))
+
+    @property
+    def _free_dir(self) -> Path:
+        return self.data_dir if self.data_source == "free" else self.data_dir.parents[1]
 
     def device_for(self, device: str | None = None) -> str | None:
         """The device of a calculation: the caller's ``device`` if given, else the configured one.
@@ -164,7 +195,7 @@ class Settings:
         return self.data_dir / "continuous" / f"{root.strip().lower()}_c{depth}.parquet"
 
     def public_path(self, source: str) -> Path:
-        """Vintage store of a public source: ``<data_dir>/exogenous/<source>.parquet``.
+        """Vintage store of a public source: ``<data_dir>/exogenous/<source>.parquet``, whatever the price source.
 
         Args:
             source: Source name, e.g. ``"cot"``.
@@ -172,7 +203,7 @@ class Settings:
         Returns:
             The parquet path.
         """
-        return self.data_dir / "exogenous" / f"{source}.parquet"
+        return self._free_dir / "exogenous" / f"{source}.parquet"
 
     def carry_path(self, root: str) -> Path:
         """Roll yields of ``root``: ``<data_dir>/carry/<root>_carry.parquet``.
@@ -184,6 +215,10 @@ class Settings:
             The parquet path.
         """
         return self.data_dir / "carry" / f"{root.strip().lower()}_carry.parquet"
+
+
+def _store(free_dir: Path, source: str) -> Path:
+    return free_dir if source == "free" else free_dir / "vendor" / source
 
 
 def _locate(path: str | Path | None) -> Path | None:
@@ -266,11 +301,12 @@ def _tables(table: Mapping[str, Any], key: str) -> dict[str, Mapping[str, Any]]:
     return dict(value)
 
 
-def load_settings(path: str | Path | None = None) -> Settings:
+def load_settings(path: str | Path | None = None, data_source: str | None = None) -> Settings:
     """Find, read and validate the configuration.
 
     Args:
         path: Explicit config file; overrides ``$COMMODITIES_QUANT_CONFIG`` and ``./config.toml``.
+        data_source: ``free`` or a paid vendor; overrides ``$COMMODITIES_QUANT_SOURCE`` and the file.
 
     Returns:
         The resolved settings. A relative ``data_dir`` (and relative path-like provider options: ``path``,
@@ -288,7 +324,8 @@ def load_settings(path: str | Path | None = None) -> Settings:
         raise ConfigError(f"{source}: unknown key(s) {sorted(unknown)} (allowed: {sorted(_KEYS)})")
     providers = _tables(table, "providers")
     instruments = load_instruments(_tables(table, "instruments"))
-    return Settings(
+    chosen = data_source or os.environ.get(SOURCE_ENV) or table.get("data_source", "free")
+    settings = Settings(
         data_dir=_data_dir(table, source),
         device=_device(table),
         instruments=instruments,
@@ -297,4 +334,7 @@ def load_settings(path: str | Path | None = None) -> Settings:
         ),
         source=source,
         spreads=load_spreads(_tables(table, "spreads"), instruments),
+        weather=load_weather_groups(_tables(table, "weather")),
+        parameters=load_parameters(_tables(table, "parameters")),
     )
+    return settings.with_source(str(chosen))

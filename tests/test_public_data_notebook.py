@@ -11,7 +11,7 @@ nbformat = pytest.importorskip("nbformat")
 
 PATH = Path(__file__).resolve().parents[1] / "notebooks" / "17_public_data.ipynb"
 PLOTLY = "application/vnd.plotly.v1+json"
-N_FIGURES = 4
+N_FIGURES = 7
 
 
 def _outputs(nb):
@@ -63,6 +63,14 @@ def test_figures_titled_tagged_with_axis_titles(nb) -> None:
         assert _has_axis_title(fig), title
 
 
+def test_date_axes_hold_dates(nb) -> None:
+    for fig in _figures(nb):
+        if "date" in fig["layout"]["xaxis"]["title"]["text"].lower():
+            first = fig["data"][0]["x"]
+            assert isinstance(first, list), _title(fig)
+            assert str(first[0])[:2] in {"19", "20"}, _title(fig)
+
+
 def test_no_errors_and_no_private_paths(nb) -> None:
     text = "".join(str(o.get("text", "")) + str(o.get("data", {}).get("text/plain", "")) for _, o in _outputs(nb))
     assert all(o.output_type != "error" for _, o in _outputs(nb))
@@ -80,3 +88,10 @@ def test_numbers_the_text_states(nb) -> None:
     assert float(r["days_without_signal"]) > float(r["naive_days_without_signal"])
     assert float(r["gross_mirror"]) < 1e-12
     assert float(r["backtest_days"]) < 3 * 252  # "about two years"
+    assert float(r["places"]) == 4
+    assert r["first_day"] == "1981-01-01"
+    assert float(r["driest"]) < 0 < float(r["wettest"])
+    assert float(r["seasons"]) >= 922
+    assert float(r["episodes_since_1995"]) > 5
+    assert float(r["planted_loss"]) == pytest.approx(-300, abs=25)
+    assert abs(float(r["before_loss"])) < 25
