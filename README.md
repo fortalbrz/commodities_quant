@@ -230,6 +230,7 @@ commodities-quant backtest trend ZS ZM CL     # also: skewness, idio_vol (Carver
 commodities-quant fetch-data cot              # CFTC positioning since 2006, kept point in time (free, no key)
 commodities-quant fetch-data weather          # daily temperature and rain of the crop and heating regions (NASA POWER; also: enso)
 commodities-quant weather br_soy              # rain, degree days and their anomaly against the ten years before
+commodities-quant parameters backtest         # parameters in force; change them in config.toml, [parameters.backtest]
 commodities-quant keys                        # which API keys are set, and where to get them
 commodities-quant fetch ZS --provider databento --start 2010-06-07 --dry-run  # price of the PAID settlement history
 commodities-quant --source databento backtest carry ZS  # the same commands on the paid store

@@ -17,6 +17,7 @@ import pandas as pd
 
 from commodities_quant.errors import ConfigError, DataNotFoundError
 from commodities_quant.exogenous import align_release, cot_signal, enso_regime, seasonal_anomaly
+from commodities_quant.parameters import configured
 from commodities_quant.providers.databento import DATABENTO_KEY
 from commodities_quant.public_data import (
     COT_FIRST,
@@ -59,8 +60,8 @@ API_KEYS = {
 }
 #: First week of the oldest EIA series.
 EIA_FIRST = dt.date(1982, 1, 1)
-#: Days a weekly stock figure is used before it is stale, and the tolerance of "the same week" in earlier years.
-_EIA_MAX_AGE, _SAME_WEEK = 21, 3
+#: Days of tolerance of "the same week" in earlier years.
+_SAME_WEEK = 3
 
 type _Got = tuple[dt.date, list[PublicFetch]]
 
@@ -252,7 +253,14 @@ def cot_score(settings: Settings, panel: AssetPanel, name: str, window: int) -> 
     }
     if not markets:
         raise ConfigError(f"signal {name!r} needs roots covered by the CFTC report (a cftc code in `instruments`)")
-    return cot_signal(cot_frame(settings), panel, markets, column=COT_SIGNALS[name], window=window).astype(np.float64)
+    return cot_signal(
+        cot_frame(settings),
+        panel,
+        markets,
+        column=COT_SIGNALS[name],
+        window=window,
+        max_age_days=settings.parameters["public_data"]["max_age_days"],
+    ).astype(np.float64)
 
 
 @dataclass(frozen=True)
@@ -273,6 +281,7 @@ class WeatherRun:
     years: int
 
 
+@configured("weather")
 def weather_run(settings: Settings, group: str, window: int = 30, years: int = 10) -> WeatherRun:
     """Degree days, rain and their anomalies for a weather group, from the stored data.
 
@@ -353,6 +362,7 @@ def _stock_history(store: pd.DataFrame, name: str, years: int) -> pd.DataFrame:
     )
 
 
+@configured("inventories")
 def inventory_run(settings: Settings, years: int = 5) -> InventoryRun:
     """US weekly stocks: level, weekly change and distance from the same week in earlier years.
 
@@ -401,7 +411,12 @@ def inventory_score(settings: Settings, panel: AssetPanel, years: int) -> pd.Dat
     for asset, name in names.items():
         mine = history[history["series"] == name].assign(score=lambda f: -f["anomaly_pct"] / 100.0)
         aligned = align_release(
-            mine, panel.pnl.index, "score", "week", release_col="available", max_age_days=_EIA_MAX_AGE
+            mine,
+            panel.pnl.index,
+            "score",
+            "week",
+            release_col="available",
+            max_age_days=settings.parameters["public_data"]["max_age_days"],
         )
         out[asset] = aligned.where(panel.traded[asset])
     return out

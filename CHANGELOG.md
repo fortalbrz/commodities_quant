@@ -12,8 +12,10 @@ All notable changes to this project are documented here. The format follows
   (US$ 5 by default); `--dry-run` only asks. Files received are kept and never bought twice. Paid prices live in
   `data/vendor/databento/`, chosen with `--source`, `COMMODITIES_QUANT_SOURCE` or `data_source`; the API does not serve
   them. Not verified with a real key yet.
-- **Parameters in `config.toml`**: `[parameters.<section>]` overrides the defaults of `parameters.toml`, starting with
-  `[parameters.databento]` (cost limit, days, late settlements, unit check).
+- **Every parameter in `config.toml`**: tables `[parameters.<section>]` override the package's `parameters.toml` for the SDK,
+  the commands and the API alike (cost limit of paid downloads, signal windows, targets, costs, training windows, risk
+  settings, verdict thresholds, server port). An argument or option still wins. `commodities-quant parameters` shows the
+  values in force and their origin; `config.example.toml` lists them all.
 - **CFTC positioning, point in time** (`commodities_quant.public_data`, `fetch-data cot`, `services.fetch_public`,
   `services.cot_frame`): the free Commitments of Traders report for every product with a `cftc` code, kept in
   `data/exogenous/cot.parquet` with the first day each value could be used. The release calendar knows the holidays, the

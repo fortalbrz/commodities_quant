@@ -20,6 +20,7 @@ from typing import Annotated, Any, NoReturn
 
 import pandas as pd
 import typer
+from typer.core import TyperCommand
 
 from commodities_quant import __version__, _ui, services
 from commodities_quant.backfill import backfill_files
@@ -28,6 +29,7 @@ from commodities_quant.contracts import ContractSpec
 from commodities_quant.errors import BackendError, ConfigError, ContractError, DataNotFoundError, DependencyError
 from commodities_quant.fetch import PAID_PROVIDERS, fetch_history
 from commodities_quant.options import load_option_quotes
+from commodities_quant.parameters import builtin_parameters, defaults_for, parameters_table
 from commodities_quant.providers import PROVIDERS
 from commodities_quant.providers.databento import DatabentoProvider
 from commodities_quant.public_data import HttpClient
@@ -40,12 +42,37 @@ logger = logging.getLogger(__name__)
 
 #: ``--source`` of the running command.
 _SOURCE: ContextVar[str | None] = ContextVar("source", default=None)
-#: Calendar days fetched back from ``--end`` when no history is stored yet and ``--start`` is omitted.
-DEFAULT_SPAN_DAYS = 30
-#: Default number of constant positions kept by ``backfill``.
-DEFAULT_N_POSITIONS = 18
 
-app = typer.Typer(
+#: Command -> section of the parameters, where the names differ.
+_SECTIONS = {"curve-season": "curve_season", "tail-risk": "tail_risk"}
+
+
+class _Command(TyperCommand):
+    """A command whose options default to ``[parameters.<command>]`` of the configuration."""
+
+    def make_context(self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any) -> Any:
+        """Read ``--config`` before the options are parsed, and use its values as their defaults."""
+        section = _SECTIONS.get(info_name or "", info_name or "")
+        if section in builtin_parameters() and "default_map" not in extra:
+            given = next((a.partition("=")[2] or b for a, b in zip(args, [*args[1:], ""], strict=True)
+                          if a.split("=")[0] == "--config"), None)  # fmt: skip
+            with contextlib.suppress(ConfigError):  # the command reads the file again and reports the problem
+                keys = load_settings(given, _SOURCE.get()).parameters
+                found = defaults_for(keys, section, [p.name for p in self.params if p.name])
+                joined = {p.name for p in self.params if not getattr(p, "multiple", False)}
+                extra["default_map"] = {
+                    k: ",".join(map(str, v)) if isinstance(v, list) and k in joined else v for k, v in found.items()
+                }
+        return super().make_context(info_name, args, parent, **extra)
+
+
+class _App(typer.Typer):
+    def command(self, name: str | None = None, **options: Any) -> Any:
+        """Register a command as a :class:`_Command`."""
+        return super().command(name, cls=_Command, **options)
+
+
+app = _App(
     add_completion=False,
     help="Commodity futures research toolkit.",
     rich_markup_mode="rich",
@@ -217,7 +244,7 @@ def _fetch_free(settings: Settings, spec: ContractSpec, first: dt.date | None, l
     incremental = first is None
     if first is None:
         if stored.empty:
-            first = last - dt.timedelta(days=DEFAULT_SPAN_DAYS)
+            first = last - dt.timedelta(days=settings.parameters["fetch"]["days"])
         else:
             first = stored["base_date"].max().date() + dt.timedelta(days=1)
             if not _sessions(spec, first, last):
@@ -357,6 +384,20 @@ def inventories(
 
 
 @app.command(rich_help_panel=DATA)
+def parameters(
+    section: Annotated[str | None, typer.Argument(help="Only this section, e.g. backtest.")] = None,
+    config: Config = None,
+) -> None:
+    """Show every parameter in force and whether it comes from the package or from config.toml."""
+    try:
+        table = parameters_table(_settings(config).parameters, section)
+    except ConfigError as exc:
+        _fail(str(exc))
+    shown = table.assign(value=[", ".join(map(str, v)) if isinstance(v, list) else str(v) for v in table["value"]])
+    _ui.show(_ui.table(shown, title="Parameters (change them in config.toml, tables parameters.<section>)"))
+
+
+@app.command(rich_help_panel=DATA)
 def keys() -> None:
     """Show which API keys are set in the environment (never their values) and where to get them."""
     _ui.show(_ui.table(services.key_status(), title="API keys"))
@@ -365,7 +406,7 @@ def keys() -> None:
 @app.command(rich_help_panel=DATA)
 def backfill(
     product: Root,
-    n_positions: Annotated[int, typer.Option("--n-positions", help="Keep positions 01..n.")] = DEFAULT_N_POSITIONS,
+    n_positions: Annotated[int, typer.Option("--n-positions", help="Keep positions 01..n.")] = 18,
     config: Config = None,
     input_path: Annotated[Path | None, typer.Option("--input", help="History parquet.")] = None,
     output: Annotated[Path | None, typer.Option(help="Backfilled parquet.")] = None,
@@ -375,7 +416,7 @@ def backfill(
     source = input_path if input_path is not None else settings.history_path(spec.root)
     target = output if output is not None else settings.backfill_path(spec.root)
     try:
-        result = backfill_files(source, target, spec, n_positions=n_positions)
+        result = backfill_files(source, target, spec, n_positions, settings.parameters["backfill"]["tolerance_bdays"])
     except ContractError as exc:
         _fail(str(exc))
     if result.empty:

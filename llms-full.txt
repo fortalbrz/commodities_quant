@@ -637,7 +637,7 @@ services.curve_season_run(settings, root, basis="months"|"fourier", harmonics=2 
 
 # --- HTTP API (api.py, extra `api`; importing it without the extra raises DependencyError) ---
 api.create_app(settings=None) -> FastAPI      api.serve(port=8765, settings=None)  # uvicorn on 127.0.0.1 only
-api.HOST = "127.0.0.1", api.DEFAULT_PORT = 8765; api.to_records(frame), api.jsonable(value): ISO dates, NaN -> None
+api.HOST = "127.0.0.1", port [parameters.serve] = 8765; api.to_records(frame), api.jsonable(value): ISO dates, NaN -> None
 </python_api>
 
 <http_api>
@@ -718,6 +718,7 @@ commodities-quant ml ASSET... [--feature F]... [--horizon 5] [--train-rows N] [-
 commodities-quant inventories [--years 5] [--config F]   US stocks against the same week in earlier years
 commodities-quant [--source free|databento] COMMAND ...   price store of any command
 commodities-quant fetch ROOT --provider databento [--start D] [--end D] [--max-usd X] [--dry-run]   PAID; exit 1 above the limit
+commodities-quant parameters [SECTION] [--config F]   every parameter in force and its origin (package | config.toml)
 commodities-quant keys   which API keys are set (never the values)
 commodities-quant fetch-data cot|weather|enso|eia [--start D] [--end D] [--config F]   free public data into data/exogenous/ (default: from shortly before the
   last stored date, or everything); 1 when a download fails (what failed is left unchanged)
@@ -766,7 +767,7 @@ Env vars (.env.example):
   DATABENTO_API_KEY = key                       paid data; read only from the environment, never logged or stored
   EIA_API_KEY = key                             free EIA key, read only from the environment (fetch-data eia); never logged or stored
 Config file (config.toml, template config.example.toml): keys data_dir, data_source, device, [parameters.<section>]
-  (defaults of parameters.toml: argument > file > package), [providers.<name>] (constructor
+  (every default of the services, commands and API bodies, from parameters.toml: argument > file > package; "none" = not set), [providers.<name>] (constructor
   options), [instruments.<ROOT>] (add a product or override keys of a built-in one), [spreads.<name>] (add a spread
   or override keys of a built-in one). Search order: argument >
   $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults. Relative data_dir and path-like provider
