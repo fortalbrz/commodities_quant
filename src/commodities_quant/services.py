@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -47,8 +47,10 @@ from commodities_quant.deseasonalize import (
 from commodities_quant.errors import ConfigError, DataNotFoundError, DependencyError
 from commodities_quant.execution import executable_positions, execution_costs, limit_locked, lock_positions
 from commodities_quant.leadlag import CcfResult, GrangerResult, HyResult, cross_correlation, granger, hayashi_yoshida
+from commodities_quant.model_services import MLRun, RegimeRun, WindowRule, ml_report, regime_report
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
+from commodities_quant.parameters import configured
 from commodities_quant.performance import PerformanceStats, performance
 from commodities_quant.portfolio import WEIGHTS, apply_limits, buffer as no_trade_band, portfolio_positions
 from commodities_quant.public_services import (  # ruff: ignore[unused-import] - part of this module's API
@@ -111,6 +113,7 @@ from commodities_quant.sweep import momentum_sweep, sweep_returns
 from commodities_quant.unitroot import unit_root, verdict
 from commodities_quant.universe import SurvivorshipBias, load_universe, members, survivors, survivorship_bias
 from commodities_quant.validation import ValidationReport, validate_trials
+from commodities_quant.vendor_services import PAID_SOURCE, PaidFetch, fetch_paid, paid_provider  # ruff: ignore[unused-import] - part of this module's API
 from commodities_quant.vintages import RevisionStats, as_of, load_vintages, revision_stats
 
 
@@ -287,6 +290,7 @@ def curve(
     return CurveView(spec.root, stamp, spec.unit, spec.currency, rows.reset_index(drop=True))
 
 
+@configured("continuous")
 def continuous(
     settings: Settings,
     root: str,
@@ -312,6 +316,7 @@ def continuous(
     return _window(continuous_series(stored_history(settings, root, frame), spec, depth=depth), start, end)
 
 
+@configured("carry")
 def carry(
     settings: Settings,
     root: str,
@@ -361,6 +366,7 @@ def spread_histories(settings: Settings, spec: SpreadSpec) -> dict[str, pd.DataF
     return histories
 
 
+@configured("spread")
 def spread(settings: Settings, name: str, depth: int = 1, start: Any = None, end: Any = None) -> pd.DataFrame:
     """:func:`~commodities_quant.spreads.spread_series` of a configured spread, sliced to ``[start, end]``.
 
@@ -378,6 +384,7 @@ def spread(settings: Settings, name: str, depth: int = 1, start: Any = None, end
     return _window(spread_series(spread_histories(settings, spec), spec, depth=depth), start, end)
 
 
+@configured("seasonal")
 def seasonal(
     settings: Settings, target: str, by: str = "month", depth: int = 1, frame: pd.DataFrame | None = None
 ) -> SeasonalView:
@@ -409,23 +416,22 @@ def seasonal(
 
 # --- backtests and sweeps --------------------------------------------------------------------------------------------
 
-SIGNALS = ("momentum", "carry", "value", "seasonal", "skewness", "idio_vol", "trend", *COT_SIGNALS, INVENTORY_SIGNAL)
+SIGNALS = (
+    "momentum",
+    "carry",
+    "value",
+    "seasonal",
+    "skewness",
+    "idio_vol",
+    "trend",
+    *COT_SIGNALS,
+    INVENTORY_SIGNAL,
+    "ml",
+)
 #: Panel-only factors, positioned by :func:`factor_positions` instead of a sign.
 FACTORS = ("skewness", "idio_vol", "trend")
-#: Default window per signal (rows; weeks for the COT signals, years for inventory); seasonal and trend (fixed EWMAC
-#: speeds) have none.
-DEFAULT_LOOKBACK = {
-    "momentum": 252,
-    "value": 1260,
-    "carry": 1,
-    "seasonal": 0,
-    "skewness": 252,
-    "idio_vol": 252,
-    "trend": 0,
-    "hedging": 156,
-    "speculative": 156,
-    "inventory": 5,
-}
+#: Features of :func:`ml_run` read from the stores, besides the trailing returns.
+ML_FEATURES = ("carry", *COT_SIGNALS, INVENTORY_SIGNAL)
 
 
 @dataclass(frozen=True)
@@ -531,7 +537,20 @@ def _score(
     return scores[name]()
 
 
-def factor_signal(name: str, panel: AssetPanel, window: int) -> pd.DataFrame:
+def _window_rule(settings: Settings) -> WindowRule:
+    return WindowRule(**settings.parameters["model_window"])
+
+
+def _trend_options(settings: Settings) -> dict[str, Any]:
+    """Arguments of :func:`trend_ensemble` from ``[parameters.trend]``."""
+    given = dict(settings.parameters["trend"])
+    fast, slow = given.pop("fast"), given.pop("slow")
+    if len(fast) != len(slow):
+        raise ConfigError(f"parameters.trend: fast and slow need the same length, got {len(fast)} and {len(slow)}")
+    return {"speeds": tuple(zip(fast, slow, strict=True)), **given}
+
+
+def factor_signal(name: str, panel: AssetPanel, window: int, trend: Mapping[str, Any] | None = None) -> pd.DataFrame:
     """The sizing-neutral signal of a panel-only factor: ``trend`` the forecast over 10, the others ranked.
 
     ``skewness`` and ``idio_vol`` are ranked across assets (their scores are never signed: ``idio_vol`` is always
@@ -541,16 +560,24 @@ def factor_signal(name: str, panel: AssetPanel, window: int) -> pd.DataFrame:
         name: ``skewness``, ``idio_vol`` or ``trend``.
         panel: The assets.
         window: Score window (rows); ignored by ``trend``.
+        trend: Other arguments of :func:`trend_ensemble`.
 
     Returns:
         Signal frame on the panel.
     """
     if name == "trend":
-        return trend_ensemble(panel).forecast / 10.0
+        return trend_ensemble(panel, **(trend or {})).forecast / 10.0
     return cs_rank(skewness(panel, window) if name == "skewness" else idio_vol(panel, window), panel)
 
 
-def factor_positions(name: str, panel: AssetPanel, window: int, target: float, vol_window: int) -> pd.DataFrame:
+def factor_positions(
+    name: str,
+    panel: AssetPanel,
+    window: int,
+    target: float,
+    vol_window: int,
+    trend: Mapping[str, Any] | None = None,
+) -> pd.DataFrame:
     """Vol-targeted positions of a panel-only factor (see :func:`factor_signal`).
 
     Args:
@@ -559,11 +586,12 @@ def factor_positions(name: str, panel: AssetPanel, window: int, target: float, v
         window: Score window (rows); ignored by ``trend``.
         target: Annual volatility per asset.
         vol_window: Volatility window (rows).
+        trend: Other arguments of :func:`trend_ensemble`.
 
     Returns:
         Position frame on the panel.
     """
-    return vol_target(factor_signal(name, panel, window), panel, target=target, window=vol_window)
+    return vol_target(factor_signal(name, panel, window, trend), panel, target=target, window=vol_window)
 
 
 def _costs(panel: AssetPanel, spread_names: frozenset[str], cost_bps: float) -> dict[str, float]:
@@ -578,6 +606,21 @@ def _check_book_options(sizing: str, buffer: float, max_gross: float | None, lim
         raise ConfigError(f"need 0 <= buffer < 1 (the band) and max_gross > 0; got {buffer}, {max_gross}")
     if limit_pct is not None and not limit_pct > 0:
         raise ConfigError(f"limit_pct must be > 0, got {limit_pct}")
+
+
+def _signal_score(
+    settings: Settings, data: AssetFrames, panel: AssetPanel, name: str, window: int, skip: int, by: str, min_years: int
+) -> pd.DataFrame | None:
+    """The score of any signal; None for the panel factors, which are turned into positions directly."""
+    if name in FACTORS:
+        return None
+    if name in COT_SIGNALS:
+        return cot_score(settings, panel, name, window)
+    if name == INVENTORY_SIGNAL:
+        return inventory_score(settings, panel, window)
+    if name == "ml":
+        return ml_report(panel, train_rows=window or None, rule=_window_rule(settings)).pred
+    return _score(name, panel, data.yields, window, skip, by, min_years)
 
 
 def _tradable(
@@ -596,6 +639,7 @@ def _tradable(
     return executable_positions(positions, panel, locked, max_gross)
 
 
+@configured("backtest")
 def backtest_run(
     settings: Settings,
     signal: str,
@@ -624,9 +668,11 @@ def backtest_run(
         settings: Configuration.
         signal: One of :data:`SIGNALS` (``trend`` is the Carver EWMAC ensemble forecast; ``idio_vol`` needs two roots;
             ``hedging`` and ``speculative`` are the COT pressures and need ``fetch-data cot``; ``inventory`` is long
-            when US stocks are low for the season and needs ``fetch-data eia``).
+            when US stocks are low for the season and needs ``fetch-data eia``; ``ml`` is the ridge
+            prediction of :func:`ml_run`, flat before its first out-of-sample row).
         assets: Roots and/or spread names.
-        lookback: Signal window (default: :data:`DEFAULT_LOOKBACK`).
+        lookback: Signal window (default: ``[parameters.lookback]`` of the configuration, by signal): rows, but weeks
+            for the COT signals, years for ``inventory`` and training rows for ``ml`` (0 = automatic).
         skip: Momentum: most recent rows left out.
         target: Annual volatility per asset (``per_asset``) or of the whole book (any other ``sizing``).
         vol_window: Volatility window (rows).
@@ -662,19 +708,13 @@ def backtest_run(
     panel = asset_panel(data.frames)
     if panel.pnl.empty:  # series exist but no row has a price (e.g. a depth beyond the stored contracts)
         return BacktestRun(None, None, [], data.skipped)
-    window = lookback if lookback is not None else DEFAULT_LOOKBACK[name]
-    score = None
-    if name in COT_SIGNALS:
-        score = cot_score(settings, panel, name, window)
-    elif name == INVENTORY_SIGNAL:
-        score = inventory_score(settings, panel, window)
-    elif name not in FACTORS:
-        score = _score(name, panel, data.yields, window, skip, by, min_years)
+    window = lookback if lookback is not None else settings.parameters["lookback"][name]
+    score = _signal_score(settings, data, panel, name, window, skip, by, min_years)
     if sizing != "per_asset":
-        sig = factor_signal(name, panel, window) if score is None else ts_sign(score)
+        sig = factor_signal(name, panel, window, _trend_options(settings)) if score is None else ts_sign(score)
         positions = portfolio_positions(sig, panel, sizing, target, cov_window)
     elif score is None:
-        positions = factor_positions(name, panel, window, target, vol_window)
+        positions = factor_positions(name, panel, window, target, vol_window, _trend_options(settings))
     else:
         positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
     if flip:
@@ -689,12 +729,98 @@ def backtest_run(
     return BacktestRun(result, performance(result), list(map(str, panel.pnl.columns)), data.skipped)
 
 
+@configured("regime")
+def regime_run(
+    settings: Settings,
+    asset: str,
+    n_states: int = 2,
+    fit_rows: int | None = None,
+    k: float = 0.5,
+    h: float = 5.0,
+    depth: int = 1,
+) -> RegimeRun:
+    """Volatility regimes (HMM) and mean shifts (CUSUM) of a stored root or spread.
+
+    Args:
+        settings: Configuration.
+        asset: Root or spread name.
+        n_states: Hidden states (2 to 4).
+        fit_rows: Rows the HMM is fitted on, from the first (default: 756, or half of a short history).
+        k: CUSUM allowance in standard deviations.
+        h: CUSUM threshold in standard deviations.
+        depth: Roll-cycle depth of the series.
+
+    Returns:
+        The run. Its probabilities use data up to each row; the rows of the fit window are flagged in-sample.
+
+    Raises:
+        DataNotFoundError: When the asset has no stored data.
+    """
+    data = asset_frames(settings, [asset], depth)
+    if not data.frames:
+        raise DataNotFoundError(next(iter(data.skipped.values())))
+    name = next(iter(data.frames))
+    return regime_report(asset_panel(data.frames).pnl[name], name, n_states, fit_rows, k, h, _window_rule(settings))
+
+
+def _ml_features(settings: Settings, panel: AssetPanel, yields: dict[str, pd.DataFrame], names: list[str]) -> Any:
+    out = {}
+    windows = settings.parameters["lookback"]
+    for raw in names:
+        name = raw.strip().lower()
+        if name == "carry":
+            out[name] = carry_signal(yields, panel, window=windows["carry"])
+        elif name in COT_SIGNALS:
+            out[name] = cot_score(settings, panel, name, windows[name])
+        elif name == INVENTORY_SIGNAL:
+            out[name] = inventory_score(settings, panel, windows[name])
+        else:
+            raise ConfigError(f"unknown feature {raw!r}; expected one of {', '.join(ML_FEATURES)}")
+    return out
+
+
+@configured("ml")
+def ml_run(
+    settings: Settings,
+    assets: list[str],
+    features: list[str] | None = None,
+    horizon: int = 5,
+    train_rows: int | None = None,
+    step: int = 63,
+    alpha: float = 10.0,
+    depth: int = 1,
+) -> MLRun:
+    """Walk-forward ridge predictions of stored roots and spreads.
+
+    Args:
+        settings: Configuration.
+        assets: Roots and/or spread names, modelled together.
+        features: Names of :data:`ML_FEATURES` added to the trailing returns; an asset without one of them gets no
+            prediction.
+        horizon: Rows predicted ahead.
+        train_rows: Rows of each training window (default: 756, or half of a short history).
+        step: Rows between refits.
+        alpha: Ridge penalty per training sample.
+        depth: Roll-cycle depth of every series.
+
+    Returns:
+        The run; its scores use out-of-sample rows only (``result`` None when no asset has data).
+    """
+    data = asset_frames(settings, assets, depth)
+    if not data.frames:
+        return MLRun(None, 0, (), None, pd.Series(dtype=float), "", [], data.skipped)
+    panel = asset_panel(data.frames)
+    extra = _ml_features(settings, panel, data.yields, features or [])
+    return ml_report(panel, extra, horizon, train_rows, step, alpha, data.skipped, _window_rule(settings))
+
+
+@configured("sweep")
 def sweep_run(
     settings: Settings,
     assets: list[str],
-    lookbacks: list[int],
-    skips: list[int],
-    vol_windows: list[int],
+    lookbacks: Sequence[int] = (63, 126, 252),
+    skips: Sequence[int] = (21,),
+    vol_windows: Sequence[int] = (60,),
     target: float = 0.10,
     cost_bps: float = 2.0,
     device: str | None = None,
@@ -743,12 +869,13 @@ class ValidationRun:
     skipped: dict[str, str]
 
 
+@configured("validate")
 def validate_run(
     settings: Settings,
     assets: list[str],
-    lookbacks: list[int],
-    skips: list[int],
-    vol_windows: list[int],
+    lookbacks: Sequence[int] = (63, 126, 252),
+    skips: Sequence[int] = (21,),
+    vol_windows: Sequence[int] = (60,),
     target: float = 0.10,
     cost_bps: float = 2.0,
     depth: int = 1,
@@ -786,13 +913,18 @@ def validate_run(
     rets = sweep_returns(
         panel, lookbacks, skips, vol_windows, target=target, costs=costs, device=settings.device_for(device)
     )
-    report = validate_trials(rets, None, n_boot, mean_block, n_blocks, seed, device=settings.device_for(device))
+    given = settings.parameters["validate"]
+    limits = (given["dsr_min"], given["pbo_max"], given["spa_max"])
+    report = validate_trials(
+        rets, None, n_boot, mean_block, n_blocks, seed, device=settings.device_for(device), limits=limits
+    )
     return ValidationRun(report, list(map(str, panel.pnl.columns)), data.skipped)
 
 
 # --- options and risk ------------------------------------------------------------------------------------------------
 
 
+@configured("iv")
 def quotes_with_vols(
     settings: Settings, quotes: pd.DataFrame, rate: float = 0.0, device: str | None = None
 ) -> pd.DataFrame:
@@ -818,6 +950,7 @@ def quotes_with_vols(
     return implied_vols(frame, rate=rate, device=settings.device_for(device))
 
 
+@configured("iv")
 def surface_from_quotes(settings: Settings, quotes: pd.DataFrame, rate: float = 0.0) -> VolSurface:
     """The implied vol surface of one date and root from option quotes.
 
@@ -841,8 +974,6 @@ TAIL_METHODS: dict[str, tuple[str, ...]] = {
     "fhs": ("fhs",),
     "evt": ("evt",),
 }
-#: Returns of every rolling estimate in the tail-risk backtest.
-TAIL_BACKTEST_WINDOW = 250
 #: Largest absolute weight of :func:`tail_risk_run` (a fraction of capital; leverage beyond this is a typo).
 MAX_TAIL_WEIGHT = 1e6
 RISK_METHODS: dict[str, tuple[str, ...]] = {
@@ -869,6 +1000,7 @@ class RiskRun:
     as_of: pd.Timestamp | None
 
 
+@configured("risk")
 def risk_run(
     settings: Settings,
     portfolio: pd.DataFrame,
@@ -973,13 +1105,12 @@ def _evt(port: pd.Series, level: float, horizon: int) -> TailRisk:
     return evt_var(port, level, _evt_threshold(level), horizon)
 
 
-def _tail_backtest(port: pd.Series, method: str, level: float) -> dict[str, float]:
+def _tail_backtest(port: pd.Series, method: str, level: float, w: int, refit: int) -> dict[str, float]:
     """Coverage and independence tests of the one-day rolling VaR of ``method`` (empty when too short)."""
-    w = TAIL_BACKTEST_WINDOW
     if len(port) < w + 30:
         logger.warning("tail_risk_run: %d returns, need %d to backtest %s", len(port), w + 30, method)
         return {}
-    var = rolling_var(port, method, level, window=w, refit=63)
+    var = rolling_var(port, method, level, window=w, refit=refit)
     ex = var_exceptions(port, var).to_numpy()[w:][np.isfinite(var.to_numpy(dtype=float)[w:])]  # days with a VaR only
     if ex.size == 0:
         logger.warning("tail_risk_run: %s gave no VaR to backtest", method)
@@ -989,6 +1120,7 @@ def _tail_backtest(port: pd.Series, method: str, level: float) -> dict[str, floa
             "kupiec_p": pof.pvalue, "independence_p": ind.pvalue, "cc_p": cc.pvalue}  # fmt: skip
 
 
+@configured("tail_risk")
 def tail_risk_run(
     settings: Settings,
     roots: list[str],
@@ -1000,12 +1132,14 @@ def tail_risk_run(
     sims: int = 10_000,
     seed: int = 0,
     backtest: bool = True,
+    backtest_window: int = 250,
+    refit: int = 63,
 ) -> TailRiskRun:
     """Tail-risk VaR and ES of a weighted portfolio of roots on their stored front continuous returns.
 
     The portfolio return is the weighted sum of the roots' daily log returns on the dates where every root has one.
-    Each method gives the ``horizon``-day figure; the backtest is always the one-day rolling VaR (250-return
-    windows) tested for coverage (Kupiec) and independence (Christoffersen).
+    Each method gives the ``horizon``-day figure; the backtest is always the one-day rolling VaR
+    tested for coverage (Kupiec) and independence (Christoffersen).
 
     Args:
         settings: Configuration.
@@ -1018,6 +1152,8 @@ def tail_risk_run(
         sims: Simulated paths of the ``fhs`` method (>= 1).
         seed: Seed of the ``fhs`` simulation.
         backtest: Also test the rolling VaR of the methods that have one.
+        backtest_window: Returns of each rolling VaR.
+        refit: Returns between refits of the rolling VaR.
 
     Returns:
         The run; a method that cannot be computed is NaN with a note, never an exception.
@@ -1064,7 +1200,7 @@ def tail_risk_run(
         "evt": lambda: _evt(port, level, horizon),
     }
     results = [run[m]() for m in wanted]
-    tests = {m: _tail_backtest(port, m, level) for m in wanted if backtest and m != "evt"}
+    tests = {m: _tail_backtest(port, m, level, backtest_window, refit) for m in wanted if backtest and m != "evt"}
     return TailRiskRun(results, {m: t for m, t in tests.items() if t}, w, pd.Timestamp(port.index.max()), len(port))
 
 
@@ -1137,6 +1273,7 @@ def _front_returns(settings: Settings, roots: list[str]) -> pd.DataFrame:
     return table.where(np.isfinite(table))
 
 
+@configured("universe")
 def universe_run(
     source: str | Path | pd.DataFrame,
     settings: Settings | None = None,
@@ -1257,6 +1394,7 @@ class LeadLagRun:
     n: int
 
 
+@configured("leadlag")
 def leadlag_run(settings: Settings, x: str, y: str, max_lag: int = 10, depth: int = 1) -> LeadLagRun:
     """Lead-lag between two stored assets.
 
@@ -1312,6 +1450,7 @@ class CointRun:
     n: int
 
 
+@configured("coint")
 def coint_run(
     settings: Settings,
     assets: list[str],
@@ -1393,6 +1532,7 @@ class UnitRootRun:
     n: int
 
 
+@configured("unitroot")
 def unitroot_run(settings: Settings, asset: str, on: str = "levels", trend: str = "c", depth: int = 1) -> UnitRootRun:
     """Unit-root tests of a stored asset's levels or returns (``stats`` extra).
 
@@ -1458,6 +1598,7 @@ def _change_r2(series: pd.Series, seasonal: pd.Series) -> float:
     return 1.0 - float(np.nanvar(rest, ddof=1)) / total if total > 0 and seasonal.notna().any() else math.nan
 
 
+@configured("deseason")
 def deseason_run(
     settings: Settings, asset: str, method: str = "harmonic", harmonics: int | None = None, depth: int = 1
 ) -> DeseasonRun:
@@ -1528,6 +1669,7 @@ class CurveSeasonRun:
     loglike: float | None
 
 
+@configured("curve_season")
 def curve_season_run(
     settings: Settings,
     root: str,

@@ -22,6 +22,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: Providers that cost money; :func:`commodities_quant.vendor_services.fetch_paid` asks the price first.
+PAID_PROVIDERS = frozenset({"databento"})
+
 
 @dataclass(frozen=True)
 class FetchResult:
@@ -62,8 +65,14 @@ def fetch_history(
         The merged result.
 
     Raises:
-        ConfigError: If the spec has no providers, a name is unknown or options are invalid.
+        ConfigError: If the spec has no providers, a name is unknown or paid, options are invalid, or the settings are
+            on a paid store.
     """
+    if settings.data_source != "free":
+        raise ConfigError(f"free providers cannot write into the paid store {settings.data_source!r}")
+    if paid := PAID_PROVIDERS.intersection(spec.providers):
+        name = min(paid)
+        raise ConfigError(f"{spec.root}: {name} is paid and has its own store: use `fetch --provider {name}`")
     if not spec.providers:
         raise ConfigError(f"{spec.root}: no providers configured (set providers in [instruments.{spec.root}])")
     built = [

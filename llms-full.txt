@@ -20,7 +20,7 @@ Walkthroughs:
 notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
 notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb,
-notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures), notebooks/12_portfolio.ipynb (7), notebooks/13_execution.ipynb (6), notebooks/14_option_models.ipynb (6), notebooks/15_risk_models.ipynb (6), notebooks/16_infrastructure.ipynb (6), notebooks/17_public_data.ipynb (7).
+notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures), notebooks/12_portfolio.ipynb (7), notebooks/13_execution.ipynb (6), notebooks/14_option_models.ipynb (6), notebooks/15_risk_models.ipynb (6), notebooks/16_infrastructure.ipynb (6), notebooks/17_public_data.ipynb (7), notebooks/18_regimes_and_ml.ipynb (4).
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.12
 </summary>
 
@@ -85,7 +85,7 @@ calendars: CALENDARS {"us", "b3", "weekdays"} -> is_session(day); us_holidays(ye
 
 # --- configuration (config.py) ---
 from commodities_quant.config import load_settings, Settings
-load_settings(path=None) -> Settings   (ConfigError on unknown keys / bad values)
+load_settings(path=None, data_source=None) -> Settings   (ConfigError on unknown keys / bad values); .with_source("free"|"databento"); .parameters[section][key]
 Settings(data_dir, device, instruments, provider_options, source)   frozen
   .device_for(device=None) -> device if given, else the configured one (None for "auto": the benchmarked default)
   .spec(root) -> ContractSpec   .history_path(root) -> data_dir/curves/<root>_curve_history.parquet
@@ -386,7 +386,7 @@ cusum(returns, k=0.5, h=5.0, min_rows=60) -> DataFrame (z, s_pos, s_neg, signal)
   with the expanding mean / std of the PREVIOUS rows; signal = +-1 on the alarm row, then the sums restart.
 
 # --- ml signal (ml.py) ---
-ridge_signal(panel, horizon=5, lookbacks=(21,63,126,252), train_rows=756, step=63, alpha=10.0) -> MLResult(pred, ic, rank_ic,
+ridge_signal(panel, horizon=5, lookbacks=(21,63,126,252), train_rows=756, step=63, alpha=10.0, extra=None {name: frame}, tail=False) -> MLResult(pred, ic, rank_ic,
   hit_rate, r2_oos, n_obs, coef, refits, train_end): pooled ridge of the next-horizon return / sigma on trailing returns /
   (sigma sqrt(lookback)); windows from validation.walk_forward with the last horizon training rows purged; predictions only
   on test windows (NaN before the first); r2_oos is against a zero forecast.
@@ -588,6 +588,15 @@ services.backtest_run(settings, signal, assets, lookback=None, skip=21, target=0
   by="month", min_years=3, depth=1) -> BacktestRun(result | None, stats | None, assets, skipped)
   also flip=False (opposite sign); signals hedging / speculative read the stored COT (lookback = weeks, default 156; inventory = the stored EIA stocks, lookback = years, default 5; DataNotFoundError
   without `fetch-data cot`, ConfigError when no asset has a cftc code; spreads get no score)
+services.regime_run(settings, asset, n_states=2, fit_rows=None, k=0.5, h=5.0, depth=1) -> RegimeRun(asset, result: RegimeResult, shifts
+  (cusum frame), states (mean, volatility a year, expected_days, in_sample, out_of_sample shares), fit_rows, as_of, note)
+services.ml_run(settings, assets, features=None (carry | hedging | speculative | inventory), horizon=5, train_rows=None, step=63,
+  alpha=10, depth=1) -> MLRun(result: MLResult | None, train_rows, lookbacks, first_prediction, latest, note, assets, skipped; .pred)
+  automatic window: 756 rows from 1,008 rows of history on, else max(250, half) and lookbacks 5, 21, 63, with a note.
+  backtest signal "ml" = sign of these predictions (lookback = train_rows, 0 = automatic), flat before the first one
+services.fetch_paid(settings, root, start=None, end=None, max_usd=5.0, days=400, dry_run=False, provider=None, today=None) ->
+  PaidFetch(root, first, last, usd, limit, status "quoted" | "refused" | "empty" | "failed" | "saved", path, rows, versus_free, unit_doubt)
+  PAID (Databento, CBOT/CME/NYMEX/COMEX, from 2010-06-06): asks the price, buys only within max_usd, saves in <data_dir>/vendor/databento
 services.fetch_public(settings, source ("cot" | "weather" | "enso" | "eia"), start=None, end=None, client=None, today=None) -> PublicRun(source, path, start, end, added,
   revised, last, errors)   merges into <data_dir>/exogenous/<source>.parquet; what failed is left unchanged (weather: per place)
 services.weather_run(settings, group, window=30, years=10) -> WeatherRun(group, frame (tmax, tmin, rain, hdd, cdd, *_anomaly, available),
@@ -628,7 +637,7 @@ services.curve_season_run(settings, root, basis="months"|"fourier", harmonics=2 
 
 # --- HTTP API (api.py, extra `api`; importing it without the extra raises DependencyError) ---
 api.create_app(settings=None) -> FastAPI      api.serve(port=8765, settings=None)  # uvicorn on 127.0.0.1 only
-api.HOST = "127.0.0.1", api.DEFAULT_PORT = 8765; api.to_records(frame), api.jsonable(value): ISO dates, NaN -> None
+api.HOST = "127.0.0.1", port [parameters.serve] = 8765; api.to_records(frame), api.jsonable(value): ISO dates, NaN -> None
 </python_api>
 
 <http_api>
@@ -644,6 +653,9 @@ GET  /v1/spreads/{name}/series?depth&start&end   {name, unit, depth, rows}
 GET  /v1/seasonal/{target}?by=month|week|dayofyear&depth   {target, series, unit, by, rows}
 POST /v1/backtest   {signal, assets, lookback?, skip, target, vol_window, cost_bps, by, min_years, depth,
                      flip, include_daily} -> {signal, assets, skipped, stats | null, daily?}
+POST /v1/regime     {asset, n_states, fit_rows?, k, h, depth, include_daily} -> {asset, as_of, fit_rows, note, states, current, daily?}
+POST /v1/ml         {assets, features, horizon, train_rows?, step, alpha, depth, include_daily} -> {assets, skipped, note, train_rows,
+                     lookbacks, first_prediction, out_of_sample | null, coefficients, latest, daily?}
 POST /v1/sweep      {assets, lookbacks, skips, vol_windows, target, cost_bps, device, depth} -> {assets, skipped, rows}
 POST /v1/validate   the sweep body + {n_boot (2..9999), mean_block?, n_blocks (4..20), seed} -> {assets, skipped, verdict,
                      best, n_trials, n_obs, first_row, dsr, pbo, spa, ci, table}; NaN -> null; verdict null if no data
@@ -697,11 +709,16 @@ commodities-quant seasonal TARGET [--by month|week|dayofyear] [--depth 1] [--con
   TARGET = a spread name (its pnl) or a root (front continuous log returns); prints the profile
 commodities-quant backtest SIGNAL ASSET... [--lookback N] [--skip 21] [--target 0.10] [--vol-window 60] [--cost-bps 2]
   [--by month] [--min-years 3] [--depth 1] [--config F] [--output F]   -> backtest_path(SIGNAL); prints the statistics
-  SIGNAL = momentum | carry | value | seasonal | skewness | idio_vol | trend | hedging | speculative | inventory; --flip = opposite sign (skewness / idio_vol: cs_rank positions; trend:
+  SIGNAL = momentum | carry | value | seasonal | skewness | idio_vol | trend | hedging | speculative | inventory | ml; --flip = opposite sign (skewness / idio_vol: cs_rank positions; trend:
   vol_target(forecast / 10); the others vol_target(ts_sign(score))); ASSET = roots and/or spread names; positions = vol_target(ts_sign(score));
   roots cost --cost-bps of notional per unit traded, spreads 0. An asset without data is skipped (1 if none has data).
 commodities-quant weather GROUP|enso [--window 30] [--years 10] [--rows 10] [--config F]   from the stored data (1 when nothing is stored)
+commodities-quant regime ASSET [--states 2] [--fit-rows N] [--depth 1] [--config F]   HMM states and CUSUM shifts (1 when the history is too short)
+commodities-quant ml ASSET... [--feature F]... [--horizon 5] [--train-rows N] [--step 63] [--alpha 10] [--depth 1] [--config F]
 commodities-quant inventories [--years 5] [--config F]   US stocks against the same week in earlier years
+commodities-quant [--source free|databento] COMMAND ...   price store of any command
+commodities-quant fetch ROOT --provider databento [--start D] [--end D] [--max-usd X] [--dry-run]   PAID; exit 1 above the limit
+commodities-quant parameters [SECTION] [--config F]   every parameter in force and its origin (package | config.toml)
 commodities-quant keys   which API keys are set (never the values)
 commodities-quant fetch-data cot|weather|enso|eia [--start D] [--end D] [--config F]   free public data into data/exogenous/ (default: from shortly before the
   last stored date, or everything); 1 when a download fails (what failed is left unchanged)
@@ -746,8 +763,11 @@ Env vars (.env.example):
   COMMODITIES_QUANT_DEVICE = auto | cpu | gpu   compute device; overrides config.toml `device`; default auto
   COMMODITIES_QUANT_CONFIG = path               config file when no --config / path argument is given
   COMMODITIES_QUANT_HOME = path                 default data_dir is $COMMODITIES_QUANT_HOME/data (else ./data)
+  COMMODITIES_QUANT_SOURCE = free | databento    price store (argument / --source > this > data_source in the file > free)
+  DATABENTO_API_KEY = key                       paid data; read only from the environment, never logged or stored
   EIA_API_KEY = key                             free EIA key, read only from the environment (fetch-data eia); never logged or stored
-Config file (config.toml, template config.example.toml): keys data_dir, device, [providers.<name>] (constructor
+Config file (config.toml, template config.example.toml): keys data_dir, data_source, device, [parameters.<section>]
+  (every default of the services, commands and API bodies, from parameters.toml: argument > file > package; "none" = not set), [providers.<name>] (constructor
   options), [instruments.<ROOT>] (add a product or override keys of a built-in one), [spreads.<name>] (add a spread
   or override keys of a built-in one). Search order: argument >
   $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults. Relative data_dir and path-like provider

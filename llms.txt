@@ -48,7 +48,10 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/signals/](src/commodities_quant/signals/): momentum, carry, value, seasonal, curve factors (slope, curvature, whole-curve carry), basis-momentum, skewness, idiosyncratic volatility, Carver trend ensemble; sign, rank, vol targeting
 - [src/commodities_quant/regime.py](src/commodities_quant/regime.py): Gaussian HMM (EM in NumPy, forward-filtered) and CUSUM change-point detector
 - [src/commodities_quant/ml.py](src/commodities_quant/ml.py): pooled ridge signal evaluated by purged walk-forward (IC, rank IC, hit rate, OOS R2)
+- [src/commodities_quant/model_services.py](src/commodities_quant/model_services.py): regime and ridge reports on stored data (`regime_run`, `ml_run`, `regime`, `ml`, `POST /v1/regime`, `/v1/ml`, signal `ml`)
 - [src/commodities_quant/exogenous.py](src/commodities_quant/exogenous.py): COT, fundamentals and weather from user-supplied files, aligned as of the release date (`align_release`)
+- [src/commodities_quant/providers/databento.py](src/commodities_quant/providers/databento.py): PAID settlements; price first, `max_usd`, separate store (`fetch --provider databento`, `fetch_paid` in `vendor_services.py`)
+- [src/commodities_quant/parameters.toml](src/commodities_quant/parameters.toml): default parameters, overridden by `[parameters.<section>]` of config.toml
 - [src/commodities_quant/public_data.py](src/commodities_quant/public_data.py): CFTC COT download, release calendar, vintage store (`fetch_public`, `fetch-data cot`, signals `hedging` / `speculative`), NASA POWER weather, the Oceanic Nino Index, EIA stocks (`inventory_run`, `inventories`, signal `inventory`, key in `EIA_API_KEY`)
 - [src/commodities_quant/weather.py](src/commodities_quant/weather.py): weather groups (`weather.toml`), degree days, anomalies (`weather_run`, `weather`)
 - [src/commodities_quant/backtest.py](src/commodities_quant/backtest.py): point-in-time backtest with roll costs
@@ -86,6 +89,7 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [notebooks/15_risk_models.ipynb](notebooks/15_risk_models.ipynb): 6 plotly figures: the filtered VaR against the window VaR, four VaR methods backtested, the Pareto tail and VaR by level, stress P&L, risk share against capital share with factor attribution, tail risk on the seed history
 - [notebooks/16_infrastructure.ipynb](notebooks/16_infrastructure.ipynb): 6 plotly figures: the point-in-time series against settled values, revision bias, the same strategy on settled and point-in-time data, a universe membership grid, survivorship bias by year, an illustrative universe on the seed roots
 - [notebooks/17_public_data.ipynb](notebooks/17_public_data.ipynb): 7 plotly figures: soybean positioning, days until each COT report is usable, the signal during the 2025 shutdown, both signs in the backtest, rain anomaly in the Brazilian soybean belt, ENSO when it was known, gas stocks against the season
+- [notebooks/18_regimes_and_ml.ipynb](notebooks/18_regimes_and_ml.ipynb): 4 plotly figures: HMM and CUSUM on planted regimes, the ridge with and without an outside feature, regimes of the seed soybean curve
 
 ## Optional
 

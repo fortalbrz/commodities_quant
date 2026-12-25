@@ -13,32 +13,66 @@ import importlib
 import logging
 import math
 from collections.abc import Callable, Generator, Mapping
+from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
 import pandas as pd
 import typer
+from typer.core import TyperCommand
 
 from commodities_quant import __version__, _ui, services
 from commodities_quant.backfill import backfill_files
-from commodities_quant.config import Settings, load_settings
+from commodities_quant.config import SOURCES, Settings, load_settings
 from commodities_quant.contracts import ContractSpec
 from commodities_quant.errors import BackendError, ConfigError, ContractError, DataNotFoundError, DependencyError
-from commodities_quant.fetch import fetch_history
+from commodities_quant.fetch import PAID_PROVIDERS, fetch_history
 from commodities_quant.options import load_option_quotes
+from commodities_quant.parameters import builtin_parameters, defaults_for, parameters_table
 from commodities_quant.providers import PROVIDERS
+from commodities_quant.providers.databento import DatabentoProvider
 from commodities_quant.public_data import HttpClient
 from commodities_quant.risk import load_portfolio
 from commodities_quant.seasonality import BUCKETS
 from commodities_quant.spreads import SpreadSpec
 from commodities_quant.storage import load_frame, load_history, merge_history, save_frame, save_history
 
-#: Calendar days fetched back from ``--end`` when no history is stored yet and ``--start`` is omitted.
-DEFAULT_SPAN_DAYS = 30
-#: Default number of constant positions kept by ``backfill``.
-DEFAULT_N_POSITIONS = 18
+logger = logging.getLogger(__name__)
 
-app = typer.Typer(
+#: ``--source`` of the running command.
+_SOURCE: ContextVar[str | None] = ContextVar("source", default=None)
+
+#: Command -> section of the parameters, where the names differ.
+_SECTIONS = {"curve-season": "curve_season", "tail-risk": "tail_risk"}
+
+
+class _Command(TyperCommand):
+    """A command whose options default to ``[parameters.<command>]`` of the configuration."""
+
+    def make_context(self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any) -> Any:
+        """Read ``--config`` before the options are parsed, and use its values as their defaults."""
+        section = _SECTIONS.get(info_name or "", info_name or "")
+        if section in builtin_parameters() and "default_map" not in extra:
+            given = next((a.partition("=")[2] or b for a, b in zip(args, [*args[1:], ""], strict=True)
+                          if a.split("=")[0] == "--config"), None)  # fmt: skip
+            with contextlib.suppress(ConfigError):  # the command reads the file again and reports the problem
+                keys = load_settings(given, _SOURCE.get()).parameters
+                found = defaults_for(keys, section, [p.name for p in self.params if p.name])
+                joined = {p.name for p in self.params if not getattr(p, "multiple", False)}
+                extra["default_map"] = {
+                    k: ",".join(map(str, v)) if isinstance(v, list) and k in joined else v for k, v in found.items()
+                }
+        return super().make_context(info_name, args, parent, **extra)
+
+
+class _App(typer.Typer):
+    def command(self, name: str | None = None, **options: Any) -> Any:
+        """Register a command as a :class:`_Command`."""
+        return super().command(name, cls=_Command, **options)
+
+
+app = _App(
     add_completion=False,
     help="Commodity futures research toolkit.",
     rich_markup_mode="rich",
@@ -62,6 +96,11 @@ def _today() -> dt.date:
         The local calendar date.
     """
     return dt.date.today()
+
+
+def _paid_provider(settings: Settings) -> DatabentoProvider:
+    """The paid provider (tests monkeypatch it)."""
+    return services.paid_provider(settings)
 
 
 def _factories() -> Mapping[str, Callable[..., Any]]:
@@ -97,7 +136,7 @@ def _settings(config: Path | None) -> Settings:
         The settings.
     """
     try:
-        return load_settings(config)
+        return load_settings(config, _SOURCE.get())
     except ConfigError as exc:
         _fail(str(exc))
 
@@ -148,8 +187,12 @@ def root(
     ctx: typer.Context,
     version: Annotated[bool, typer.Option("--version", help="Show the version and exit.")] = False,
     verbose: Annotated[bool, typer.Option("-v", "--verbose", help="Debug logging.")] = False,
+    source: Annotated[
+        str | None, typer.Option(help=f"Price store: {' | '.join(SOURCES)} (default: the configuration, else free).")
+    ] = None,
 ) -> None:
     """Commodity futures research toolkit: fetch curves, backfill constant positions, show curves."""
+    _SOURCE.set(source)
     if version:
         _ui.info(f"commodities-quant {__version__}")
         raise typer.Exit
@@ -168,17 +211,40 @@ def fetch(
     end: Annotated[str | None, typer.Option(help="Last date (default: today).")] = None,
     config: Config = None,
     out: Annotated[Path | None, typer.Option(help="History parquet (default: <data_dir>/curves/...).")] = None,
+    provider: Annotated[
+        str | None, typer.Option(help="Use only this provider; databento is PAID and has its own store.")
+    ] = None,
+    max_usd: Annotated[
+        float | None, typer.Option(help="Paid provider: buy nothing above this price (default: config.toml, else 5).")
+    ] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Paid provider: only show the price.")] = False,
 ) -> None:
     """Fetch a curve history from the root's providers (first provider wins) and merge it into the parquet."""
     settings, spec = _load(config, product)
+    chosen = provider.strip().lower() if provider else None
+    if chosen is None and settings.data_source != "free":
+        chosen = settings.data_source
+    if chosen in PAID_PROVIDERS:
+        if out is not None:
+            _fail("--out is not for paid data: it stays in its own git-ignored store")
+        _fetch_paid(settings, spec.root, _parse_date(start, "--start"), _parse_date(end, "--end"), max_usd, dry_run)
+        return
+    if settings.data_source != "free":
+        _fail(f"{chosen} is free and cannot write into the paid store {settings.data_source}")
+    if dry_run:
+        _fail("--dry-run is for a paid provider (--provider databento)")
+    if chosen is not None:
+        spec = replace(spec, providers=(chosen,))
+    _fetch_free(settings, spec, _parse_date(start, "--start"), _parse_date(end, "--end") or _today(), out)
+
+
+def _fetch_free(settings: Settings, spec: ContractSpec, first: dt.date | None, last: dt.date, out: Path | None) -> None:
     target = out if out is not None else settings.history_path(spec.root)
-    last = _parse_date(end, "--end") or _today()
-    first = _parse_date(start, "--start")
     stored = load_history(target)
     incremental = first is None
     if first is None:
         if stored.empty:
-            first = last - dt.timedelta(days=DEFAULT_SPAN_DAYS)
+            first = last - dt.timedelta(days=settings.parameters["fetch"]["days"])
         else:
             first = stored["base_date"].max().date() + dt.timedelta(days=1)
             if not _sessions(spec, first, last):
@@ -207,6 +273,38 @@ def fetch(
         _ui.problem(f"could not save {target} (see the log); file left unchanged")
         raise typer.Exit(1)
     _ui.ok(f"fetched {len(result.history)} rows; saved {len(merged)} rows to {target}")
+
+
+def _fetch_paid(
+    settings: Settings, root: str, start: dt.date | None, end: dt.date | None, max_usd: float | None, dry_run: bool
+) -> None:
+    try:
+        with _ui.status(f"asking Databento the price of {root}"):
+            run = services.fetch_paid(
+                settings, root, start, end, max_usd, dry_run=dry_run, provider=_paid_provider(settings), today=_today()
+            )
+    except (ConfigError, DependencyError) as exc:
+        _fail(str(exc))
+    except Exception as exc:
+        logger.debug("databento failed", exc_info=True)
+        _ui.problem(f"databento: {' '.join(str(exc).split())}")
+        raise typer.Exit(1) from None
+    _ui.info(f"{run.root} {run.first}..{run.last}: US$ {run.usd:.2f} (limit US$ {run.limit:.2f})")
+    if run.status == "quoted":
+        _ui.info("dry run: nothing was bought")
+        return
+    if run.status == "refused":
+        _ui.problem(
+            "above the limit, nothing was bought; raise --max-usd (or max_usd in config.toml) or ask for fewer days"
+        )
+        raise typer.Exit(1)
+    if run.status != "saved":
+        what = "no settlement came back" if run.status == "empty" else f"could not save {run.path}"
+        _ui.problem(f"{what}; the files received are kept in {run.path.parents[1] / 'raw'}")
+        raise typer.Exit(1)
+    if run.unit_doubt:
+        _ui.warn(f"prices are {run.versus_free:.4g} times the free ones on common dates: check the unit before use")
+    _ui.ok(f"saved {run.rows} rows to {run.path}; use them with `--source {services.PAID_SOURCE}`")
 
 
 @app.command("fetch-data", rich_help_panel=DATA)
@@ -286,6 +384,20 @@ def inventories(
 
 
 @app.command(rich_help_panel=DATA)
+def parameters(
+    section: Annotated[str | None, typer.Argument(help="Only this section, e.g. backtest.")] = None,
+    config: Config = None,
+) -> None:
+    """Show every parameter in force and whether it comes from the package or from config.toml."""
+    try:
+        table = parameters_table(_settings(config).parameters, section)
+    except ConfigError as exc:
+        _fail(str(exc))
+    shown = table.assign(value=[", ".join(map(str, v)) if isinstance(v, list) else str(v) for v in table["value"]])
+    _ui.show(_ui.table(shown, title="Parameters (change them in config.toml, tables parameters.<section>)"))
+
+
+@app.command(rich_help_panel=DATA)
 def keys() -> None:
     """Show which API keys are set in the environment (never their values) and where to get them."""
     _ui.show(_ui.table(services.key_status(), title="API keys"))
@@ -294,7 +406,7 @@ def keys() -> None:
 @app.command(rich_help_panel=DATA)
 def backfill(
     product: Root,
-    n_positions: Annotated[int, typer.Option("--n-positions", help="Keep positions 01..n.")] = DEFAULT_N_POSITIONS,
+    n_positions: Annotated[int, typer.Option("--n-positions", help="Keep positions 01..n.")] = 18,
     config: Config = None,
     input_path: Annotated[Path | None, typer.Option("--input", help="History parquet.")] = None,
     output: Annotated[Path | None, typer.Option(help="Backfilled parquet.")] = None,
@@ -304,7 +416,7 @@ def backfill(
     source = input_path if input_path is not None else settings.history_path(spec.root)
     target = output if output is not None else settings.backfill_path(spec.root)
     try:
-        result = backfill_files(source, target, spec, n_positions=n_positions)
+        result = backfill_files(source, target, spec, n_positions, settings.parameters["backfill"]["tolerance_bdays"])
     except ContractError as exc:
         _fail(str(exc))
     if result.empty:
@@ -477,7 +589,9 @@ def backtest_command(
     assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names.")],
     lookback: Annotated[
         int | None,
-        typer.Option(help="Window (default: 252; value 1260; carry 1; COT 156 weeks; inventory 5 years)."),
+        typer.Option(
+            help="Window (default: 252; value 1260; carry 1; COT 156 weeks; inventory 5 years; ml: automatic)."
+        ),
     ] = None,
     skip: Annotated[int, typer.Option(help="Momentum: most recent rows left out.")] = 21,
     target: Annotated[float, typer.Option(help="Annual volatility per asset.")] = 0.10,
@@ -1012,6 +1126,99 @@ def _weights(text: str | None) -> dict[str, float] | None:
         return {k.strip().upper(): float(v) for k, v in (item.split("=") for item in text.split(",") if item.strip())}
     except ValueError:
         _fail(f"--weights must look like ZS=0.7,ZC=0.3, got {text!r}")
+
+
+def _known(settings: Settings, assets: list[str]) -> None:
+    for asset in assets:
+        if asset.strip().upper() not in settings.instruments and asset.strip().lower() not in settings.spreads:
+            _fail(f"unknown asset {asset!r} (see `instruments` and `spreads`)")
+
+
+@app.command("regime", rich_help_panel=RESEARCH)
+def regime_command(
+    asset: Annotated[str, typer.Argument(help="Root or spread name.")],
+    states: Annotated[int, typer.Option(help="Hidden states (2 to 4).")] = 2,
+    fit_rows: Annotated[int | None, typer.Option(help="Rows the model is fitted on (default: 756, or half).")] = None,
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth.")] = 1,
+    config: Config = None,
+) -> None:
+    """Volatility regimes (hidden Markov model) and mean shifts (CUSUM) of a stored series."""
+    settings = _settings(config)
+    _known(settings, [asset])
+    try:
+        with _data(settings.data_dir), _ui.status("fitting the regimes"):
+            run = services.regime_run(settings, asset, states, fit_rows, depth=depth)
+    except ConfigError as exc:
+        _fail(str(exc))
+    if run.note:
+        _ui.warn(run.note)
+    now = run.result.prob.iloc[-1] if len(run.result.prob) else pd.Series(dtype=float)
+    if run.as_of is None or now.isna().all():
+        _ui.problem(f"no regime for {run.asset}: the history is shorter than the {run.fit_rows}-row window")
+        raise typer.Exit(1)
+    table = pd.DataFrame({
+        "state": run.states.index,
+        "mean a year": [f"{v:+.1%}" for v in run.states["mean"]],
+        "volatility a year": [f"{v:.1%}" for v in run.states["volatility"]],
+        "expected days": [f"{v:.0f}" for v in run.states["expected_days"]],
+        "in sample": [f"{v:.0%}" for v in run.states["in_sample"]],
+        "out of sample": [f"{v:.0%}" for v in run.states["out_of_sample"]],
+        f"on {run.as_of.date()}": [f"{v:.0%}" for v in now],
+    })  # fmt: skip
+    _ui.show(_ui.table(table, title=f"{run.asset}: states by volatility, fitted on the first {run.fit_rows} rows"))
+    shifts = run.shifts["signal"][run.shifts["signal"] != 0]
+    days = pd.DatetimeIndex(shifts.index).strftime("%Y-%m-%d")
+    listed = ", ".join(f"{d} ({'up' if v > 0 else 'down'})" for d, v in list(zip(days, shifts, strict=True))[-5:])
+    _ui.info(f"mean shifts (CUSUM): {len(shifts)}{'; latest ' + listed if listed else ''}")
+
+
+@app.command("ml", rich_help_panel=RESEARCH)
+def ml_command(
+    assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names, modelled together.")],
+    feature: Annotated[
+        list[str] | None, typer.Option(help=f"Add a stored feature (repeatable): {' | '.join(services.ML_FEATURES)}.")
+    ] = None,
+    horizon: Annotated[int, typer.Option(help="Days predicted ahead.")] = 5,
+    train_rows: Annotated[int | None, typer.Option(help="Training window (default: 756, or half).")] = None,
+    step: Annotated[int, typer.Option(help="Rows between refits.")] = 63,
+    alpha: Annotated[float, typer.Option(help="Ridge penalty per sample.")] = 10.0,
+    depth: Annotated[int, typer.Option(help="Roll-cycle depth.")] = 1,
+    config: Config = None,
+) -> None:
+    """Walk-forward ridge prediction of the next days' returns, scored on rows the model never saw."""
+    settings = _settings(config)
+    _known(settings, assets)
+    try:
+        with _ui.status("fitting the ridge walk-forward"):
+            run = services.ml_run(settings, assets, feature, horizon, train_rows, step, alpha, depth)
+    except ConfigError as exc:
+        _fail(str(exc))
+    except DataNotFoundError as exc:
+        _ui.problem(str(exc))
+        raise typer.Exit(1) from None
+    for name, reason in run.skipped.items():
+        _ui.warn(f"skipped {name}: {reason}")
+    if run.note:
+        _ui.warn(run.note)
+    if run.result is None or run.first_prediction is None:
+        _ui.problem("no prediction: no asset has enough stored data")
+        raise typer.Exit(1)
+    res = run.result
+    table = pd.DataFrame({
+        "out-of-sample measure": [
+            "information coefficient", "rank IC", "hit rate", "R2 against zero", "predictions scored",
+        ],
+        "value": [f"{res.ic:.3f}", f"{res.rank_ic:.3f}", f"{res.hit_rate:.1%}", f"{res.r2_oos:.4f}", f"{res.n_obs}"],
+    })  # fmt: skip
+    title = f"{', '.join(run.assets)}: from {run.first_prediction.date()}, trained on {run.train_rows} rows"
+    _ui.show(_ui.table(table, title=title))
+    weights = res.coef.tail(1).T.set_axis(["last coefficient"], axis=1).round(4).rename_axis("feature").reset_index()
+    _ui.show(_ui.table(weights))
+    silent = [str(a) for a in run.latest[run.latest.isna()].index]
+    if silent:
+        _ui.warn(f"no current prediction for {', '.join(silent)}: too few recent returns or a missing feature")
+    latest = run.latest.dropna().rename("prediction (sigma)").round(3).rename_axis("asset").reset_index()
+    _ui.show(_ui.table(latest, title="Latest prediction"))
 
 
 @app.command("tail-risk", rich_help_panel=RISK)
