@@ -5,6 +5,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [1.2.0] — Unreleased
 
+### Added
+
+- **`price-option` command**: price and Greeks of one option on a future, or its implied vol when `--price` is given instead
+  of `--vol`. Models: `black76`, `bachelier` (European), `baw`, `bjs`, `tree` (American); `--style american` alone picks
+  `baw`. In Python: `price_option`, `option_vol`, `resolve_model`.
+- **Bjerksund-Stensland 2002** (`bjs_price`): a lower bound of the American price, so it may underprice. Against a tree the
+  shortfall is at most 0.14 % of the strike up to one year within 20 % of the money; deep in the money, just before the
+  exercise trigger, it reaches 2.5 % of the price at a vol of 60 %.
+- **Greeks and implied vol of the American models** (`american_greeks`, `american_implied_vol`), by central differences and
+  a bracketed root search.
+- **SABR smiles** (Hagan 2002): `sabr_vol` (lognormal), `sabr_normal_vol` (beta 0, prices at or below zero), `sabr_fit`
+  with `beta` chosen by the caller, `sabr_density`. A fit that allows a butterfly arbitrage, inside or beyond the quoted
+  strikes, says so and lists the strikes.
+- `norm_cdf2`, the bivariate normal distribution function, in `commodities_quant.special`.
+- Notebook 14 has a section on the two American formulas and the SABR smile (two figures).
+
+### Changed
+
+- **`POST /v1/options/price`** takes the models `bjs` and `tree` (`steps`), and `style` = `european` or `american`. A model
+  that does not price the style is refused (422). `baw` now returns Greeks when asked (it used to refuse them). The answer
+  also names the `model` and `style` used. With Greeks the American formulas take at most 12,500 elements a request
+  (100,000 without). Requests without the new fields give the same prices.
+
 ### Fixed
 
 - **`backtest` with both `limit_pct` and `max_gross`**: the gross limit was applied before the limit lock, so an asset that

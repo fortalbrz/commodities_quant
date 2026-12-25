@@ -40,8 +40,9 @@ written.
   Spec: [risk models](superpowers/specs/2026-12-20-risk-models-design.md) ·
   plan: [plan](superpowers/plans/2026-12-20-risk-models.md).
 - [x] **M12 — Option models** (`feat/options-models`, release 1.1.2): Bachelier, BAW + tree, SVI with arbitrage
-  checks, hedged P&L attribution, variance premium; `model` on the price route; notebook 14. SABR and
-  Bjerksund-Stensland are not done (SVI and BAW cover the use).
+  checks, hedged P&L attribution, variance premium; `model` on the price route; notebook 14. SABR,
+  Bjerksund-Stensland, American Greeks, `style` and the `price-option` command came with 1.2.0
+  ([plan](superpowers/plans/2026-12-25-option-command.md)).
   Spec: [options models](superpowers/specs/2026-12-20-options-models-design.md) ·
   plan: [plan](superpowers/plans/2026-12-20-options-models.md).
 - [x] **M11 — Execution realism** (`feat/execution-costs`, release 1.1.2): liquidity-aware cost frame with slippage,

@@ -1,4 +1,4 @@
-"""Option models beyond Black-76: Bachelier, American options on futures, SVI, hedged P&L and the variance premium.
+"""Option models beyond Black-76: Bachelier, American options on futures, SVI, SABR, hedged P&L, the variance premium.
 
 Pure NumPy (the arrays are small, no GPU path pays). Prices are discounted by ``exp(-r t)``, as in
 :func:`~commodities_quant.options.black76_price`; Bachelier vols are in price units per sqrt(year).
@@ -1040,7 +1040,7 @@ class SabrFit:
         params: Fitted parameters (NaN when ``ok`` is False).
         rmse: Root mean squared error in vol units (NaN when ``ok`` is False).
         min_g: Smallest density factor (:func:`sabr_density`) on the check grid: the quoted strikes widened by half
-            their range on each side.
+            their range on each side (the range of the log strikes, unless normal).
         butterfly_ok: ``min_g`` is not below zero (tolerance 1e-6).
         n: Points used.
         ok: True when a fit was produced.
