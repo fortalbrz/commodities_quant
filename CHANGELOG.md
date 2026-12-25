@@ -79,7 +79,8 @@ All notable changes to this project are documented here. The format follows
   pricing, Monte Carlo and deseasonalization used the GPU even with `cpu` set.
 - `device` in `config.toml` now decides in the services, the CLI and the HTTP API when a call names no device; it was only
   shown by `/v1/health`. `Settings.device_for` applies the rule.
-- The `cli` extra needs typer 0.15.4 or later: every command failed with the older versions it allowed.
+- The `cli` extra needs typer 0.15.4 or later: the commands failed with typer 0.12, and `--help` with 0.13.0 and 0.15.0.
+  CI now also runs the tests on the lowest dependency versions `pyproject.toml` allows.
 
 ## [0.1.0] — Unreleased
 

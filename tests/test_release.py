@@ -70,6 +70,7 @@ def test_workflows() -> None:
     assert "--extra cli --extra stats --extra api" in ci
     assert 'python: ["3.12", "3.13"]' in ci
     assert all(v in ci for v in ("ubuntu-latest", "windows-latest"))
+    assert 'uv pip install --resolution lowest-direct -e ".[cli,stats,api]"' in ci  # the minimums in pyproject.toml
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert 'tags: ["v*"]' in release
     assert "pypa/gh-action-pypi-publish" in release

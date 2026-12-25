@@ -35,3 +35,22 @@ jobs:
         run: uv run pytest -x
         env:
           COMMODITIES_QUANT_DEVICE: cpu
+
+  # The oldest dependency versions pyproject.toml allows: a minimum that no longer works fails here.
+  lowest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: "3.12"
+      - name: Install the lowest versions
+        run: |
+          uv venv
+          uv pip install --resolution lowest-direct -e ".[cli,stats,api]"
+          uv pip install --group dev --group notebooks
+          uv pip list
+      - name: Tests
+        run: uv run --no-sync pytest -x
+        env:
+          COMMODITIES_QUANT_DEVICE: cpu
