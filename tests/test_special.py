@@ -79,7 +79,7 @@ def test_bivariate_normal_matches_direct_integration(rho) -> None:
     b = np.concatenate([rng.uniform(-6, 5, 40), -a[40:80] + rng.normal(0, 0.2, 40), [0.0, -1.0, -3.0, -5.0]])
     ref = np.array([_bivariate_reference(x, y, rho) for x, y in zip(a, b, strict=True)])
     out = norm_cdf2(a, b, rho, np)
-    np.testing.assert_allclose(out, ref, atol=1e-11)
+    np.testing.assert_allclose(out, ref, rtol=0, atol=1e-11)
     big = ref > 1e-40  # the relative error counts too: tiny probabilities are multiplied by huge factors
     np.testing.assert_allclose(out[big], ref[big], rtol=1e-7)
 
@@ -92,3 +92,38 @@ def test_bivariate_normal_identities_and_limits() -> None:
     np.testing.assert_allclose(norm_cdf2(np.array([50.0, -50.0]), 0.3, 0.5, np), [norm_cdf(0.3, np), 0.0], atol=1e-15)
     with pytest.raises(ConfigError, match="rho"):
         norm_cdf2(a, b, 0.95, np)
+
+
+@pytest.mark.parametrize("rho", [-0.9, -0.7861513777574233, -0.3, 0.3, 0.9])
+def test_bivariate_normal_is_symmetric_and_accurate_where_one_marginal_is_almost_one(rho) -> None:
+    a, b = np.array([9.5, 9.0, 8.4, 12.0, 38.0, 1.0]), np.array([-8.5, -8.3, -7.2, -11.9, -37.0, -0.9])
+    out = norm_cdf2(a, b, rho, np)
+    np.testing.assert_array_equal(out, norm_cdf2(b, a, rho, np))
+    upper, lower = norm_cdf(b, np), norm_cdf(b, np) - norm_cdf(-a, np)  # P(Y <= b) and P(Y <= b) - P(X > a)
+    assert np.all(out <= upper * (1 + 1e-12))
+    assert np.all(out >= lower * (1 - 1e-12))
+    ref = np.array([_bivariate_reference(y, x, rho) for x, y in zip(a, b, strict=True)])
+    np.testing.assert_allclose(out[:4], ref[:4], rtol=1e-9)
+
+
+@pytest.mark.parametrize("rho", [-0.9, -0.7861513777574233, -0.3, -0.05])
+def test_bivariate_normal_near_opposite_arguments(rho) -> None:
+    # for a = 0 and a small b: 1/4 + asin(rho) / 2 pi + b phi(0) / 2 up to order b^2
+    small = np.array([0.0, 1e-9, 5e-6, -5e-6])
+    closed = 0.25 + np.arcsin(rho) / (2 * np.pi) + small * norm_pdf(np.array(0.0), np) / 2.0
+    np.testing.assert_allclose(norm_cdf2(0.0, small, rho, np), closed, rtol=0, atol=1e-11)
+    gap = np.concatenate([np.geomspace(1e-7, 1.0, 40), -np.geomspace(1e-7, 1.0, 40)])
+    for a in (0.0, 0.7, -2.5):
+        ref = np.array([_bivariate_reference(a, -a + d, rho) for d in gap])
+        np.testing.assert_allclose(norm_cdf2(a, -a + gap, rho, np), ref, rtol=0, atol=1e-11)
+
+
+@pytest.mark.parametrize("rho", [-0.5, 0.0, 0.5])
+def test_bivariate_normal_takes_infinite_arguments_and_passes_nan_on(rho) -> None:
+    inf, half = np.inf, float(norm_cdf(np.array(0.3), np))
+    a, b = np.array([inf, 0.3, -inf, 0.3, inf, inf, -inf]), np.array([0.3, inf, 0.3, -inf, inf, -inf, -inf])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = norm_cdf2(a, b, rho, np)
+        assert np.isnan(norm_cdf2(np.array([np.nan, 0.3]), np.array([0.3, np.nan]), rho, np)).all()
+    np.testing.assert_allclose(out, [half, half, 0.0, 0.0, 1.0, 0.0, 0.0], rtol=0, atol=2e-15)
