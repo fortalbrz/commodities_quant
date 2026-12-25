@@ -3,6 +3,22 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **American option quotes**: `iv --model baw | bjs | tree` (and `--steps`), the same arguments in `implied_vols`,
+  `quotes_with_vols` and `surface_from_quotes`, the fields `model` and `steps` of POST `/v1/options/iv` and
+  `/v1/options/surface`, and the keys `model` and `steps` in `[parameters.iv]`. The default stays Black-76, so no result changes. The API
+  counts 15 prices a quote against its limits for American models.
+
+### Fixed
+
+- `factor_attribution` with a constant factor split the intercept between the two: `alpha` was wrong. The constant factor now
+  has beta NaN and share 0, with a warning.
+- `survivorship_bias().mean_bias` counted a partial first or last year as a full one. It is now the bias per session times 252;
+  **the number changes** when the returns do not cover whole years. The table by year is the same.
+
 ## [1.2.0] — 2026-12-25
 
 ### Added

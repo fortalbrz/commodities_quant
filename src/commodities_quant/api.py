@@ -17,7 +17,7 @@ import math
 from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import asdict
-from typing import Annotated, Any, ClassVar, Literal, cast
+from typing import Annotated, Any, ClassVar, Literal, Self, cast
 
 import numpy as np
 import pandas as pd
@@ -62,6 +62,7 @@ Bucket = Literal["month", "week", "dayofyear"]
 Sizing = Literal["per_asset", "equal", "inverse_vol", "risk_parity", "hrp"]
 OptionModel = Literal["black76", "bachelier", "baw", "bjs", "tree"]
 ExerciseStyle = Literal["european", "american"]
+QuoteModel = Literal["black76", "baw", "bjs", "tree"]
 
 Device = Literal["cpu", "gpu", "auto"] | None
 
@@ -88,6 +89,8 @@ MAX_TAIL_SIMS = 10**5
 MAX_AMERICAN_PRICES = 10**5  # the baw and bjs formulas cost about 50 us an element, vectorised
 #: Prices per element when an American model also returns Greeks (central differences).
 AMERICAN_GREEKS_PRICES = 8
+#: Prices an American implied vol takes, about (a bracketed search).
+AMERICAN_VOL_PRICES = 15
 MAX_TREE_STEPS = 2_000
 MAX_TREE_WORK = 500_000  # prices x steps of one request: a tree is a loop (about 8 ms a price at 500 steps)
 MAX_PATHS = 10**7
@@ -280,6 +283,21 @@ class ValidateBody(SweepBody, section="validate"):
         return self
 
 
+def _american_work(model: str, count: int, each: int, steps: int, what: str) -> None:
+    """Refuse a request whose American prices would hold the server.
+
+    Raises:
+        ValueError: Above ``MAX_AMERICAN_PRICES`` prices, or ``MAX_TREE_WORK`` prices x steps of the tree.
+    """
+    if model not in AMERICAN_MODELS:
+        return
+    prices = count * each
+    if prices > MAX_AMERICAN_PRICES:
+        raise ValueError(f"{prices} prices ({what}); at most {MAX_AMERICAN_PRICES} per request for the {model} model")
+    if model == "tree" and prices * steps > MAX_TREE_WORK:
+        raise ValueError(f"{prices} prices x {steps} steps; at most {MAX_TREE_WORK} for the tree model")
+
+
 class PriceBody(_Body, section="price_option"):
     """``POST /v1/options/price``: option inputs, scalars or equal-length lists.
 
@@ -311,15 +329,11 @@ class PriceBody(_Body, section="price_option"):
         lengths = {len(v) for v in (self.f, self.k, self.t, self.sigma, self.r, self.is_call) if isinstance(v, list)}
         if lengths and max(lengths) > MAX_ELEMENTS:
             raise ValueError(f"at most {MAX_ELEMENTS} elements per array")
-        if model in AMERICAN_MODELS:
-            prices = max(lengths, default=1) * (AMERICAN_GREEKS_PRICES if self.greeks else 1)
-            if prices > MAX_AMERICAN_PRICES:
-                raise ValueError(f"{prices} prices ({AMERICAN_GREEKS_PRICES} per element with Greeks); at most "
-                                 f"{MAX_AMERICAN_PRICES} per request for the {model} model")  # fmt: skip
-            if model == "tree" and prices * self.steps > MAX_TREE_WORK:
-                raise ValueError(f"{prices} prices x {self.steps} steps; at most {MAX_TREE_WORK} for the tree model")
-            if model == "tree" and self.greeks and self.steps < 3:
-                raise ValueError("tree Greeks need steps >= 3")
+        each = AMERICAN_GREEKS_PRICES if self.greeks else 1
+        _american_work(model, max(lengths, default=1), each, self.steps,
+                       f"{AMERICAN_GREEKS_PRICES} per element with Greeks")  # fmt: skip
+        if model == "tree" and self.greeks and self.steps < 3:
+            raise ValueError("tree Greeks need steps >= 3")
         if len(lengths - {1}) > 1:
             raise ValueError(f"lists must have equal lengths (or length 1), got {sorted(lengths)}")
         return self
@@ -339,11 +353,24 @@ class QuoteRow(BaseModel):
     rate: float | None = None
 
 
-class QuotesBody(_Body, section="iv"):
-    """``POST /v1/options/iv``: quote rows."""
+class _Quotes(_Body, section="iv"):
+    """Quote rows and how to read them: ``black76`` (European), or ``baw``, ``bjs``, ``tree`` (American)."""
 
     quotes: list[QuoteRow] = Field(min_length=1, max_length=MAX_ELEMENTS)
     rate: float = 0.0
+    model: QuoteModel = "black76"
+    steps: int = Field(TREE_STEPS, ge=1, le=MAX_TREE_STEPS)
+
+    @model_validator(mode="after")
+    def _work(self) -> Self:
+        _american_work(self.model, len(self.quotes), AMERICAN_VOL_PRICES, self.steps,
+                       f"{AMERICAN_VOL_PRICES} per quote")  # fmt: skip
+        return self
+
+
+class QuotesBody(_Quotes, section="iv"):
+    """``POST /v1/options/iv``: quote rows."""
+
     device: Device = None
 
 
@@ -354,11 +381,9 @@ class Grid(BaseModel):
     t: list[float] = Field(min_length=1, max_length=1000)
 
 
-class SurfaceBody(_Body, section="iv"):
+class SurfaceBody(_Quotes, section="iv"):
     """``POST /v1/options/surface``: quote rows of one date and root, and an optional grid."""
 
-    quotes: list[QuoteRow] = Field(min_length=1, max_length=MAX_ELEMENTS)
-    rate: float = 0.0
     grid: Grid | None = None
 
 
@@ -692,13 +717,15 @@ def _compute_routes(app: FastAPI, cfg: Settings) -> None:
     @app.post("/v1/options/iv")
     def iv(body: QuotesBody) -> dict[str, Any]:
         rows = services.quotes_with_vols(
-            cfg, _rows(body.quotes, ("forward", "rate")), rate=body.rate, device=body.device
-        )
+            cfg, _rows(body.quotes, ("forward", "rate")), rate=body.rate, device=body.device, model=body.model,
+            steps=body.steps,
+        )  # fmt: skip
         return {"rows": to_records(rows)}
 
     @app.post("/v1/options/surface")
     def surface(body: SurfaceBody) -> dict[str, Any]:
-        vs = services.surface_from_quotes(cfg, _rows(body.quotes, ("forward", "rate")), rate=body.rate)
+        rows = _rows(body.quotes, ("forward", "rate"))
+        vs = services.surface_from_quotes(cfg, rows, rate=body.rate, model=body.model, steps=body.steps)
         points = [
             {"expiry": jsonable(e), "t": float(t), "k": float(k), "vol": jsonable(v)}
             for e, t, ks, vols in zip(vs.expiries, vs.t, vs.ks, vs.vols, strict=True)

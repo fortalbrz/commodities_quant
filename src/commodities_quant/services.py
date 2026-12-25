@@ -48,6 +48,7 @@ from commodities_quant.errors import ConfigError, DataNotFoundError, DependencyE
 from commodities_quant.execution import executable_positions, execution_costs, limit_locked, lock_positions
 from commodities_quant.leadlag import CcfResult, GrangerResult, HyResult, cross_correlation, granger, hayashi_yoshida
 from commodities_quant.model_services import MLRun, RegimeRun, WindowRule, ml_report, regime_report
+from commodities_quant.option_models import TREE_STEPS
 from commodities_quant.options import attach_forwards, implied_vols, validate_quotes
 from commodities_quant.panel import AssetPanel, asset_panel
 from commodities_quant.paper_services import (  # ruff: ignore[unused-import] - part of this module's API
@@ -1002,7 +1003,12 @@ def validate_run(
 
 @configured("iv")
 def quotes_with_vols(
-    settings: Settings, quotes: pd.DataFrame, rate: float = 0.0, device: str | None = None
+    settings: Settings,
+    quotes: pd.DataFrame,
+    rate: float = 0.0,
+    device: str | None = None,
+    model: str = "black76",
+    steps: int = TREE_STEPS,
 ) -> pd.DataFrame:
     """Implied vols of option quotes; forwards missing from the quotes come from the stored histories.
 
@@ -1011,6 +1017,8 @@ def quotes_with_vols(
         quotes: Quote rows (:data:`~commodities_quant.options.QUOTE_COLUMNS`, optional ``forward``, ``rate``).
         rate: Rate where the quotes have none.
         device: As in :func:`~commodities_quant.options.implied_vol`.
+        model: ``black76``, or ``baw``, ``bjs``, ``tree`` for American quotes.
+        steps: Steps of the ``tree`` model.
 
     Returns:
         :func:`~commodities_quant.options.implied_vols` output; empty when no row is usable. A root without a stored
@@ -1023,22 +1031,26 @@ def quotes_with_vols(
         wanted = set(frame.loc[frame["forward"].isna(), "underlying"])
         roots = sorted(r for r in wanted if r.strip().upper() in settings.instruments)  # never a path from a request
         frame = attach_forwards(frame, {r: load_history(settings.history_path(r)) for r in roots})
-    return implied_vols(frame, rate=rate, device=settings.device_for(device))
+    return implied_vols(frame, rate=rate, device=settings.device_for(device), model=model, steps=steps)
 
 
 @configured("iv")
-def surface_from_quotes(settings: Settings, quotes: pd.DataFrame, rate: float = 0.0) -> VolSurface:
+def surface_from_quotes(
+    settings: Settings, quotes: pd.DataFrame, rate: float = 0.0, model: str = "black76", steps: int = TREE_STEPS
+) -> VolSurface:
     """The implied vol surface of one date and root from option quotes.
 
     Args:
         settings: Configuration.
         quotes: Quote rows of one ``(base_date, underlying)``.
         rate: Rate where the quotes have none.
+        model: ``black76``, or ``baw``, ``bjs``, ``tree`` for American quotes.
+        steps: Steps of the ``tree`` model.
 
     Returns:
         :func:`~commodities_quant.surface.vol_surface` of :func:`quotes_with_vols`.
     """
-    return vol_surface(quotes_with_vols(settings, quotes, rate=rate))
+    return vol_surface(quotes_with_vols(settings, quotes, rate=rate, model=model, steps=steps))
 
 
 logger = logging.getLogger(__name__)

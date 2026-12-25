@@ -906,7 +906,8 @@ def factor_attribution(asset_returns: Any, weights: Any, factors: Any) -> Factor
         factors: Date x factor frame (e.g. :func:`sector_factors`).
 
     Returns:
-        The attribution; NaN (with a warning) when fewer than ``20 + number of factors`` aligned rows exist or the
+        The attribution. A constant factor explains nothing: its beta is NaN and its share 0, with a warning. All NaN
+        (with a warning) when fewer than ``20 + number of factors`` aligned rows exist or the
         portfolio return is constant.
     """
     import pandas as pd
@@ -920,10 +921,19 @@ def factor_attribution(asset_returns: Any, weights: Any, factors: Any) -> Factor
         logger.warning("factor_attribution: %d usable row(s) or no variance; no attribution", len(table))
         return FactorAttribution(nan, nan.copy(), math.nan, math.nan, math.nan, len(table))
     p = table["_p"].to_numpy()
-    x = np.column_stack([np.ones(len(table)), table[names].to_numpy()])
-    coef = np.linalg.lstsq(x, p, rcond=None)[0]
+    moves = np.ptp(table[names].to_numpy(dtype=float), axis=0) > 0.0
+    if not moves.all():
+        still = ", ".join(str(n) for n, m in zip(names, moves, strict=True) if not m)
+        logger.warning("factor_attribution: constant factor(s) %s: no beta", still)
+    x = np.column_stack([np.ones(len(table)), table[names].to_numpy(dtype=float)[:, moves]])
+    fit = np.linalg.lstsq(x, p, rcond=None)[0]
+    coef = np.full(len(names) + 1, math.nan)
+    coef[np.r_[True, moves]] = fit
     var_p = float(np.var(p, ddof=1))
-    shares = np.array([coef[i + 1] * float(np.cov(table[n].to_numpy(), p)[0, 1]) / var_p for i, n in enumerate(names)])
+    shares = np.array([
+        coef[i + 1] * float(np.cov(table[n].to_numpy(), p)[0, 1]) / var_p if moves[i] else 0.0
+        for i, n in enumerate(names)
+    ])  # fmt: skip
     r2 = float(shares.sum())
     return FactorAttribution(
         pd.Series(coef[1:], index=names), pd.Series(shares, index=names), 1.0 - r2, r2, float(coef[0]), len(table)

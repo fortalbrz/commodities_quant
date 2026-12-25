@@ -70,8 +70,8 @@ Black-76 is European and assumes positive prices.
 SABR, Bjerksund-Stensland, American Greeks and implied vols, a `style` field on the API and the `price-option` command were
 added for 1.2.0.
 
-**Not done:** a smile fit free of arbitrage by construction (SVI and SABR fits measure and report it). The `iv` command and
-the surfaces read quotes as European (Black-76). Known limits: BAW can miss a fine binomial tree by several percent on long,
+**Not done:** a smile fit free of arbitrage by construction (SVI and SABR fits measure and report it). American quotes are
+read as such since the version after 1.2.0 (`iv --model baw`). Known limits: BAW can miss a fine binomial tree by several percent on long,
 high-carry options; Bjerksund-Stensland is a lower bound and may underprice, most near the exercise trigger.
 
 ## 6. Risk — done in 1.1.2 (`commodities_quant.risk_models`); Student-t and constant-correlation GARCH in 1.2.0
@@ -82,7 +82,7 @@ high-carry options; Bjerksund-Stensland is a lower bound and may underprice, mos
 - Factor-based risk attribution.
 
 **Not done:** dynamic correlations (DCC GARCH): more parameters than one to two years of data support. `ccc_covariance` is
-library only: no command or route. Deferred minor: a constant factor in `factor_attribution` splits the intercept.
+library only: no command or route.
 
 ## 7. Infrastructure — point-in-time revisions and the universe done in 1.1.2; the rest waits for the author
 
@@ -93,7 +93,7 @@ library only: no command or route. Deferred minor: a constant factor in `factor_
 
 **Done:** vintage tables and the survivorship-aware universe (`commodities_quant.vintages`, `commodities_quant.universe`,
 commands `vintages` and `universe`). **Not done:** no API route for either (a route that reads server paths is a risk
-for no benefit); `survivorship_bias` averages partial first and last years.
+for no benefit).
 
 ## Still open
 

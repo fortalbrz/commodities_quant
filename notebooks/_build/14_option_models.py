@@ -520,6 +520,55 @@ CELLS = [
     Both are outside the quotes (50 to 201), where nothing warns of it. The fit returns `butterfly_ok = False` and both
     stretches of strikes, and logs a warning; it does not repair the smile. Do not price those strikes with it.
     """),
+    md("""
+    ---
+    ## 7. American quotes read as European  *(synthetic, seeded)*
+
+    **Question.** CBOT grain options are American. What goes wrong when their premiums are turned into vols with Black-76?
+
+    **Setup.** A chain of one-year premiums is priced with `baw_price` at a flat 20 % vol, for three rates. `implied_vols`
+    then reads it twice: as European (`model="black76"`, the default) and as American (`model="baw"`). A correct reading
+    gives back 20 % everywhere. The command is `commodities-quant iv chain.csv --model baw`.
+    """),
+    code("""
+    from commodities_quant.options import implied_vols
+
+    base, expiry = pd.Timestamp("2026-06-25"), pd.Timestamp("2027-06-25")
+    strikes = np.linspace(1100.0, 1700.0, 25)
+    READ = {}
+    for rate in (0.02, 0.05, 0.08):
+        chain = pd.DataFrame({"base_date": base, "underlying": "ZS", "contract": "ZSN27", "expiry": expiry,
+                              "strike": np.tile(strikes, 2), "kind": np.repeat(["C", "P"], strikes.size), "forward": 1400.0})
+        chain["price"] = baw_price(1400.0, chain["strike"], 1.0, 0.20, rate, chain["kind"] == "C")
+        READ[rate] = {m: implied_vols(chain, rate=rate, model=m) for m in ("black76", "baw")}
+        euro, amer = (READ[rate][m] for m in ("black76", "baw"))
+        otm = euro["otm"]
+        print(f"RESULT iv_gap_otm_{rate:.0%} {100 * (euro['iv'][otm] - 0.20).max():.2f}")
+        print(f"RESULT iv_gap_itm_{rate:.0%} {100 * (euro['iv'][~otm] - 0.20).max():.2f}")
+        print(f"RESULT iv_american_error_{rate:.0%} {(amer['iv'] - 0.20).abs().max():.1e}")
+    """),
+    code("""
+    fig = psub.make_subplots(rows=1, cols=2, horizontal_spacing=0.12, shared_yaxes=True,
+                             subplot_titles=("Out-of-the-money quotes", "In-the-money quotes"))
+    for (rate, read), col in zip(READ.items(), (BLUE, ORANGE, GREEN), strict=True):
+        for c, side in enumerate((True, False), start=1):
+            rows = read["black76"][read["black76"]["otm"] == side].sort_values("strike")
+            fig.add_scatter(x=rows["strike"], y=rows["iv"] * 100, name=f"rate {rate:.0%}", mode="lines+markers", line=dict(color=col, width=3),
+                            showlegend=c == 1, row=1, col=c)
+    for c in (1, 2):
+        fig.add_hline(y=20, line=dict(color="#191919", width=1, dash="dot"), row=1, col=c)
+        fig.update_xaxes(title_text="strike (future at 1400)", row=1, col=c)
+    fig.update_yaxes(title_text="Black-76 implied volatility (%)", row=1, col=1)
+    fig.update_layout(title="Black-76 reads the right to exercise early as extra volatility; the true vol is 20 % (synthetic, seeded)")
+    show(fig, 460)
+    """),
+    md("""
+    **What to see.** The dotted line is the true vol. Out of the money (left) Black-76 is close: at most 0.1, 0.3 and 0.6 vol
+    points too high at rates of 2, 5 and 8 % (printed). In the money (right) the error grows to 1.1, 3.2 and 5.6 points,
+    because there the right to exercise early is worth the most. The surfaces use the out-of-the-money quotes, so they move
+    little; a table of all vols moves a lot. Read as American, every quote gives back 20 %. A premium at its intrinsic value
+    would have no vol, because any low vol gives that price; none is here.
+    """),
 ]
 
 if __name__ == "__main__":

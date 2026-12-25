@@ -358,18 +358,30 @@ def attach_forwards(quotes: pd.DataFrame, histories: Mapping[str, pd.DataFrame])
     return out
 
 
-def implied_vols(quotes: pd.DataFrame, rate: float = 0.0, device: str | None = None) -> pd.DataFrame:
+def implied_vols(
+    quotes: pd.DataFrame, rate: float = 0.0, device: str | None = None, model: str = "black76", steps: int = 500
+) -> pd.DataFrame:
     """Implied volatility of every quote.
 
     Args:
         quotes: Option quotes with ``forward``.
         rate: Continuously compounded rate where the quotes have no finite ``rate`` column value.
-        device: As in :func:`black76_price`.
+        device: As in :func:`black76_price` (``black76`` only; the American models run on the CPU).
+        model: ``black76`` (European) or ``baw``, ``bjs``, ``tree`` (American). An American premium holds an
+            early-exercise value, which ``black76`` reads as volatility.
+        steps: Steps of the ``tree`` model.
 
     Returns:
         The quotes plus ``T`` (ACT/365 years), ``k`` (``ln(strike / forward)``), ``iv`` (NaN where undetermined,
         counted and logged) and ``otm`` (put below the forward, call at or above it).
+
+    Raises:
+        ConfigError: An unknown model, ``bachelier`` (its vol is in price units, not lognormal) or ``steps < 1``.
     """
+    from commodities_quant.option_models import option_vol  # it builds on this module
+
+    if model == "bachelier":
+        raise ConfigError("bachelier vols are in price units; quotes take black76, baw, bjs or tree")
     out = quotes.copy()
     out["T"] = year_fraction(out["base_date"], out["expiry"])
     r = out["rate"].where(np.isfinite(out["rate"]), rate) if "rate" in out.columns else rate
@@ -378,9 +390,9 @@ def implied_vols(quotes: pd.DataFrame, rate: float = 0.0, device: str | None = N
     is_call = (out["kind"] == "C").to_numpy()
     with np.errstate(divide="ignore", invalid="ignore"):
         out["k"] = np.log(strike / forward)
-    out["iv"] = implied_vol(
+    out["iv"] = option_vol(
         out["price"].to_numpy(dtype=float), forward, strike, out["T"].to_numpy(), np.asarray(r, dtype=float),
-        is_call=is_call, device=device,
+        is_call, model=model, steps=steps, device=device,
     )  # fmt: skip
     out["otm"] = np.where(is_call, strike >= forward, strike < forward)
     nan = int(out["iv"].isna().sum())

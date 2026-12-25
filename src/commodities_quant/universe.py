@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 #: Columns of a universe table (``reason`` is optional).
 UNIVERSE_COLUMNS = ("root", "listed", "delisted")
+#: Sessions a year, to state the survivorship bias per year.
+SESSIONS_PER_YEAR = 252
 
 
 def load_universe(source: str | Path | pd.DataFrame, columns: Mapping[str, str] | None = None) -> pd.DataFrame:
@@ -148,7 +150,8 @@ class SurvivorshipBias:
     Attributes:
         table: By calendar year: ``pit`` (members on each day), ``survivor`` (only roots still listed at the end),
             ``bias`` = survivor - pit, all as the year's sum of the daily mean return.
-        mean_bias: Mean of the yearly ``bias`` (NaN without survivors or data).
+        mean_bias: ``bias`` per session, times 252: a partial first or last year weighs by its sessions (NaN without
+            survivors or data).
         note: What is missing, else empty.
     """
 
@@ -208,5 +211,7 @@ def survivorship_bias(returns: pd.DataFrame, universe: pd.DataFrame, lag: int = 
         {"pit": pit.groupby(year).sum(min_count=1), "survivor": survivor.groupby(year).sum(min_count=1)}
     )
     table["bias"] = table["survivor"] - table["pit"]
-    mean = float(table["bias"].mean()) if table["bias"].notna().any() else math.nan
+    measured = table["bias"].notna()
+    sessions = int(pit.groupby(year).count()[measured].sum())
+    mean = SESSIONS_PER_YEAR * float(table.loc[measured, "bias"].sum()) / sessions if sessions else math.nan
     return SurvivorshipBias(table, mean, note)

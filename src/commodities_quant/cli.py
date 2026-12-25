@@ -811,10 +811,12 @@ def instruments(config: Config = None) -> None:
 def iv_command(
     quotes: Annotated[Path, typer.Argument(help="Option quotes, CSV or Parquet (see the docs for the columns).")],
     rate: Annotated[float, typer.Option(help="Continuously compounded rate where the quotes have none.")] = 0.0,
+    model: Annotated[str, typer.Option(help="black76 (European), or baw | bjs | tree (American quotes).")] = "black76",
+    steps: Annotated[int, typer.Option(min=1, help="Steps of the tree model.")] = TREE_STEPS,
     config: Config = None,
     output: Output = None,
 ) -> None:
-    """Implied vols of option quotes (Black-76); prints the ATM vol of each expiry."""
+    """Implied vols of option quotes, European (Black-76) or American; prints the ATM vol of each expiry."""
     settings = _settings(config)
     try:
         frame = load_option_quotes(quotes)
@@ -823,8 +825,11 @@ def iv_command(
     if frame.empty:
         _ui.problem(f"no usable quote in {quotes} (see the log)")
         raise typer.Exit(1)
-    with _ui.status(f"implied vols of {len(frame)} quote(s)"):
-        out = services.quotes_with_vols(settings, frame, rate=rate)
+    try:
+        with _ui.status(f"implied vols of {len(frame)} quote(s)"):
+            out = services.quotes_with_vols(settings, frame, rate=rate, model=model, steps=steps)
+    except ConfigError as exc:
+        _fail(str(exc))
     if out["iv"].isna().all():
         _ui.problem("no implied vol could be computed (prices outside the no-arbitrage bounds? see the log)")
         raise typer.Exit(1)
@@ -842,7 +847,7 @@ def iv_command(
             "ATM vol": f"{atm['iv']:.4f}" if atm is not None else "no vol",
             "k": f"{atm['k']:+.3f}" if atm is not None else "", "quotes": len(group),
         })  # fmt: skip
-    _ui.show(_ui.table(pd.DataFrame(rows), title="At-the-money vols"))
+    _ui.show(_ui.table(pd.DataFrame(rows), title=f"At-the-money vols ({model})"))
 
 
 @app.command("price-option", rich_help_panel=RISK)

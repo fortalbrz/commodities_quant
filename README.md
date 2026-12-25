@@ -264,7 +264,7 @@ commodities-quant inventories                 # stocks against the same week in 
 commodities-quant regime ZS                   # calm and stressed states (HMM) and mean shifts (CUSUM)
 commodities-quant ml ZS ZC --feature hedging  # walk-forward ridge prediction, scored out of sample; also `backtest ml`
 commodities-quant backtest hedging ZS ZC CL   # also: speculative, inventory (CL RB HO NG); --flip trades the opposite sign
-commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
+commodities-quant iv chain.csv --model baw    # implied vols of American quotes; without --model: European (Black-76)
 commodities-quant price-option --forward 1400 --strike 1450 --years 0.5 --rate 0.04 --vol 0.2 --put --model bjs  # price, Greeks
 commodities-quant price-option --forward 1400 --strike 1450 --years 0.5 --rate 0.04 --price 105 --put --style american  # implied vol
 commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and options: historical, parametric, Monte Carlo

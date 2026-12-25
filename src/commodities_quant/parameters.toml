@@ -168,6 +168,8 @@ steps = 500                # of the tree
 
 [iv]
 rate = 0.0                 # rate of the quotes that carry none
+model = "black76"          # black76 | baw | bjs | tree: the last three read the quotes as American
+steps = 500                # of the tree
 
 [risk]
 methods = "all"            # all | historical | parametric | mc

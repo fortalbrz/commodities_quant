@@ -627,6 +627,12 @@ price and the Greeks; `--price 4.6` instead of `--vol` solves for the implied vo
 such as `black76` and `american`, is refused. For prices at or below zero use `bachelier`, and `sabr_fit(..., beta=0.0,
 normal=True)` for the smile. `commodities-quant iv chain.csv` writes implied vols to `data/options/`.
 
+**American quotes.** CBOT grain options are American, and Black-76 reads their right to exercise early as extra volatility.
+`commodities-quant iv chain.csv --model baw` (or `bjs`, `tree`) reads the quotes as American; so do `model=` in
+`quotes_with_vols` and `surface_from_quotes`, the field `model` of the API, and `model` in `[parameters.iv]`. At a rate of
+5 % and one year, Black-76 is up to 3.2 vol points too high in the money and 0.3 out of the money (synthetic, notebook 14).
+Surfaces use the out-of-the-money quotes, so they change less.
+
 ![Bachelier prices below zero](docs/img/options_bachelier.png)
 
 *Bachelier prices below zero while the lognormal vol it implies explodes near zero (synthetic, seeded; notebook 14).*
@@ -878,7 +884,8 @@ look-ahead gap is $x^{\text{final}}(o^*) - x^{\text{pit}}_d$, and the *revision 
 vintage with $t = \bar\rho\,/\,(s_\rho/\sqrt n)$. A universe has one row per listing spell; a root is tradable from
 $\text{listed} + \text{lag}$ sessions until its delisting day. Positions are held from the previous close, so a root
 delisted on day $D$ earns day $D$'s return. The survivorship bias in year $y$ is
-$\sum_{t\in y}\bar r^{\text{survivors}}_t - \sum_{t\in y}\bar r^{\text{tradable}}_t$.
+$\sum_{t\in y}\bar r^{\text{survivors}}_t - \sum_{t\in y}\bar r^{\text{tradable}}_t$; `mean_bias` is the same difference per session,
+times 252, so that a partial first or last year weighs by its sessions.
 
 ```python
 from commodities_quant.universe import apply_membership, load_universe, members, membership, survivors

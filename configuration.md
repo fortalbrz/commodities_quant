@@ -480,11 +480,13 @@ days of the series.
 | `american_model` | `"baw"` | `baw`, `bjs`, `tree` | model when only the American style is known |
 | `steps` | `500` | > 0; at most 2000 in the API | steps of the `tree` model |
 
-**`[parameters.iv]`**: `iv`, `services.quotes_with_vols`.
+**`[parameters.iv]`**: `iv`, `services.quotes_with_vols`, `services.surface_from_quotes`.
 
 | Key | Default | Values | Meaning |
 |---|---|---|---|
 | `rate` | `0.0` | number | interest rate of the quotes that carry none; 0.05 is 5 % a year |
+| `model` | `"black76"` | `black76`, `baw`, `bjs`, `tree` | `black76` reads the quotes as European; the other three as American, which CBOT grain options are |
+| `steps` | `500` | > 0; at most 2000 in the API | steps of the `tree` model |
 
 **`[parameters.risk]`**: `risk`, `services.risk_run`.
 

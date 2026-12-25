@@ -516,7 +516,7 @@ load_universe(source, columns=None) -> DataFrame(root, listed, delisted, reason)
   data, empty delisted = still listed); empty spells dropped.   membership(universe, index, lag=1) -> bool frame date x root (tradable
   from listed + lag sessions, not on the delisting day);   members(universe, when, lag=0), survivors(universe, when) -> roots;
   apply_membership(weights, member) zeroes positions outside the universe;
-  survivorship_bias(returns, universe, lag=1) -> SurvivorshipBias(table by year: pit, survivor, bias; mean_bias; note).
+  survivorship_bias(returns, universe, lag=1) -> SurvivorshipBias(table by year: pit, survivor, bias; mean_bias = bias per session x 252; note).
 
 # --- tail-risk models (risk_models.py): pure NumPy on a return series; losses positive; data problems NaN + note, bad arguments ConfigError ---
 garch_fit(returns, dist="normal"|"t") -> GarchFit(omega, alpha, beta, mean, loglik, sigma, resid, next_sigma2, n, ok, dist, nu)   GARCH(1,1),
@@ -540,7 +540,7 @@ shock_stress(exposures, {root: simple return}) and window_stress(returns, exposu
   covered_days, note); STRESS_WINDOWS holds dates only (lehman_2008, covid_2020, oil_negative_2020, us_drought_2012): the P&L comes from the
   caller's history, an uncovered window is NaN + note.
 risk_contributions(cov, weights) -> RiskContribution(volatility, contribution, share) (Euler, adds to the volatility);
-factor_attribution(asset_returns, weights, factors) -> FactorAttribution(betas, shares, idiosyncratic, r2, alpha, n); sector_factors(returns,
+factor_attribution(asset_returns, weights, factors) -> FactorAttribution(betas, shares, idiosyncratic, r2, alpha, n) (constant factor: beta NaN, share 0); sector_factors(returns,
   {root: sector}) (equal-weight sector returns of the assets themselves: they explain the book by construction).
 
 # --- options (options.py) ---
@@ -564,7 +564,8 @@ load_option_quotes(path) -> DataFrame: CSV or Parquet; kind C/P; price = market 
   unreadable, a required column missing.
 attach_forwards(quotes, histories: {root: history}) -> quotes with missing forwards filled from last_price of the
   contract on base_date ("%d quote(s) without a forward" logged).
-implied_vols(quotes, rate=0.0, device=None) -> quotes + T (ACT/365, DAYS_PER_YEAR = 365), k = ln(K/F), iv, otm.
+implied_vols(quotes, rate=0.0, device=None, model="black76", steps=500) -> quotes + T (ACT/365, DAYS_PER_YEAR = 365), k = ln(K/F), iv, otm.
+  model baw | bjs | tree reads the quotes as American (CPU only); bachelier -> ConfigError.
 year_fraction(start, end) -> ACT/365 years.   Settings.options_path(stem) -> <data_dir>/options/<stem>_iv.parquet.
 
 # --- surface (surface.py) ---
@@ -655,9 +656,9 @@ services.sweep_run(settings, assets, lookbacks, skips, vol_windows, target=0.10,
   -> SweepRun(table, assets, skipped)
 services.validate_run(settings, assets, lookbacks, skips, vol_windows, target=0.10, cost_bps=2.0, depth=1, n_boot=1000,
   mean_block=None, n_blocks=16, seed=0, device=None) -> ValidationRun(report | None, assets, skipped)
-services.quotes_with_vols(settings, quotes, rate=0.0, device=None) -> implied_vols frame (forwards from stored
+services.quotes_with_vols(settings, quotes, rate=0.0, device=None, model="black76", steps=500) -> implied_vols frame (forwards from stored
   histories of configured roots only; other roots keep NaN)
-services.surface_from_quotes(settings, quotes, rate=0.0) -> VolSurface
+services.surface_from_quotes(settings, quotes, rate=0.0, model="black76", steps=500) -> VolSurface
 services.risk_run(settings, portfolio, methods="all", level=0.99, horizon=1, window=500, paths=100_000, seed=0,
   as_of=None, device=None) -> RiskRun(book | None, results, as_of | None)   (no common return date: NaN results + note)
 services.vintage_run(source, when=None, columns=None) -> VintageRun(vintages, known, stats, when)   a vintage file read as known on `when`
@@ -782,7 +783,7 @@ commodities-quant validate momentum ASSET... [--lookbacks 63,126,252] [--skips 2
   [--cost-bps 2] [--n-boot 1000] [--block L] [--blocks 16] [--seed 0] [--device cpu|gpu|auto] [--depth 1] [--config F]
   [--output F]   -> backtest_path("validation"); prints the top 10, the best combination's DSR / PBO / SPA / intervals and
   the verdict (2 on bad input, 1 when no asset has data)
-commodities-quant iv QUOTES [--rate 0] [--config F] [--output F]   -> options_path(QUOTES stem); forwards missing
+commodities-quant iv QUOTES [--rate 0] [--model black76|baw|bjs|tree] [--steps 500] [--config F] [--output F]   -> options_path(QUOTES stem); forwards missing
   from the file come from the stored histories; prints the ATM vol of each (date, root, expiry); 1 when no quote is
   usable or no vol could be computed, 2 for a bad file
 commodities-quant price-option --forward F --strike K --years T (--vol V | --price P) [--rate 0] [--call/--put]
