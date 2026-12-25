@@ -274,6 +274,7 @@ class ContractSpec:
         mirror: Optional cross-listing that can be converted into this product.
         roll: When positions leave each contract (:class:`RollRule`; default five sessions before expiry).
         roll_months: Months held by continuous series and carry (a subset of ``months``); empty means ``months``.
+        cftc: CFTC contract market code of the Commitments of Traders report (empty: not covered).
     """
 
     root: str
@@ -291,6 +292,7 @@ class ContractSpec:
     mirror: Mirror | None = None
     roll: RollRule = DEFAULT_ROLL
     roll_months: tuple[int, ...] = ()
+    cftc: str = ""
 
     def __post_init__(self) -> None:
         """Validate and normalise the fields.

@@ -5,6 +5,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [1.2.0] — Unreleased
 
+### Added
+
+- **CFTC positioning, point in time** (`commodities_quant.public_data`, `fetch-data cot`, `services.fetch_public`,
+  `services.cot_frame`): the free Commitments of Traders report for every product with a `cftc` code, kept in
+  `data/exogenous/cot.parquet` with the first day each value could be used. The release calendar knows the holidays, the
+  two reports a week that started in December 2026, and the delays of 2013, 2018-19, 2023 and 2025. A revised value is
+  added, never overwritten.
+- **Backtest signals `hedging` and `speculative`**, and `flip` / `--flip` to trade any signal with the opposite sign (service,
+  command and API). Notebook `17_public_data.ipynb` (`make nb-17`).
+
+### Changed
+
+- `exogenous.cot_signal` counts weeks, not reports: with two reports a week the window keeps its length. Weekly histories
+  give the same numbers as before. A `release_date` column now decides when a report counts.
+
 ### Fixed
 
 - **`backtest` with both `limit_pct` and `max_gross`**: the gross limit was applied before the limit lock, so an asset that

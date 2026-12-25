@@ -36,6 +36,7 @@
 # symbols = { yahoo = "{root}{month}{yy}.CBT" }
 # providers = ["yahoo"]
 # roll = { rule = "business_days_before_month_end", n = 4, month_offset = -1 }   # or { before_expiry = 5 } (default)
+# cftc = "039601"            # CFTC contract market code: the product joins `fetch-data cot`
 
 # --- Spreads: add a spread or override keys of a built-in one (see spreads.toml in the package) -------------------
 # [spreads.crush]            # override one key of the built-in board crush

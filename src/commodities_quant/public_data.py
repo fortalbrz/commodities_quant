@@ -1,0 +1,338 @@
+"""Free public data, downloaded and kept point in time: CFTC positioning.
+
+A download becomes rows ``series, observed, vintage, value``, where ``vintage`` is the first day the value could be
+used. :func:`merge_vintages` adds them to a store that never forgets: a value that changes later is a new row, so a
+backtest keeps reading what was known then. Nothing here runs unless it is called; signals read only the store.
+
+A failed download is logged and returned in ``errors``, never raised. Only bad arguments raise ``ConfigError``.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import re
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import cache
+from types import MappingProxyType
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import requests
+from pandas.tseries.holiday import USFederalHolidayCalendar
+
+from commodities_quant.errors import ConfigError
+
+logger = logging.getLogger(__name__)
+
+#: Columns of a stored vintage table.
+STORE_COLUMNS = ("series", "observed", "vintage", "value", "reconstructed")
+_DOWNLOAD_COLUMNS = ("series", "observed", "vintage", "value")
+#: A row whose vintage is this many days before the download was not seen when it was published.
+RECONSTRUCTED_DAYS = 14
+
+#: CFTC disaggregated futures-only report, public API (no key).
+COT_URL = "https://publicreporting.cftc.gov/resource/72hh-3qpy.json"
+#: First report date served.
+COT_FIRST = dt.date(2006, 6, 13)
+#: Rows asked for per request.
+COT_PAGE = 50_000
+#: Our field -> API field.
+COT_FIELDS: Mapping[str, str] = MappingProxyType(
+    {
+        "open_interest": "open_interest_all",
+        "prod_long": "prod_merc_positions_long",
+        "prod_short": "prod_merc_positions_short",
+        "mm_long": "m_money_positions_long_all",
+        "mm_short": "m_money_positions_short_all",
+    }
+)
+#: From this report date on the CFTC publishes twice a week, two business days after the report date (three before).
+COT_TWICE_WEEKLY = pd.Timestamp("2026-12-14")
+#: Report date -> release date where the normal rule does not hold. Sources: the CFTC's historical special
+#: announcements, press releases 6745-13 and 7864-19, and the 2026-27 release schedule. Where a notice gives a week
+#: and not a day, the last day of that week.
+COT_LATE: Mapping[str, str] = MappingProxyType(
+    {
+        # 2013 government shutdown
+        "2013-10-01": "2013-10-25", "2013-10-08": "2013-11-01", "2013-10-15": "2013-11-01",
+        "2013-10-22": "2013-11-08", "2013-10-29": "2013-11-08",
+        # 2018-19 government shutdown: one report each Tuesday and Friday from 1 February
+        "2018-12-24": "2019-02-01", "2018-12-31": "2019-02-05", "2019-01-08": "2019-02-08",
+        "2019-01-15": "2019-02-12", "2019-01-22": "2019-02-15", "2019-01-29": "2019-02-19",
+        "2019-02-05": "2019-02-22", "2019-02-12": "2019-02-26", "2019-02-19": "2019-03-01",
+        "2019-02-26": "2019-03-05",
+        # 2023 incident at ION
+        "2023-01-31": "2023-02-24", "2023-02-07": "2023-03-03", "2023-02-14": "2023-03-08",
+        "2023-02-21": "2023-03-10", "2023-02-28": "2023-03-14", "2023-03-07": "2023-03-16",
+        "2023-03-14": "2023-03-21",
+        # 2025 government shutdown (final schedule of 9 December 2025)
+        "2025-09-30": "2025-11-19", "2025-10-07": "2025-11-21", "2025-10-14": "2025-11-25",
+        "2025-10-21": "2025-12-02", "2025-10-28": "2025-12-05", "2025-11-04": "2025-12-09",
+        "2025-11-10": "2025-12-10", "2025-11-18": "2025-12-12", "2025-11-25": "2025-12-15",
+        "2025-12-02": "2025-12-17", "2025-12-09": "2025-12-19", "2025-12-16": "2025-12-23",
+        "2025-12-23": "2025-12-29",
+        # no release between 23 and 30 December in the published schedule
+        "2026-12-23": "2026-12-30",
+    }
+)  # fmt: skip
+#: Days federal offices were closed by executive order (not in the statutory calendar).
+_EXTRA_CLOSED = (
+    "2007-01-02", "2008-12-26", "2012-12-24", "2014-12-26", "2018-12-05", "2018-12-24", "2019-12-24", "2020-12-24",
+    "2025-01-09",
+)  # fmt: skip
+_CODE_RE = re.compile(r"^[0-9A-Z+]{6}$")
+_RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+
+
+class _FetchError(Exception):
+    """A download that failed for good; the message is safe to show."""
+
+
+@dataclass(frozen=True)
+class PublicFetch:
+    """Outcome of one download.
+
+    Attributes:
+        frame: ``series, observed, vintage, value`` (empty when anything failed: never half a download).
+        errors: One line per failure.
+    """
+
+    frame: pd.DataFrame
+    errors: tuple[str, ...] = ()
+
+
+class HttpClient:
+    """GET requests with retries on network errors and on HTTP 429 and 5xx."""
+
+    def __init__(
+        self,
+        session: Any = None,
+        timeout: float = 60.0,
+        retries: int = 3,
+        backoff: float = 1.0,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """Set up the client.
+
+        Args:
+            session: Object with a ``requests.Session``-like ``get``; a new session if omitted.
+            timeout: Seconds per request.
+            retries: Attempts per request (>= 1).
+            backoff: Seconds before the second attempt; doubles each time.
+            sleep: Sleep function (injectable so tests do not wait).
+        """
+        self._session = session if session is not None else requests.Session()
+        self._timeout = timeout
+        self._retries = max(1, retries)
+        self._backoff = backoff
+        self._sleep = sleep
+
+    def get(self, url: str, params: Mapping[str, Any], what: str) -> Any:
+        """One successful response.
+
+        Args:
+            url: Address, shown in no message (it may hold a key).
+            params: Query parameters.
+            what: Name of the source, for messages.
+
+        Returns:
+            The response, HTTP 200.
+
+        Raises:
+            _FetchError: When the last attempt failed or the status is not worth a retry.
+        """
+        problem = ""
+        for attempt in range(self._retries):
+            if attempt:
+                self._sleep(self._backoff * 2 ** (attempt - 1))
+            try:
+                response = self._session.get(url, params=dict(params), timeout=self._timeout)
+            except requests.RequestException as exc:
+                problem = type(exc).__name__
+            else:
+                if response.status_code == 200:
+                    return response
+                problem = f"HTTP {response.status_code}"
+                if response.status_code not in _RETRY_STATUS:
+                    break
+            logger.warning("%s: %s (attempt %d of %d)", what, problem, attempt + 1, self._retries)
+        raise _FetchError(f"{what}: download failed ({problem})")
+
+
+def _json_rows(response: Any, what: str) -> list[dict[str, Any]]:
+    try:
+        payload = response.json()
+    except ValueError:
+        raise _FetchError(f"{what}: the answer is not JSON") from None
+    if not isinstance(payload, list):
+        raise _FetchError(f"{what}: unexpected answer")
+    return payload
+
+
+def _empty_download() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "series": pd.Series(dtype=str),
+            "observed": pd.Series(dtype="datetime64[ns]"),
+            "vintage": pd.Series(dtype="datetime64[ns]"),
+            "value": pd.Series(dtype=float),
+        }
+    )
+
+
+@cache
+def _federal_closed(first_year: int, last_year: int) -> np.ndarray:
+    days = USFederalHolidayCalendar().holidays(dt.datetime(first_year, 1, 1), dt.datetime(last_year, 12, 31))
+    return np.unique(np.concatenate([days.to_numpy("datetime64[D]"), np.array(_EXTRA_CLOSED, dtype="datetime64[D]")]))
+
+
+def cot_release_dates(reports: pd.Series) -> pd.Series:
+    """Day each COT report was (or will be) released, at 15:30 Eastern.
+
+    Three federal business days after the report date up to 8 December 2026, two from 14 December 2026, except the
+    announced delays of :data:`COT_LATE`.
+
+    Args:
+        reports: Report dates.
+
+    Returns:
+        Release dates on the same index.
+    """
+    dates = pd.to_datetime(reports).astype("datetime64[ns]")
+    if dates.empty:
+        return dates
+    closed = _federal_closed(int(dates.dt.year.min()), int(dates.dt.year.max()) + 1)
+    days = dates.to_numpy("datetime64[D]")
+    wait = np.where(dates >= COT_TWICE_WEEKLY, 2, 3)
+    released = np.busday_offset(np.busday_offset(days, 0, "backward", holidays=closed), wait, holidays=closed)
+    late = dates.dt.strftime("%Y-%m-%d").map(dict(COT_LATE))
+    return pd.to_datetime(late).fillna(pd.Series(released, index=dates.index)).astype("datetime64[ns]")
+
+
+def fetch_cot(codes: Sequence[str], start: dt.date, end: dt.date, client: HttpClient) -> PublicFetch:
+    """Download the CFTC disaggregated futures-only positions of some markets.
+
+    Args:
+        codes: CFTC contract market codes, e.g. ``["005602"]`` for CBOT soybeans.
+        start: First report date.
+        end: Last report date.
+        client: The HTTP client.
+
+    Returns:
+        Series ``<code>:<field>`` (:data:`COT_FIELDS`), usable from the day after their release. The CFTC first
+        published this report on 4 September 2009 (smaller markets on 4 December); earlier weeks were computed later.
+
+    Raises:
+        ConfigError: No code, a malformed code, or ``start`` after ``end``.
+    """
+    bad = [c for c in codes if not _CODE_RE.match(c)]
+    if bad or not codes:
+        raise ConfigError(f"need CFTC contract codes of six characters, got {bad or 'no code'}")
+    if start > end:
+        raise ConfigError(f"start {start} is after end {end}")
+    listed = ",".join(f"'{c}'" for c in sorted(set(codes)))
+    query = {
+        "$select": ",".join(["cftc_contract_market_code", "report_date_as_yyyy_mm_dd", *COT_FIELDS.values()]),
+        "$where": (
+            f"cftc_contract_market_code in({listed}) and report_date_as_yyyy_mm_dd "
+            f"between '{start.isoformat()}T00:00:00' and '{end.isoformat()}T23:59:59'"
+        ),
+        "$order": "report_date_as_yyyy_mm_dd,cftc_contract_market_code",
+        "$limit": COT_PAGE,
+    }
+    rows: list[dict[str, Any]] = []
+    try:
+        while True:
+            page = _json_rows(client.get(COT_URL, {**query, "$offset": len(rows)}, "cftc"), "cftc")
+            rows += page
+            if len(page) < COT_PAGE:
+                break
+    except _FetchError as exc:
+        logger.warning("%s", exc)
+        return PublicFetch(_empty_download(), (str(exc),))
+    if not rows:
+        return PublicFetch(_empty_download())
+    raw = pd.DataFrame(rows).reindex(
+        columns=["cftc_contract_market_code", "report_date_as_yyyy_mm_dd", *COT_FIELDS.values()]
+    )
+    observed = pd.to_datetime(raw["report_date_as_yyyy_mm_dd"], errors="coerce").astype("datetime64[ns]")
+    wide = pd.DataFrame({ours: pd.to_numeric(raw[theirs], errors="coerce") for ours, theirs in COT_FIELDS.items()})
+    wide["code"], wide["observed"] = raw["cftc_contract_market_code"].astype(str), observed
+    long = wide.melt(["code", "observed"], var_name="field", value_name="value")
+    bad_rows = long[["observed", "value"]].isna().any(axis=1)
+    if bad_rows.any():
+        logger.warning("cftc: %d value(s) without a date or a number dropped", int(bad_rows.sum()))
+    long = long[~bad_rows].reset_index(drop=True)
+    out = pd.DataFrame(
+        {
+            "series": long["code"] + ":" + long["field"],
+            "observed": long["observed"],
+            "vintage": cot_release_dates(long["observed"]) + pd.Timedelta(days=1),
+            "value": long["value"].astype(float),
+        }
+    )
+    return PublicFetch(out.sort_values(["series", "observed"], kind="stable").reset_index(drop=True))
+
+
+def merge_vintages(stored: pd.DataFrame | None, new: pd.DataFrame, today: dt.date) -> tuple[pd.DataFrame, int, int]:
+    """Add a download to the store without losing what was known before.
+
+    Args:
+        stored: The store so far (:data:`STORE_COLUMNS`), or None.
+        new: Rows ``series, observed, vintage, value``.
+        today: Day of the download. A changed value is usable from the next day.
+
+    Returns:
+        ``(store, added, revised)``: the new store and how many observations are new or changed. ``reconstructed`` is
+        True on a new row published more than 14 days before the download: its value is today's, not the one of its
+        release day.
+    """
+    base = stored if stored is not None and not stored.empty else None
+    fresh = new.loc[:, list(_DOWNLOAD_COLUMNS)].drop_duplicates(["series", "observed"], keep="last")
+    day = pd.Timestamp(today)
+    if base is None:
+        latest = pd.Series(np.nan, index=fresh.index)
+    else:
+        last = base.sort_values("vintage", kind="stable").drop_duplicates(["series", "observed"], keep="last")
+        keys = pd.MultiIndex.from_frame(fresh[["series", "observed"]])
+        latest = pd.Series(last.set_index(["series", "observed"])["value"].reindex(keys).to_numpy(), index=fresh.index)
+    is_new = latest.isna()
+    changed = ~is_new & (latest != fresh["value"])
+    added = fresh[is_new].assign(reconstructed=lambda f: (day - f["vintage"]).dt.days > RECONSTRUCTED_DAYS)
+    revised = fresh[changed].assign(vintage=day + pd.Timedelta(days=1), reconstructed=False)
+    parts = [p for p in (base, added, revised) if p is not None and not p.empty]
+    if not parts:
+        return fresh.assign(reconstructed=False).loc[:, list(STORE_COLUMNS)], 0, 0
+    out = pd.concat(parts, ignore_index=True).loc[:, list(STORE_COLUMNS)]
+    for col in ("observed", "vintage"):
+        out[col] = out[col].astype("datetime64[ns]")
+    out["reconstructed"] = out["reconstructed"].astype(bool)
+    out = out.sort_values(["series", "observed", "vintage"], kind="stable").reset_index(drop=True)
+    return out, int(is_new.sum()), int(changed.sum())
+
+
+def cot_table(store: pd.DataFrame) -> pd.DataFrame:
+    """The stored COT as the frame :func:`~commodities_quant.exogenous.cot_signal` takes.
+
+    Args:
+        store: Vintage store of COT series.
+
+    Returns:
+        Frame ``report_date, code, market, open_interest, prod_long, prod_short, mm_long, mm_short, release_date``, one
+        row per market and report, with the **first** published values (a later revision would be look-ahead).
+        ``release_date`` is the first usable day; ``market`` repeats the code.
+    """
+    first = store.sort_values("vintage", kind="stable").drop_duplicates(["series", "observed"], keep="first")
+    parts = first["series"].str.split(":", n=1, expand=True).reindex(columns=[0, 1])
+    flat = first.assign(code=parts[0], field=parts[1])
+    keys = ["observed", "code"]
+    wide = flat.pivot(index=keys, columns="field", values="value").reindex(columns=list(COT_FIELDS))
+    wide["release_date"] = flat.groupby(keys)["vintage"].max()
+    out = wide.reset_index().rename(columns={"observed": "report_date"})
+    out.insert(2, "market", out["code"])
+    out.columns.name = None
+    return out

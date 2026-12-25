@@ -27,6 +27,7 @@ from commodities_quant.errors import BackendError, ConfigError, ContractError, D
 from commodities_quant.fetch import fetch_history
 from commodities_quant.options import load_option_quotes
 from commodities_quant.providers import PROVIDERS
+from commodities_quant.public_data import HttpClient
 from commodities_quant.risk import load_portfolio
 from commodities_quant.seasonality import BUCKETS
 from commodities_quant.spreads import SpreadSpec
@@ -70,6 +71,15 @@ def _factories() -> Mapping[str, Callable[..., Any]]:
         The provider registry.
     """
     return PROVIDERS
+
+
+def _http() -> HttpClient:
+    """The HTTP client of the public data commands (tests monkeypatch it).
+
+    Returns:
+        A new client.
+    """
+    return HttpClient()
 
 
 def _fail(message: str, code: int = 2) -> NoReturn:
@@ -197,6 +207,32 @@ def fetch(
         _ui.problem(f"could not save {target} (see the log); file left unchanged")
         raise typer.Exit(1)
     _ui.ok(f"fetched {len(result.history)} rows; saved {len(merged)} rows to {target}")
+
+
+@app.command("fetch-data", rich_help_panel=DATA)
+def fetch_data(
+    source: Annotated[str, typer.Argument(help=" | ".join(services.PUBLIC_SOURCES))],
+    start: Annotated[
+        str | None, typer.Option(help="First observation (default: 60 days before the last stored, or all).")
+    ] = None,
+    end: Annotated[str | None, typer.Option(help="Last observation (default: today).")] = None,
+    config: Config = None,
+) -> None:
+    """Download free public data (cot: CFTC positioning) and keep every published value."""
+    settings = _settings(config)
+    first, last = _parse_date(start, "--start"), _parse_date(end, "--end")
+    try:
+        with _ui.status(f"downloading {source}"):
+            run = services.fetch_public(settings, source, first, last, client=_http(), today=_today())
+    except ConfigError as exc:
+        _fail(str(exc))
+    if run.errors:
+        for line in run.errors:
+            _ui.problem(line)
+        _ui.info(f"{run.path} left unchanged")
+        raise typer.Exit(1)
+    until = run.last.date() if run.last is not None else "none"
+    _ui.ok(f"{run.source}: {run.added} new, {run.revised} revised; last observation {until} -> {run.path}")
 
 
 @app.command(rich_help_panel=DATA)
@@ -381,10 +417,11 @@ SIGNALS = services.SIGNALS
 
 @app.command("backtest", rich_help_panel=RESEARCH)
 def backtest_command(
-    signal: Annotated[str, typer.Argument(help="momentum | carry | value | seasonal | skewness | idio_vol | trend")],
+    signal: Annotated[str, typer.Argument(help=" | ".join(SIGNALS))],
     assets: Annotated[list[str], typer.Argument(help="Roots and/or spread names.")],
     lookback: Annotated[
-        int | None, typer.Option(help="Window (default: momentum, skewness, idio_vol 252; value 1260; carry 1).")
+        int | None,
+        typer.Option(help="Window (default: momentum, skewness, idio_vol 252; value 1260; carry 1; COT 156 weeks)."),
     ] = None,
     skip: Annotated[int, typer.Option(help="Momentum: most recent rows left out.")] = 21,
     target: Annotated[float, typer.Option(help="Annual volatility per asset.")] = 0.10,
@@ -405,6 +442,7 @@ def backtest_command(
         float | None, typer.Option(help="Daily limit of the roots (return): no fills on limit days.")
     ] = None,
     slip_sigma: Annotated[float, typer.Option(help="Slippage per unit traded, in daily volatilities.")] = 0.0,
+    flip: Annotated[bool, typer.Option("--flip", help="Trade the opposite sign of the signal.")] = False,
     config: Config = None,
     output: Output = None,
 ) -> None:
@@ -421,8 +459,11 @@ def backtest_command(
                 settings, name, assets, lookback=lookback, skip=skip, target=target, vol_window=vol_window,
                 cost_bps=cost_bps, by=by, min_years=min_years, depth=depth, sizing=sizing, cov_window=cov_window,
                 buffer=buffer, max_gross=max_gross, roll_days=roll_days, roll_cost=roll_cost,
-                limit_pct=limit_pct, slip_sigma=slip_sigma,
+                limit_pct=limit_pct, slip_sigma=slip_sigma, flip=flip,
             )  # fmt: skip
+    except DataNotFoundError as exc:
+        _ui.problem(str(exc))
+        raise typer.Exit(1) from None
     except ContractError as exc:
         _fail(f"unknown asset: {exc} (see `spreads`, `instruments`)")
     except ConfigError as exc:

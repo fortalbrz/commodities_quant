@@ -274,6 +274,19 @@ print(visible.dropna().head(2))
 print(stocks_to_use(pd.Series([300.0, 330.0]), pd.Series([100.0, 110.0])).tolist())  # stocks over use
 ```
 
+**Positioning, downloaded.** `commodities-quant fetch-data cot` stores the CFTC report of every product with a `cftc` code
+(free, no key) in `data/exogenous/`. Each value keeps the first day it could be used: the day after its release, which
+is normally the Friday after the Tuesday it describes, and weeks later around a government shutdown. Two backtest signals
+read the store. The literature disagrees on their sign, so `flip=True` (`--flip`) trades the opposite one:
+
+```python
+cot = services.cot_frame(settings)  # the shipped extract: six products since 2006
+print(cot[["report_date", "code", "prod_long", "prod_short", "release_date"]].tail(2))
+run = services.backtest_run(settings, "hedging", ["ZS", "ZM", "ZL"])
+opposite = services.backtest_run(settings, "hedging", ["ZS", "ZM", "ZL"], flip=True)
+print(round(run.stats.sharpe, 2), round(opposite.stats.sharpe, 2))  # two years: not enough to choose a sign
+```
+
 On the command line the same factors are backtest signals: `commodities-quant backtest trend ZS ZM CL`.
 
 ![Three curve factors per root](docs/img/signals_curve_factors.png)
@@ -769,6 +782,7 @@ Every service has a command; most have a route. The CLI prints boxed tables on a
 | (option models) | | POST `/v1/options/price` (`model`) |
 | `risk_run` | `risk` | POST `/v1/risk` |
 | `tail_risk_run` | `tail-risk` | POST `/v1/risk/tail` |
+| `fetch_public`, `cot_frame` | `fetch-data` | (none: it downloads) |
 | `vintage_run` | `vintages` | (none: it reads files) |
 | `universe_run` | `universe` | (none: it reads files) |
 | `leadlag_run` | `leadlag` | POST `/v1/leadlag` |

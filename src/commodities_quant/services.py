@@ -51,6 +51,15 @@ from commodities_quant.options import attach_forwards, implied_vols, validate_qu
 from commodities_quant.panel import AssetPanel, asset_panel
 from commodities_quant.performance import PerformanceStats, performance
 from commodities_quant.portfolio import WEIGHTS, apply_limits, buffer as no_trade_band, portfolio_positions
+from commodities_quant.public_services import (  # ruff: ignore[unused-import] - part of this module's API
+    COT_SIGNALS,
+    PUBLIC_SOURCES,
+    PublicRun,
+    cot_frame,
+    cot_score,
+    fetch_public,
+    public_store,
+)
 from commodities_quant.risk import (
     Book,
     RiskResult,
@@ -392,10 +401,10 @@ def seasonal(
 
 # --- backtests and sweeps --------------------------------------------------------------------------------------------
 
-SIGNALS = ("momentum", "carry", "value", "seasonal", "skewness", "idio_vol", "trend")
+SIGNALS = ("momentum", "carry", "value", "seasonal", "skewness", "idio_vol", "trend", *COT_SIGNALS)
 #: Panel-only factors, positioned by :func:`factor_positions` instead of a sign.
 FACTORS = ("skewness", "idio_vol", "trend")
-#: Default window per signal (rows); seasonal and trend (fixed EWMAC speeds) have none.
+#: Default window per signal (rows; weeks for the COT signals); seasonal and trend (fixed EWMAC speeds) have none.
 DEFAULT_LOOKBACK = {
     "momentum": 252,
     "value": 1260,
@@ -404,6 +413,8 @@ DEFAULT_LOOKBACK = {
     "skewness": 252,
     "idio_vol": 252,
     "trend": 0,
+    "hedging": 156,
+    "speculative": 156,
 }
 
 
@@ -559,6 +570,22 @@ def _check_book_options(sizing: str, buffer: float, max_gross: float | None, lim
         raise ConfigError(f"limit_pct must be > 0, got {limit_pct}")
 
 
+def _tradable(
+    positions: pd.DataFrame,
+    panel: AssetPanel,
+    spread_names: frozenset[str],
+    max_gross: float | None,
+    limit_pct: float | None,
+) -> pd.DataFrame:
+    """Targets inside the gross limit and, with ``limit_pct``, unchanged on the roots' limit days."""
+    if limit_pct is None:
+        return positions if max_gross is None else apply_limits(positions, panel, max_gross=max_gross)
+    locked = limit_locked(panel, {a: limit_pct for a in panel.pnl.columns if a not in spread_names})
+    if max_gross is None:
+        return lock_positions(positions, locked, panel.traded)
+    return executable_positions(positions, panel, locked, max_gross)
+
+
 def backtest_run(
     settings: Settings,
     signal: str,
@@ -579,12 +606,14 @@ def backtest_run(
     roll_cost: float = 1.0,
     limit_pct: float | None = None,
     slip_sigma: float = 0.0,
+    flip: bool = False,
 ) -> BacktestRun:
     """Backtest vol-targeted sign positions of a signal over roots and spreads.
 
     Args:
         settings: Configuration.
-        signal: One of :data:`SIGNALS` (``trend`` is the Carver EWMAC ensemble forecast; ``idio_vol`` needs two roots).
+        signal: One of :data:`SIGNALS` (``trend`` is the Carver EWMAC ensemble forecast; ``idio_vol`` needs two roots;
+            ``hedging`` and ``speculative`` are the COT pressures and need ``fetch-data cot``).
         assets: Roots and/or spread names.
         lookback: Signal window (default: :data:`DEFAULT_LOOKBACK`).
         skip: Momentum: most recent rows left out.
@@ -604,6 +633,7 @@ def backtest_run(
         roll_cost: Factor on the cost of the roll leg (a calendar spread costs less than two outrights).
         limit_pct: Daily limit of the roots as a return (e.g. 0.07): on a limit-move day the position cannot change.
         slip_sigma: Slippage per unit traded, as a share of the trailing daily volatility (settlement vs close).
+        flip: Trade the opposite sign of the signal. The literature disagrees on the sign of the COT signals.
 
     Returns:
         The run (``result`` None when no asset has data).
@@ -622,7 +652,11 @@ def backtest_run(
     if panel.pnl.empty:  # series exist but no row has a price (e.g. a depth beyond the stored contracts)
         return BacktestRun(None, None, [], data.skipped)
     window = lookback if lookback is not None else DEFAULT_LOOKBACK[name]
-    score = None if name in FACTORS else _score(name, panel, data.yields, window, skip, by, min_years)
+    score = None
+    if name in COT_SIGNALS:
+        score = cot_score(settings, panel, name, window)
+    elif name not in FACTORS:
+        score = _score(name, panel, data.yields, window, skip, by, min_years)
     if sizing != "per_asset":
         sig = factor_signal(name, panel, window) if score is None else ts_sign(score)
         positions = portfolio_positions(sig, panel, sizing, target, cov_window)
@@ -630,21 +664,14 @@ def backtest_run(
         positions = factor_positions(name, panel, window, target, vol_window)
     else:
         positions = vol_target(ts_sign(score), panel, target=target, window=vol_window)
+    if flip:
+        positions = -positions
     if buffer > 0:
         positions = no_trade_band(positions, buffer)
-    if max_gross is not None and limit_pct is None:
-        positions = apply_limits(positions, panel, max_gross=max_gross)
+    positions = _tradable(positions, panel, data.spread_names, max_gross, limit_pct)
     costs: Any = _costs(panel, data.spread_names, cost_bps)
     if slip_sigma:
         costs = execution_costs(panel, costs, slip_sigma=slip_sigma)
-    if limit_pct is not None:
-        roots = {a: limit_pct for a in panel.pnl.columns if a not in data.spread_names}
-        locked = limit_locked(panel, roots)
-        positions = (
-            lock_positions(positions, locked, panel.traded)
-            if max_gross is None
-            else executable_positions(positions, panel, locked, max_gross)
-        )
     result = backtest(positions, panel, costs, roll_days=roll_days, roll_cost=roll_cost)
     return BacktestRun(result, performance(result), list(map(str, panel.pnl.columns)), data.skipped)
 

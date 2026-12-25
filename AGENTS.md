@@ -40,8 +40,8 @@ config already enforces.
   sits in its own extra; offline tests never need a vendor or the network (real services: `live` marker).
 - **Paid-vendor data and secrets stay local**: paid-vendor downloads live in `data/vendor/` (git-ignored), are never
   committed and never returned raw by the API (servers bind `127.0.0.1`); credentials only in the environment (`.env`,
-  git-ignored), never in `config.toml`, never logged, never in exception text. Free seed data in `data/curves` and
-  `data/backfill` is committed.
+  git-ignored), never in `config.toml`, never logged, never in exception text. Free seed data in `data/curves`,
+  `data/backfill` and `data/exogenous` is committed.
 - **Docs in sync**: public API / env var / config key changes update `README.md`, `sdk_quick_start.md`, `llms.txt`, `llms-full.txt`,
   `.env.example`, `config.example.toml` (`tests/test_docs.py` fails on drift).
 
@@ -51,7 +51,7 @@ config already enforces.
 src/commodities_quant/   the package (absolute imports only); instruments.toml = built-in product metadata
 tests/                  offline tests; live tests use the `live` marker (opt-in)
 notebooks/              executed notebooks; generators in notebooks/_build/ (`make notebooks`)
-data/                   seed curves and backfills (committed); vendor/, cache/, drop/ are git-ignored
+data/                   seed curves, backfills and public data (committed); vendor/, cache/, drop/ are git-ignored
 docs/                   vision, architecture, roadmap, development, future_features, img/ (figures), superpowers/{specs,plans}
 sdk_quick_start.md      every service with theory, code and figures; its python blocks are executed by tests/test_sdk_quick_start.py
 scripts/                benchmarks and export_doc_figures.py (renders notebook figures to docs/img/)

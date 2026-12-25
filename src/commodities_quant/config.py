@@ -163,6 +163,17 @@ class Settings:
         """
         return self.data_dir / "continuous" / f"{root.strip().lower()}_c{depth}.parquet"
 
+    def public_path(self, source: str) -> Path:
+        """Vintage store of a public source: ``<data_dir>/exogenous/<source>.parquet``.
+
+        Args:
+            source: Source name, e.g. ``"cot"``.
+
+        Returns:
+            The parquet path.
+        """
+        return self.data_dir / "exogenous" / f"{source}.parquet"
+
     def carry_path(self, root: str) -> Path:
         """Roll yields of ``root``: ``<data_dir>/carry/<root>_carry.parquet``.
 

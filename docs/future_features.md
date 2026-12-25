@@ -33,7 +33,8 @@ Also: trend ensembles with a forecast-diversification multiplier (Carver-style),
 change-point), machine learning with purged cross-validation.
 
 **Not done:** regime detection (HMM, change-point) and the ML signals are library-only (no service, CLI or API). The
-COT, EIA, WASDE, NOAA and ENSO data are not fetched: they enter as files you supply.
+COT is fetched since 1.2.0 (`fetch-data cot`, signals `hedging` and `speculative`); EIA, WASDE, NOAA and ENSO data enter
+as files you supply.
 
 ## 3. Portfolio construction — done in 1.1.2 (`commodities_quant.portfolio`, `backtest --sizing / --buffer / --max-gross`)
 

@@ -182,6 +182,7 @@ class BacktestBody(BaseModel):
     roll_cost: float = Field(1.0, ge=0)
     limit_pct: float | None = Field(None, gt=0)
     slip_sigma: float = Field(0.0, ge=0)
+    flip: bool = False
     include_daily: bool = False
 
 

@@ -18,6 +18,7 @@
 #   mirror           { root, factor, tick? }: a cross-listing converted into this product (price = mirror * factor)
 #   roll             when positions leave each contract: an expiry-rule table, or { before_expiry = n } (n sessions
 #                    before the last trading day); default { before_expiry = 5 }
+#   cftc             CFTC contract market code of the Commitments of Traders report, e.g. "005602"
 #   roll_months      months held by continuous series and carry, e.g. "NX" (default: every listed month)
 #
 # Expiry rules (counted in sessions of `calendar`; `month` = contract month + month_offset)
@@ -36,6 +37,7 @@ exchange = "CBOT"
 calendar = "us"
 months = "FHKNQUX"
 unit = "USc/bu"
+cftc = "005602"
 currency = "USD"
 # Trading terminates on the business day prior to the 15th calendar day of the contract month.
 expiry = { rule = "business_days_before", day = 15, n = 1 }
@@ -86,6 +88,7 @@ exchange = "CBOT"
 calendar = "us"
 months = "HKNUZ"
 unit = "USc/bu"
+cftc = "002602"
 # CBOT: "No trades in corn, wheat, and soybean futures deliverable in the current month shall be made after the
 # business day preceding the 15th calendar day of that month." (CBOT filing, 2007-03-29:
 # https://www.cftc.gov/sites/default/files/files/submissions/filings/CBOTWheatAmendments.pdf)
@@ -101,6 +104,7 @@ exchange = "CBOT"
 calendar = "us"
 months = "HKNUZ"
 unit = "USc/bu"
+cftc = "001602"
 # Same CBOT rule as corn and soybeans (source above).
 expiry = { rule = "business_days_before", day = 15, n = 1 }
 symbols = { yahoo = "{root}{month}{yy}.CBT" }
@@ -114,6 +118,7 @@ exchange = "ICE US"
 calendar = "us"
 months = "HKNUZ"
 unit = "USc/lb"
+cftc = "083731"
 # ICE: last trading day "One business day prior to last notice day"; last notice day "Seven business days prior to
 # the last business day of the delivery month" (https://www.ice.com/products/15/Coffee-C-Futures).
 expiry = { rule = "business_days_before_month_end", n = 8 }
@@ -128,6 +133,7 @@ exchange = "ICE US"
 calendar = "us"
 months = "HKNV"
 unit = "USc/lb"
+cftc = "080732"
 # ICE: "Last business day of the month preceding the delivery month"
 # (https://www.ice.com/products/23/Sugar-No-11-Futures).
 expiry = { rule = "business_days_before_month_end", n = 0, month_offset = -1 }
@@ -140,6 +146,7 @@ exchange = "NYMEX"
 calendar = "us"
 months = "FGHJKMNQUVXZ"
 unit = "US$/bbl"
+cftc = "067651"
 # NYMEX 200102.F: trading ends "the third business day prior to the twenty-fifth calendar day of the month preceding
 # the delivery month"; if the 25th is not a business day, "the third business day prior to the last business day
 # preceding the twenty-fifth calendar day" (i.e. four sessions before the 25th). (NYMEX filing, 2012-11-14:
@@ -154,6 +161,7 @@ exchange = "NYMEX"
 calendar = "us"
 months = "FGHJKMNQUVXZ"
 unit = "US$/MMBtu"
+cftc = "023651"
 # NYMEX 220102.F: trading ends "the third business day prior to the first day of the delivery month" (source above).
 expiry = { rule = "business_days_before", day = 1, n = 3 }
 symbols = { yahoo = "{root}{month}{yy}.NYM" }
@@ -171,6 +179,7 @@ calendar = "us"
 # 13102: "regularly conducted in eight months - September, October, December, January, March, May, July, and August."
 months = "FHKNQUVZ"
 unit = "US$/st"  # 100 tons (2,000 pounds per ton); tick "ten cents ($.10) per ton"
+cftc = "026603"
 # 13102.G: "No trades in Soybean Meal futures deliverable in the current month shall be made after the business day
 # preceding the 15th calendar day of that month." (CBOT Submission 26-519, Exhibit D, rule text as of 2026-12-11:
 # https://www.cftc.gov/filings/orgrules/rules11252659839.pdf)
@@ -186,6 +195,7 @@ calendar = "us"
 # 12102: same eight months as soybean meal.
 months = "FHKNQUVZ"
 unit = "USc/lb"  # 60,000 lbs; tick "1/100th of one cent per pound"
+cftc = "007601"
 # 12102.G: "No trades in soybean oil futures deliverable in the current month shall be made after the business day
 # preceding the 15th calendar day of that month." (same filing as ZM)
 expiry = { rule = "business_days_before", day = 15, n = 1 }
@@ -202,6 +212,7 @@ calendar = "us"
 # left out here (thin spot months).
 months = "GJMQVZ"
 unit = "US$/ozt"  # 100 troy ounces; "Prices shall be quoted in dollars and cents per troy ounce."
+cftc = "088691"
 # 113102.E: "No trades in Gold futures deliverable in the current month shall be made after the third last business
 # day of that month." (2013 COMEX filing:
 # https://cftc.gov/stellent/groups/public/@rulesandproducts/documents/ifdocs/rul062013nymexandcomex003.pdf;
@@ -225,6 +236,7 @@ calendar = "us"
 # 191102: "regularly conducted in all calendar months"
 months = "FGHJKMNQUVXZ"
 unit = "US$/gal"  # 42,000 U.S. gallons; "Prices shall be quoted in dollars and cents per gallon."
+cftc = "111659"
 # 191102.F: "No trades in RBOB Gasoline futures in the expiring contract month shall be made after the last business
 # day of the month preceding the delivery month for such expiring contract."
 expiry = { rule = "business_days_before_month_end", n = 0, month_offset = -1 }
@@ -238,6 +250,7 @@ calendar = "us"
 # 150102: "regularly conducted in all calendar months"
 months = "FGHJKMNQUVXZ"
 unit = "US$/gal"  # 42,000 U.S. gallons; "Prices shall be quoted in dollars and cents per gallon."
+cftc = "022651"
 # 150102.F: "No trades in [NY Harbor ULSD] futures in the expiring contract month shall be made after the last business
 # day of the month preceding the delivery month for such expiring contract."
 expiry = { rule = "business_days_before_month_end", n = 0, month_offset = -1 }
