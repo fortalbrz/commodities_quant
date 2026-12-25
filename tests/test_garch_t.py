@@ -36,15 +36,12 @@ def sim(n: int, alpha: float, beta: float, nu: float | None, seed: int, var: flo
     return r[500:]
 
 
-def old_search(r: np.ndarray) -> tuple[float, float, float, bool]:
-    """The search of 1.1.2, copied: ``(alpha, beta, log-likelihood, clipped)``.
-
-    ``clipped``: the best point of some pass lay on the edge of its box, so the optimum was not inside the grid.
-    """
+def old_search(r: np.ndarray) -> tuple[float, float, float]:
+    """The search of 1.1.2, copied: ``(alpha, beta, log-likelihood)``."""
     e = r - r.mean()
     e2, v = e * e, float(np.mean(e * e))
     a_lo, a_hi, b_lo, b_hi = 0.005, 0.35, 0.40, 0.995
-    best, clipped = (0.05, 0.90), False
+    best = (0.05, 0.90)
     for _ in range(6):
         ax, bx = np.linspace(a_lo, a_hi, 17), np.linspace(b_lo, b_hi, 17)
         aa, bb = np.meshgrid(ax, bx, indexing="ij")
@@ -57,11 +54,10 @@ def old_search(r: np.ndarray) -> tuple[float, float, float, bool]:
             s2 = v * (1.0 - aa - bb) + aa * x + bb * s2
         i = int(np.argmin(total))
         best = (float(aa[i]), float(bb[i]))
-        clipped |= best[0] in {ax[0], ax[-1]} or best[1] in {bx[0], bx[-1]}
         da, db = (a_hi - a_lo) / 8.0, (b_hi - b_lo) / 8.0
         a_lo, a_hi = max(best[0] - da, 1e-4), best[0] + da
         b_lo, b_hi = max(best[1] - db, 1e-4), min(best[1] + db, 0.9998)
-    return *best, float(-0.5 * (e.size * math.log(2 * math.pi) + total[i])), clipped
+    return *best, float(-0.5 * (e.size * math.log(2 * math.pi) + total[i]))
 
 
 @pytest.mark.parametrize(("alpha", "beta"), [(0.6, 0.3), (0.1, 0.85)])
@@ -76,26 +72,43 @@ def test_t_fit_recovers_the_parameters(alpha: float, beta: float) -> None:
         assert np.std(fit.resid) == pytest.approx(1.0, abs=0.1)
 
 
-def test_normal_fit_is_never_worse_than_the_old_search_and_the_same_inside_its_range() -> None:
-    inside = clipped = moved = 0
-    cases = [(0.1, 0.85), (0.3, 0.6), (0.6, 0.3), (0.8, 0.1), (0.03, 0.96), (0.0, 0.0)]
-    for alpha, beta in cases:
-        for seed in range(12):
-            r = sim(300, alpha, beta, 5.0 if seed % 2 else None, seed)
-            a, b, loglik, clip = old_search(r)
-            fit = garch_fit(r)
-            assert fit.loglik >= loglik - 1e-9
-            assert fit.alpha + fit.beta <= 0.9999 + 1e-12
-            if clip:
-                clipped += 1
-                moved += fit.loglik > loglik + 1e-6
-            else:
-                inside += 1
-                assert (fit.alpha, fit.beta) == (a, b)
-                assert fit.loglik == pytest.approx(loglik, abs=1e-6)
+def test_normal_fit_is_never_worse_than_the_old_search_and_the_same_inside_its_grid() -> None:
+    # "Inside" is read from the old answer alone: alpha below 0.35 and beta above 0.40, the first grid of 1.1.2.
+    inside = outside = moved = 0
+    series = [
+        sim(300, alpha, beta, 5.0 if seed % 2 else None, seed)
+        for alpha, beta in [(0.1, 0.85), (0.3, 0.6), (0.6, 0.3), (0.8, 0.1), (0.03, 0.96), (0.0, 0.0)]
+        for seed in range(12)
+    ]
+    # Old answers inside the grid although a zoom pass stopped on the edge of its box.
+    series += [sim(1500, 0.05, 0.94, 5.0, 5)[945:1195], sim(1000, 0.05, 0.5, None, 28)]
+    for r in series:
+        a, b, loglik = old_search(r)
+        fit = garch_fit(r)
+        assert fit.loglik >= loglik - 1e-9
+        assert fit.alpha + fit.beta <= 0.9999 + 1e-12
+        if a < 0.35 and b > 0.40:
+            inside += 1
+            assert (fit.alpha, fit.beta) == (a, b)
+            assert fit.loglik == pytest.approx(loglik, abs=1e-6)
+        else:
+            outside += 1
+            moved += fit.loglik > loglik + 1e-6
     assert inside > 15
-    assert clipped > 15
+    assert outside > 15
     assert moved > 15
+
+
+def test_normal_var_moves_when_the_old_search_stopped_at_its_lowest_beta() -> None:
+    # The changes listed in the CHANGELOG: an ordinary clustered series, and one without clusters.
+    for r, alpha, beta, old_var in (
+        (sim(1000, 0.2, 0.7, 4.0, 1), 0.108, 0.840, 0.01944),
+        (sim(250, 0.0, 0.0, 4.0, 11), 0.282, 0.0, 0.02626),
+    ):
+        assert old_search(r)[1] == pytest.approx(0.3009, abs=1e-4)
+        fit = garch_fit(r)
+        assert (fit.alpha, fit.beta) == pytest.approx((alpha, beta), abs=0.002)
+        assert fhs_var(r).var < 0.9 * old_var
 
 
 def test_normal_search_reaches_a_very_reactive_series() -> None:
@@ -139,6 +152,18 @@ def test_t_fit_is_deterministic_scale_free_and_nan_on_bad_data(caplog) -> None:
     assert "garch_fit" in caplog.text
     with pytest.raises(ConfigError, match="dist"):
         garch_fit(r, dist="cauchy")
+
+
+def test_t_search_follows_the_second_mode_of_the_first_grid() -> None:
+    # The best point of the first grid leads to alpha 0.008, beta 0.976 (3851.35); the maximum is in the other basin.
+    fit = garch_fit(sim(1000, 0.05, 0.5, 2.3, 103), "t")
+    assert fit.loglik > 3852.11
+    assert (fit.alpha, fit.beta) == pytest.approx((0.054, 0.530), abs=0.01)
+
+
+def test_local_minima_are_sorted_and_a_flat_run_counts_once() -> None:
+    grid = np.array([[3.0, 9.0, 9.0, 9.0], [9.0, 9.0, 1.0, 1.0], [9.0, 9.0, 9.0, 9.0], [2.0, 9.0, 9.0, 9.0]])
+    assert risk_models._local_minima(grid) == [(1, 2), (3, 0), (0, 0)]
 
 
 def test_normal_data_gives_a_large_nu_and_t_data_a_better_t_fit() -> None:

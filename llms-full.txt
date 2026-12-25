@@ -437,7 +437,8 @@ services.backtest_run / `backtest` command / POST /v1/backtest accept sizing ("p
   cov_window=252, buffer=0.0, max_gross=None. Defaults leave results unchanged.
 
 # --- special functions (special.py) ---
-student_t_pdf(x, nu), student_t_sf(x, nu), student_t_ppf(p, nu) -> float   standard Student-t (variance nu / (nu - 2)), scalars, no SciPy
+student_t_pdf(x, nu), student_t_sf(x, nu), student_t_ppf(p, nu) -> float   standard Student-t (variance nu / (nu - 2)), scalars, no SciPy;
+  tested for nu 0.8 to 100 (sf 1e-11, ppf 1e-9 relative for tails down to 1e-6); ppf NaN outside (0, 1) or when Newton does not reach the quantile
 erfc(x, xp), norm_cdf(x, xp), norm_pdf(x, xp), norm_ppf(p, xp): elementwise on NumPy or CuPy, no SciPy. erfc is the
   power series (|x| < 1.5) + continued fraction (< 30) CPython's math module used: abs <= 1e-15, rel <= 1e-13 vs
   math.erfc. norm_ppf: Acklam + one Halley step (round trip 1e-13). NaN in -> NaN out.
@@ -476,7 +477,8 @@ load_universe(source, columns=None) -> DataFrame(root, listed, delisted, reason)
 # --- tail-risk models (risk_models.py): pure NumPy on a return series; losses positive; data problems NaN + note, bad arguments ConfigError ---
 garch_fit(returns, dist="normal"|"t") -> GarchFit(omega, alpha, beta, mean, loglik, sigma, resid, next_sigma2, n, ok, dist, nu)   GARCH(1,1),
   variance targeting, alpha up to 0.95, alpha + beta <= 0.9999, vectorised grid + refinement (no optimiser library); t shocks have unit variance,
-  nu in [2.1, 100] (NaN for normal); < 100 finite returns or no variance: ok False, NaN, warning.
+  nu in [2.1, 100] (NaN for normal);
+  normal: a fit with alpha < 0.35 and beta > 0.40 comes from the 1.1.2 search, unchanged; < 100 finite returns or no variance: ok False, NaN, warning.
 fhs_var(returns, level=0.99, horizon=1, n_sims=10000, seed=0, dist="normal") -> TailRisk(method, level, horizon, var, es, n, xi, note)  filtered
   historical simulation; dist changes the volatility filter only (the shocks are the residuals); n_sims x horizon <= 10^7 else ConfigError.
 garch_t_var(returns, level=0.99, horizon=1, n_sims=10000, seed=0) -> TailRisk   parametric tail of the t GARCH: closed form for one day; horizon > 1

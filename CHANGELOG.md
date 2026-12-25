@@ -18,10 +18,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **`garch_fit` searches `alpha` up to 0.95 and `beta` down to 0.** The search used to stop at `alpha` 0.41 and `beta`
-  0.30. A fit inside that range is identical. Results change for very reactive series (`alpha` above about 0.4) and, by
-  little, for series with almost no volatility clusters, whose `beta` used to stop at 0.30. `fhs_var`, `rolling_var("fhs")`
-  and `tail-risk` follow.
+- **`garch_fit` searches `alpha` up to 0.95 and `beta` down to 0, and some existing results change.** The search used to
+  start on `alpha` 0.005 to 0.35 and `beta` 0.40 to 0.995 and could not pass `alpha` 0.41 or `beta` 0.30.
+  - A fit whose `alpha` was below 0.35 and `beta` above 0.40 is identical.
+  - Any other fit is replaced when the wider search finds a higher likelihood. These are very reactive series, series
+    with almost no volatility clusters, and now and then an ordinary clustered series on which the old search got stuck
+    at `beta` 0.30 (for example 0.30 / 0.30 becomes 0.11 / 0.84).
+  - `fhs_var`, `rolling_var("fhs")` and `tail-risk` follow, and the change can be large: up to about 26 % of the VaR in
+    either direction on simulated series. In 10,000 rolling VaR days of 8 persistent series (250-day window), 6 % of the
+    days changed and 0.4 % moved by more than 5 %.
 
 ### Fixed
 

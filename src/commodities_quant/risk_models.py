@@ -152,11 +152,13 @@ def _narrow_search(e2: np.ndarray, v: float) -> tuple[float, float, float, bool]
     """Zooming grid over the usual range (``alpha`` up to about 0.4, ``beta`` from about 0.3), normal likelihood.
 
     Returns:
-        ``(alpha, beta, nll, inside)``; ``inside`` is False when the best point of some pass lay on the edge of its
-        grid, that is, when the range may have cut the search short.
+        ``(alpha, beta, nll, cut)``; ``cut`` is True when the range may have cut the search short: the best point of
+        some pass lay on the edge of its grid and the answer is outside the first grid (``alpha >= 0.35`` or
+        ``beta <= 0.40``).
     """
-    a_lo, a_hi, b_lo, b_hi = 0.005, 0.35, 0.40, 0.995
-    alpha, beta, nll, inside = math.nan, math.nan, math.inf, True
+    a_max, b_min = 0.35, 0.40
+    a_lo, a_hi, b_lo, b_hi = 0.005, a_max, b_min, 0.995
+    alpha, beta, nll, on_edge = math.nan, math.nan, math.inf, False
     for _ in range(6):
         ax, bx = np.linspace(a_lo, a_hi, 17), np.linspace(b_lo, b_hi, 17)
         aa, bb = (g.ravel() for g in np.meshgrid(ax, bx, indexing="ij"))
@@ -165,11 +167,11 @@ def _narrow_search(e2: np.ndarray, v: float) -> tuple[float, float, float, bool]
         values = _nll(e2, v, aa, bb)
         i = int(np.argmin(values))
         alpha, beta, nll = float(aa[i]), float(bb[i]), float(values[i])
-        inside = inside and ax[0] < alpha < ax[-1] and bx[0] < beta < bx[-1]
+        on_edge = on_edge or alpha in {ax[0], ax[-1]} or beta in {bx[0], bx[-1]}
         da, db = (a_hi - a_lo) / 8.0, (b_hi - b_lo) / 8.0
         a_lo, a_hi = max(alpha - da, 1e-4), alpha + da
         b_lo, b_hi = max(beta - db, 1e-4), min(beta + db, 0.9998)
-    return alpha, beta, nll, inside
+    return alpha, beta, nll, on_edge and (alpha >= a_max or beta <= b_min)
 
 
 def _wide_search(e2: np.ndarray, v: float, student: bool) -> tuple[float, float, float, float]:
@@ -177,38 +179,63 @@ def _wide_search(e2: np.ndarray, v: float, student: bool) -> tuple[float, float,
 
     The first grid is dense where the likelihood is narrow: small ``alpha`` and persistence near 1. Then a box around
     the best point shrinks, but only while that point is inside it: a best point on an edge moves the box instead, so
-    the search can follow a slanted ridge.
+    the search can follow a slanted ridge. The t likelihood can have two hills, and the lower one can win on the first
+    grid: when that grid has a second local minimum, it is refined too and the better result is kept.
     """
 
-    def evaluate(a: np.ndarray, b: np.ndarray, log_nu: np.ndarray) -> tuple[np.ndarray, float]:
+    def evaluate(a: np.ndarray, b: np.ndarray, log_nu: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Best ``log_nu`` of every ``(alpha, beta)`` pair and its value."""
         values = _nll_t(e2, v, a, b, 2.0 + np.exp(log_nu)) if student else _nll(e2, v, a, b)[None, :]
-        k, i = np.unravel_index(int(np.argmin(values)), values.shape)
-        return np.array([a[i], b[i], log_nu[k]]), float(values[k, i])
+        return log_nu[np.argmin(values, axis=0)], values.min(axis=0)
 
     lower = np.array([1e-4, 0.0, math.log(_NU_MIN - 2.0)])
     upper = np.array([_ALPHA_MAX, 0.9998, math.log(_NU_MAX - 2.0)])
+
+    def refine(best: np.ndarray, nll: float) -> tuple[np.ndarray, float]:
+        half = 0.5 * best[0] + 0.005
+        width = np.array([half, max(half, 0.4 * (1.0 - best[0] - best[1])), np.ptp(log_nu) / 8.0])
+        for _ in range(60):
+            if max(width[0], width[1]) <= 8e-5:
+                break
+            lo, hi = np.maximum(best - width, lower), np.minimum(best + width, upper)
+            axes = [np.linspace(lo[i], hi[i], 9) for i in range(2)]
+            aa, bb = (g.ravel() for g in np.meshgrid(*axes, indexing="ij"))
+            keep = aa + bb <= _PERSISTENCE_MAX
+            aa, bb = aa[keep], bb[keep]
+            nus, values = evaluate(aa, bb, np.linspace(lo[2], hi[2], 9) if student else log_nu)
+            i = int(np.argmin(values))
+            if values[i] < nll:
+                point = np.array([aa[i], bb[i], nus[i]])
+                on_edge = ((point <= lo) & (lo > lower)) | ((point >= hi) & (hi < upper))
+                best, nll = point, float(values[i])
+                if (on_edge & (width > 0.0)).any():  # `nu` has no width for the normal
+                    continue
+            width /= 2.5
+        return best, nll
+
     log_nu = np.linspace(lower[2], upper[2], 9 if student else 1)
     alphas = np.minimum(np.geomspace(0.004, _ALPHA_MAX, 14), _ALPHA_MAX)
-    aa, gap = (g.ravel() for g in np.meshgrid(alphas, np.r_[np.geomspace(1e-3, 0.6, 11), 0.8, 0.95], indexing="ij"))
-    bb = 1.0 - gap - aa
-    best, nll = evaluate(np.r_[aa[bb >= 0.0], alphas], np.r_[bb[bb >= 0.0], np.zeros(alphas.size)], log_nu)
-    half = 0.5 * best[0] + 0.005
-    width = np.array([half, max(half, 0.4 * (1.0 - best[0] - best[1])), np.ptp(log_nu) / 8.0])
-    for _ in range(60):
-        if max(width[0], width[1]) <= 8e-5:
-            break
-        lo, hi = np.maximum(best - width, lower), np.minimum(best + width, upper)
-        axes = [np.linspace(lo[i], hi[i], 9) for i in range(2)]
-        aa, bb = (g.ravel() for g in np.meshgrid(*axes, indexing="ij"))
-        keep = aa + bb <= _PERSISTENCE_MAX
-        point, value = evaluate(aa[keep], bb[keep], np.linspace(lo[2], hi[2], 9) if student else log_nu)
-        if value < nll:
-            on_edge = ((point <= lo) & (lo > lower)) | ((point >= hi) & (hi < upper))
-            best, nll = point, value
-            if (on_edge & (width > 0.0)).any():  # `nu` has no width for the normal
-                continue
-        width /= 2.5
+    gaps = np.r_[np.geomspace(1e-3, 0.6, 11), 0.8, 0.95, 1.0]  # 1 - alpha - beta; the last column is beta = 0
+    aa, bb = np.meshgrid(alphas, 1.0 - gaps, indexing="ij")
+    bb = np.maximum(bb - aa, 0.0)
+    nus, values = (g.reshape(aa.shape) for g in evaluate(aa.ravel(), bb.ravel(), log_nu))
+    starts = [np.unravel_index(int(np.argmin(values)), values.shape)]
+    if student:
+        starts += _local_minima(values)[1:2]
+    best, nll = min((refine(np.array([aa[k], bb[k], nus[k]]), float(values[k])) for k in starts), key=lambda x: x[1])
     return float(best[0]), float(best[1]), 2.0 + math.exp(best[2]) if student else math.nan, nll
+
+
+def _local_minima(values: np.ndarray) -> list[tuple[int, ...]]:
+    """Cells of a 2-D grid lower than their eight neighbours, lowest first (a run of equal cells counts once)."""
+    padded = np.pad(values, 1, constant_values=np.inf)
+    rows, cols = values.shape
+    low = np.ones(values.shape, dtype=bool)
+    for i, j in ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)):
+        near = padded[1 + i : 1 + i + rows, 1 + j : 1 + j + cols]
+        low &= values < near if (i, j) < (0, 0) else values <= near
+    cells = [(int(i), int(j)) for i, j in np.argwhere(low)]
+    return sorted(cells, key=lambda k: values[k])
 
 
 def garch_fit(returns: Any, dist: str = "normal") -> GarchFit:
@@ -219,10 +246,12 @@ def garch_fit(returns: Any, dist: str = "normal") -> GarchFit:
     parameters are found by a grid evaluated in one vectorised pass over the data, then refined around the best point;
     the result is deterministic.
 
-    ``normal`` first searches ``alpha`` up to about 0.4 and ``beta`` from about 0.3. An optimum inside that range is
-    returned. When the range cuts the search short, and always for ``t``, ``alpha`` goes up to 0.95 and ``beta`` down
-    to 0. Variance targeting ties the fit to the sample variance: with ``alpha`` near 0.6 and fat tails that variance
-    converges slowly, and ``alpha`` is known to about 0.1 even with 8,000 returns.
+    ``normal`` first searches from a grid with ``alpha`` up to 0.35 and ``beta`` from 0.40, and an answer inside that
+    grid is returned. When the answer is outside and the search was cut short, and always for ``t``, ``alpha`` goes up
+    to 0.95 and ``beta`` down to 0. No grid search is certain to find the highest of several hills of the likelihood: on
+    short or nearly unclustered series the answer can be a local maximum with almost the same likelihood. Variance
+    targeting ties the fit to the sample variance: with ``alpha`` near 0.6 and fat tails that variance converges slowly,
+    and ``alpha`` is known to about 0.1 even with 8,000 returns.
 
     Args:
         returns: Daily returns (NaN dropped).
@@ -243,8 +272,8 @@ def garch_fit(returns: Any, dist: str = "normal") -> GarchFit:
         alpha, beta, nu, _ = _wide_search(e2, v, student=True)
     else:
         nu = math.nan
-        alpha, beta, nll, inside = _narrow_search(e2, v)
-        if not inside:
+        alpha, beta, nll, cut = _narrow_search(e2, v)
+        if cut:
             wide = _wide_search(e2, v, student=False)
             if wide[3] < nll - 2e-6:  # better by more than 1e-6 in log-likelihood
                 alpha, beta = wide[:2]
