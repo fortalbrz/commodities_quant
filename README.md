@@ -62,6 +62,7 @@ Walkthroughs (all run offline on the shipped seed data; `make nb-NN` rebuilds on
  - [16 - data infrastructure](notebooks/16_infrastructure.ipynb): revised fundamentals read point in time (vintages, look-ahead gap, revision bias) and a survivorship-aware universe (who was tradable when, what survivors-only hides) (`make nb-16`)
  - [17 - public data](notebooks/17_public_data.ipynb): CFTC positioning with its real release dates, what a government shutdown does to the signal, both signs in the backtest, rain in the Brazilian soybean belt, El Nino when it was known, oil and gas stocks against the season (`make nb-17`)
  - [18 - regimes and machine learning](notebooks/18_regimes_and_ml.ipynb): the hidden Markov model, the CUSUM and the walk-forward ridge through the services, in and out of sample (`make nb-18`)
+ - [19 - paper account](notebooks/19_paper.ipynb): the account next to its backtest, what the fills and costs take, the limits and what the drawdown stop does not do (`make nb-19`)
 
  
 ## What's new
@@ -134,7 +135,7 @@ Both read files you bring: nothing is downloaded.
 
 ![Survivorship bias](docs/img/infra_survivorship_bias.png)
 
-Not in the package by design: paid data providers, a paper / live order layer, longer seed data. See
+Not in the package by design: real orders and a broker connection. See
 [future features](docs/future_features.md) for what is still open.
 
 ## Gallery
@@ -230,6 +231,8 @@ commodities-quant backtest trend ZS ZM CL     # also: skewness, idio_vol (Carver
 commodities-quant fetch-data cot              # CFTC positioning since 2006, kept point in time (free, no key)
 commodities-quant fetch-data weather          # daily temperature and rain of the crop and heating regions (NASA POWER; also: enso)
 commodities-quant weather br_soy              # rain, degree days and their anomaly against the ten years before
+commodities-quant paper init beans momentum ZS --lookback 126 --start 2025-01-02  # a paper account: whole contracts, limits, costs
+commodities-quant paper run beans             # add the new stored days; then `paper orders beans`, `paper status beans`
 commodities-quant parameters backtest         # parameters in force; change them in config.toml, [parameters.backtest]
 commodities-quant keys                        # which API keys are set, and where to get them
 commodities-quant fetch ZS --provider databento --start 2010-06-07 --dry-run  # price of the PAID settlement history

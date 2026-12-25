@@ -82,7 +82,7 @@ def test_load_parameters_does_not_change_the_defaults() -> None:
 
 #: Arguments with a default that are not parameters: the question itself, data handed in, or the configured device.
 _NOT_PARAMETERS = {"start", "end", "frame", "client", "today", "provider", "dry_run", "as_of", "weights", "device", "date",
-                   "backfilled", "when", "columns", "roots", "lookback", "settings"}  # fmt: skip
+                   "backfilled", "when", "columns", "roots", "lookback", "settings", "options"}  # fmt: skip
 
 
 def _services() -> dict[str, tuple[str, Callable[..., Any]]]:

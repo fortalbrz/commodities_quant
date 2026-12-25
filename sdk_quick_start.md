@@ -28,7 +28,7 @@ How to read it:
 6. [Is it more than luck? Validation](#6-is-it-more-than-luck-validation)
 7. [Commodity factors, regimes, machine learning and exogenous data](#7-commodity-factors-regimes-machine-learning-and-exogenous-data)
 8. [Portfolio construction](#8-portfolio-construction)
-9. [Execution realism](#9-execution-realism)
+9. [Execution realism and paper accounts](#9-execution-realism-and-paper-accounts)
 10. [Options: Black-76, surfaces and beyond](#10-options-black-76-surfaces-and-beyond)
 11. [Risk: VaR, ES and the tails](#11-risk-var-es-and-the-tails)
 12. [Relationships: lead-lag, unit roots, cointegration](#12-relationships-lead-lag-unit-roots-cointegration)
@@ -421,7 +421,7 @@ print(f"book-level sizing: Sharpe {run.stats.sharpe:.2f}, turnover {run.stats.tu
 
 *A band costs a little signal and saves a lot of trading: the net Sharpe rises.*
 
-## 9. Execution realism
+## 9. Execution realism and paper accounts
 
 **Context.** A flat 2 bp cost flatters fast signals and illiquid contracts. Execution realism lets the cost follow
 liquidity, spreads a roll over several days, treats limit-locked days as untradable and converts a contract quoted in
@@ -478,6 +478,47 @@ print(f"through the service (roll spread over 3 days, slippage 0.02 sigma): net 
 ![Spreading the roll](docs/img/execution_roll_spreading.png)
 
 *The roll is dear on the thinnest day: spreading it, and trading it as a spread, cuts the cost.*
+
+### A paper account
+
+**Context.** A backtest says whether an idea was good. A paper account says what to hold tonight: whole contracts, orders
+filled at the next settlement, costs, limits and a drawdown stop. No order leaves the computer.
+
+**Theory.** With equity $E_t$, target weight $w_{i,t}$, price $P_{i,t}$ and US\$ per point $m_i$, the target is
+$q_{i,t} = \mathrm{round}(w_{i,t} E_t / (P_{i,t} m_i))$ contracts, cut so that $|q_i P_i m_i| \le 0.4\,E$ for each product
+and $\sum_i |q_i P_i m_i| \le 2E$. The order $q_{i,t} - q_{i,t-1}$ is filled at the settlement of $t+1$. Once
+$E_t \le 0.8 \max_{s \le t} E_s$, orders can only make positions smaller. All these numbers are in `[parameters.paper]`.
+
+```python
+import datetime as dt
+import shutil
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+
+folder = Path(tempfile.mkdtemp())  # normally data/paper/<account>/, ignored by git
+store = replace(settings, data_dir=folder)
+store.history_path("ZS").parent.mkdir(parents=True)
+shutil.copy(settings.history_path("ZS"), store.history_path("ZS"))
+
+services.paper_init(store, "beans", "momentum", ["ZS"], start=dt.date(2025, 1, 2), options={"lookback": 126})
+added = services.paper_run(store, "beans")  # every stored day the account has not seen; again: nothing
+status = services.paper_status(store, "beans")
+print(added.days, "days to", status.account.through, "| equity", round(status.account.state.equity))
+print(status.ledgers["fills"].tail(3))
+print([(o.contract, o.quantity) for o in status.account.state.orders])  # to do in the next session
+shutil.rmtree(folder)
+```
+
+An account freezes its signal, its parameters and the facts of its products (contract size, unit, expiry and roll
+rules) when it is opened: a later change of `config.toml` does not touch it. The limits hold for what is decided; prices
+can take the book past them until the next decision. Fetch every root often enough: a position in a contract that
+expired without prices is closed at the last one known, with a warning. **The stop is not a floor**: it forbids new risk, it does not sell what the signal still wants to hold. In
+notebook 19 it changes the largest fall by less than one point.
+
+![What frictions take](docs/img/paper_frictions.png)
+
+*Filling a day later spreads the result without a direction; the costs are certain (synthetic, seeded; notebook 19).*
 
 ## 10. Options: Black-76, surfaces and beyond
 
@@ -840,6 +881,7 @@ Every service has a command; most have a route. The CLI prints boxed tables on a
 | `seasonal` | `seasonal` | GET `/v1/seasonal/{target}` |
 | `backtest_run` | `backtest` | POST `/v1/backtest` |
 | `regime_run`, `ml_run` | `regime`, `ml` | POST `/v1/regime`, `/v1/ml` |
+| `paper_init`, `paper_run`, `paper_status`, `paper_resume` | `paper init`, `run`, `status`, `orders`, `resume` | (none: it writes state) |
 | `sweep_run` | `sweep` | POST `/v1/sweep` |
 | `validate_run` | `validate` | POST `/v1/validate` |
 | `quotes_with_vols`, `surface_from_quotes` | `iv` | POST `/v1/options/iv`, `/v1/options/surface` |

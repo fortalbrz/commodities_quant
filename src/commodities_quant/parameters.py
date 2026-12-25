@@ -46,8 +46,18 @@ def builtin_parameters() -> Parameters:
     return MappingProxyType({name: MappingProxyType(keys) for name, keys in tomllib.loads(text).items()})
 
 
-def _checked(value: Any, default: Any, where: str, whole: bool = False) -> Any:
-    """``value`` if its type fits ``default``: a ``"none"`` default also takes a number, and an integer is a float."""
+def checked(value: Any, default: Any, where: str, whole: bool = False) -> Any:
+    """``value`` if its type fits ``default``: a ``"none"`` default also takes a number, and an integer is a float.
+
+    Args:
+        value: Given.
+        default: What it replaces.
+        where: Name for the message.
+        whole: With a ``"none"`` default, take integers only.
+
+    Returns:
+        The value (``ConfigError`` when it does not fit).
+    """
     number = isinstance(value, int | float) and not isinstance(value, bool)
     if number and not math.isfinite(value):
         raise ConfigError(f"{where} must be a finite number, got {value!r}")
@@ -83,7 +93,7 @@ def load_parameters(given: Mapping[str, Mapping[str, Any]]) -> Parameters:
         for key, value in keys.items():
             if key not in out[name]:
                 raise ConfigError(f"unknown key parameters.{name}.{key} (known: {', '.join(out[name])})")
-            out[name][key] = _checked(value, out[name][key], f"parameters.{name}.{key}", key in _WHOLE)
+            out[name][key] = checked(value, out[name][key], f"parameters.{name}.{key}", key in _WHOLE)
     return MappingProxyType({name: MappingProxyType(keys) for name, keys in out.items()})
 
 
