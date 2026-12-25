@@ -10,7 +10,7 @@ import pytest
 
 from commodities_quant import array_module, gpu_available, to_numpy
 from commodities_quant.backend import is_device_array
-from commodities_quant.special import erfc, norm_cdf, norm_pdf, norm_ppf
+from commodities_quant.special import erfc, norm_cdf, norm_pdf, norm_ppf, student_t_pdf, student_t_ppf, student_t_sf
 
 EDGES = [0.0, 1.5, -1.5, 1.5 + 1e-12, 1.5 - 1e-12, -1.5 - 1e-12, -1.5 + 1e-12, 30.0, -30.0]
 X = np.concatenate([np.linspace(-38, 38, 10_001), EDGES])
@@ -56,3 +56,36 @@ def test_is_device_array() -> None:
     assert not is_device_array(1.0)
     if gpu_available():
         assert is_device_array(array_module("gpu").zeros(2))
+
+
+def test_student_t_quantiles_match_the_printed_tables() -> None:
+    # Two-sided 5 % and one-sided 1 % critical values of the usual t tables.
+    for p, nu, want in (
+        (0.975, 1, 12.7062),
+        (0.975, 5, 2.5706),
+        (0.99, 5, 3.3649),
+        (0.99, 30, 2.4573),
+        (0.95, 10, 1.8125),
+    ):
+        assert student_t_ppf(p, nu) == pytest.approx(want, abs=1e-4)
+        assert student_t_ppf(1 - p, nu) == pytest.approx(-want, abs=1e-4)
+    assert student_t_ppf(0.5, 4) == 0.0
+    assert student_t_ppf(0.75, 1) == pytest.approx(1.0)  # Cauchy: tan(pi / 4)
+    assert student_t_sf(0.0, 3) == pytest.approx(0.5)
+    for bad in (0.0, 1.0, -1.0, math.nan):
+        assert math.isnan(student_t_ppf(bad, 5))
+
+
+def test_student_t_matches_scipy_and_the_normal_limit() -> None:
+    for nu in (2.1, 3.7, 5.0, 40.0, 100.0):
+        for p in (1e-6, 0.001, 0.01, 0.3, 0.6, 0.99, 0.9999):
+            x = student_t_ppf(p, nu)
+            assert student_t_sf(-x, nu) == pytest.approx(p, rel=1e-10)  # round trip on the lower tail
+    assert student_t_ppf(0.99, 1e6) == pytest.approx(float(norm_ppf(0.99, np)), abs=1e-4)
+    t = pytest.importorskip("scipy.stats").t
+    for nu in (0.8, 2.1, 5.0, 33.3, 100.0):
+        for p in (1e-6, 0.01, 0.4, 0.95, 0.9999):
+            assert student_t_ppf(p, nu) == pytest.approx(float(t.ppf(p, nu)), rel=1e-9)
+        for x in (-7.0, -0.3, 0.2, 2.0, 60.0):
+            assert student_t_sf(x, nu) == pytest.approx(float(t.sf(x, nu)), rel=1e-11)
+            assert student_t_pdf(x, nu) == pytest.approx(float(t.pdf(x, nu)), rel=1e-11)

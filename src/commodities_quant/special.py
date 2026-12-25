@@ -1,10 +1,10 @@
-"""Normal distribution special functions on ``xp`` (NumPy or CuPy), without SciPy.
+"""Normal (on ``xp``, NumPy or CuPy) and Student-t (scalar) distribution functions, without SciPy.
 
 ``erfc`` is the algorithm CPython's ``math`` module used before it delegated to libm: a power series for
 ``|x| < 1.5`` and a continued fraction for ``1.5 <= |x| < 30``. Both branches are evaluated on clipped arguments and
 selected with ``xp.where``, so the same code runs on the CPU and the GPU without warnings. Accuracy against
 ``math.erfc``: absolute <= 1e-15, relative <= 1e-13 (tests). ``norm_ppf`` is Acklam's rational approximation
-refined by one Halley step.
+refined by one Halley step. The Student-t functions take Python floats: they are needed once per fitted model.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ from __future__ import annotations
 import math
 from types import ModuleType
 from typing import Any
+
+import numpy as np
 
 _SQRT_PI = math.sqrt(math.pi)
 _SQRT_2 = math.sqrt(2.0)
@@ -132,3 +134,80 @@ def norm_ppf(p: Any, xp: ModuleType) -> Any:
     u = e * _SQRT_2PI * xp.exp(0.5 * x * x)
     x -= u / (1.0 + 0.5 * x * u)
     return xp.where(ok, x, xp.nan)
+
+
+def _incomplete_beta(a: float, b: float, x: float, y: float) -> float:
+    """Regularised incomplete beta ``I_x(a, b)`` with ``y = 1 - x`` (continued fraction, modified Lentz)."""
+    if x <= 0.0 or y <= 0.0:
+        return 0.0 if x <= 0.0 else 1.0
+    if x > (a + 1.0) / (a + b + 2.0):  # the fraction converges fast on the other side
+        return 1.0 - _incomplete_beta(b, a, y, x)
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(y)) / a
+    tiny = 1e-300
+    c, d = 1.0, 1.0 / (1.0 - (a + b) * x / (a + 1.0) or tiny)
+    out = d
+    for m in range(1, 1000):
+        for num in (
+            m * (b - m) * x / ((a + 2 * m - 1.0) * (a + 2 * m)),
+            -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1.0)),
+        ):
+            d = 1.0 / (1.0 + num * d or tiny)
+            c = 1.0 + num / c or tiny
+            out *= c * d
+        if abs(c * d - 1.0) < 1e-15:
+            break
+    return front * out
+
+
+def student_t_pdf(x: float, nu: float) -> float:
+    """Density of the standard Student-t (variance ``nu / (nu - 2)``, not 1).
+
+    Args:
+        x: Point.
+        nu: Degrees of freedom (> 0).
+
+    Returns:
+        The density.
+    """
+    log_c = math.lgamma((nu + 1.0) / 2.0) - math.lgamma(nu / 2.0) - 0.5 * math.log(nu * math.pi)
+    return math.exp(log_c - (nu + 1.0) / 2.0 * math.log1p(x * x / nu))
+
+
+def student_t_sf(x: float, nu: float) -> float:
+    """Upper tail probability ``P(T > x)`` of the standard Student-t.
+
+    Args:
+        x: Point.
+        nu: Degrees of freedom (> 0).
+
+    Returns:
+        The probability, accurate to about 1e-12 relative in the tail.
+    """
+    den = nu + x * x
+    tail = 0.5 * _incomplete_beta(nu / 2.0, 0.5, nu / den, x * x / den)
+    return tail if x >= 0.0 else 1.0 - tail
+
+
+def student_t_ppf(p: float, nu: float) -> float:
+    """Quantile of the standard Student-t (inverse CDF).
+
+    Newton's method on the tail probability, started at the normal quantile. That point is always nearer to 0 than the
+    answer and the tail is convex there, so every step moves towards the root without passing it.
+
+    Args:
+        p: Probability.
+        nu: Degrees of freedom (> 0).
+
+    Returns:
+        The quantile; NaN outside the open interval (0, 1).
+    """
+    if not 0.0 < p < 1.0:
+        return math.nan
+    tail = min(p, 1.0 - p)
+    x = abs(float(norm_ppf(tail, np)))
+    for _ in range(500):
+        step = (student_t_sf(x, nu) - tail) / student_t_pdf(x, nu)
+        x += step
+        if abs(step) <= 1e-14 * (1.0 + x):
+            break
+    return x if p > 0.5 else -x
