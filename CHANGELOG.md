@@ -15,8 +15,8 @@ All notable changes to this project are documented here. The format follows
 - **Paper accounts** (`commodities-quant paper init | run | status | orders | resume`, `services.paper_init`, `paper_run`,
   `paper_status`, `paper_account`, `paper_resume`, engine `commodities_quant.paper`): follow a backtest signal day by day with
   whole contracts, next-day fills, costs, a limit per product and for the book, and a drawdown stop. Limits and capital in
-  `[parameters.paper]`. State in `data/paper/<account>/`, ignored by git. No broker and no real order. Without frictions the
-  daily returns equal `backtest` within 1e-9. Notebook `19_paper.ipynb` (`make nb-19`).
+  `[parameters.paper]`. State in `data/paper/<account>/`, ignored by git. No broker and no real order. Without frictions, and
+  when all roots trade on the same days, the daily returns equal `backtest` within 1e-9. Notebook `19_paper.ipynb` (`make nb-19`).
 - **`contract_size`** in `instruments.toml`, from the exchanges' product pages; `services.signal_positions` gives a signal's
   target positions before limits and costs.
 - **Every parameter in `config.toml`**: tables `[parameters.<section>]` override the package's `parameters.toml` for the SDK,

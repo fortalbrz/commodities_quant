@@ -5,7 +5,8 @@ the ledgers of those days. One day ``t``:
 
 1. positions are marked at the settlement of ``t``;
 2. the drawdown is checked; past the limit the account is *halted*: from then on orders only reduce positions;
-3. the orders decided the session before are filled at the settlement of ``t``, with cost and slippage;
+3. the orders decided the session before are filled at the settlement of ``t``, with cost and slippage; one that cannot
+   be filled (closed market, no price, price limit) waits, and is decided again on the next day with a price;
 4. targets are decided from the signal of ``t`` and the equity of ``t``, rounded to contracts and cut to the limits;
 5. what separates positions from targets, rolls included, becomes the orders of the next session.
 
@@ -16,6 +17,7 @@ With ``fill="close"`` the orders of step 5 are filled at once at the settlement 
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -24,6 +26,8 @@ import numpy as np
 import pandas as pd
 
 from commodities_quant.errors import ConfigError
+
+logger = logging.getLogger(__name__)
 
 #: When an order is filled: at the settlement of the next session, or of the day that decided it.
 FILLS = ("next", "close")
@@ -117,11 +121,14 @@ class Market:
         prices: Date x contract settlements (NaN: none).
         held: Contract to hold after the close of each of those dates.
         multiplier: US$ per contract of one point of price.
+        expiry: Contract -> last trading day. A position left in an expired contract without prices is closed at its
+            last mark.
     """
 
     prices: pd.DataFrame
     held: Sequence[str]
     multiplier: float
+    expiry: Mapping[str, pd.Timestamp] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -177,6 +184,19 @@ class _Session:
         self.equity += pnl
         self.check_stop()
         return pnl
+
+    def close_expired(self) -> None:
+        """Close what is left in expired contracts that have no price any more, at the last mark and without cost."""
+        for (root, contract), p in list(self.positions.items()):
+            expiry = self.markets[root].expiry.get(contract)
+            if expiry is None or expiry >= self.day or self.price(root, contract) is not None:
+                continue
+            logger.warning(
+                "paper: %s expired on %s and has no price since; closed at its mark %g", contract, expiry.date(), p.mark
+            )
+            del self.positions[root, contract]
+            self.orders = [o for o in self.orders if (o.root, o.contract) != (root, contract)]
+            self.fills.append((self.day, self.day, root, contract, -p.quantity, p.mark, 0.0))
 
     def check_stop(self) -> None:
         self.peak = max(self.peak, self.equity)
@@ -238,37 +258,45 @@ class _Session:
         p = self.positions.get((order.root, order.contract))
         return p.quantity if p is not None else 0.0
 
-    def decide(self, weights: Mapping[str, float], locked: frozenset[str]) -> None:
+    def last_price(self, root: str, contract: str) -> float:
+        """Latest settlement up to today (0 without one)."""
+        prices = self.markets[root].prices
+        known = prices.loc[: self.day, contract].dropna() if contract in prices else prices.iloc[:0, 0]
+        return float(known.iloc[-1]) if len(known) else 0.0
+
+    def taken(self, root: str) -> float:
+        """Notional of a root that is not decided today: its position or what its orders make of it, the larger."""
+        now = {c: p.quantity for (r, c), p in self.positions.items() if r == root}
+        then = dict(now)
+        for o in self.orders:
+            if o.root == root:
+                then[o.contract] = then.get(o.contract, 0.0) + o.quantity
+        price = {c: abs(self.last_price(root, c)) * self.markets[root].multiplier for c in then}
+        return max(sum(abs(q) * price[c] for c, q in side.items()) for side in (now, then))
+
+    def decide(self, weights: Mapping[str, float]) -> None:
         """New orders for every root that can be sized today; the waiting orders of the others stay."""
         sizes: dict[str, float] = {}
         value: dict[str, float] = {}
         for root in self.markets:
-            if self.quotes[root] is None or root in locked:
-                continue
-            price = self.price(root, self.held(root))
-            if price is None or price <= 0:
-                continue  # no size can be computed: the position stays as it is
+            price = self.price(root, self.held(root)) if self.quotes[root] is not None else None
             weight = weights.get(root, math.nan)
-            value[root] = price * self.markets[root].multiplier
-            raw = weight * self.equity / value[root] if math.isfinite(weight) and self.equity > 0 else 0.0
-            sizes[root] = raw if self.rules.fractional else float(np.round(raw))
-        fixed = sum(
-            abs(p.quantity * p.mark) * self.markets[r].multiplier
-            for (r, _), p in self.positions.items()
-            if r not in sizes
-        )
-        sizes = self.limited(sizes, value, fixed)
-        fresh = []
-        for root, size in sizes.items():
-            target = _smaller(size, self.quantity(root)) if self.halted else size
-            fresh.extend(self.way(root, target))
+            flat = self.equity <= 0 or not math.isfinite(weight) or weight == 0
+            if price is None or (price <= 0 and not flat):
+                continue  # no size can be computed: the position stays as it is
+            value[root] = abs(price) * self.markets[root].multiplier
+            raw = 0.0 if flat else weight * self.equity / value[root]
+            size = raw if self.rules.fractional else float(np.round(raw))
+            sizes[root] = _smaller(size, self.quantity(root)) if self.halted else size
+        sizes = self.limited(sizes, value, sum(self.taken(r) for r in self.markets if r not in sizes))
+        fresh = [order for root, size in sizes.items() for order in self.way(root, size)]
         self.orders = [o for o in self.orders if o.root not in sizes] + fresh
 
     def limited(self, sizes: dict[str, float], value: dict[str, float], fixed: float) -> dict[str, float]:
         """Sizes cut to the product limit and then, together, to what the gross limit leaves."""
         equity = max(self.equity, 0.0)
         whole = (lambda q: q) if self.rules.fractional else math.trunc
-        cap = {r: self.rules.max_product * equity / value[r] for r in sizes}
+        cap = {r: self.rules.max_product * equity / value[r] if q else 0.0 for r, q in sizes.items()}
         out = {r: float(whole(max(-cap[r], min(cap[r], q)))) for r, q in sizes.items()}
         gross = sum(abs(q) * value[r] for r, q in out.items())
         room = max(self.rules.max_gross * equity - fixed, 0.0)
@@ -310,7 +338,8 @@ def simulate(
         days: Dates in order, none simulated before.
         markets: Root -> prices.
         targets: Date x root target weights decided at each close (notional as a fraction of equity; NaN = flat).
-        rules: Money and limits.
+        rules: Money and limits. They hold for what is decided; prices, and a sale that has to wait while a purchase is
+            filled, can take the book past them until the next decision.
         locked: Date x root, True on days when a daily price limit stops trading: orders wait.
 
     Returns:
@@ -331,8 +360,10 @@ def simulate(
             {r: float(v) for r, v in zip(names, targets.loc[day].to_numpy(dtype=float), strict=True)} if known else {}
         )
         pnl = s.mark()
-        s.fill(shut)
-        s.decide(weights, shut)
+        s.close_expired()
+        if rules.fill == "next":
+            s.fill(shut)
+        s.decide(weights)
         orders.extend((o.decided, o.root, o.contract, o.quantity) for o in s.orders if o.decided == day)
         if rules.fill == "close":
             s.fill(shut)

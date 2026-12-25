@@ -35,3 +35,10 @@ order.
 - [x] 2. Accounts on disk, parameters.
 - [x] 3. Commands `paper init|run|status|orders|resume`.
 - [x] 4. Notebook 19, documents.
+
+## Review
+
+An independent review reproduced ten defects; each has a test. The main ones: waiting orders did not count in the gross
+limit; a position whose old contract lost its prices was stuck; the automatic window of `ml` and the facts of the products
+followed the configuration after the start; a damaged ledger was overwritten. A root on a price-limit day is now decided
+again every day, so an order that waited follows the newest signal.

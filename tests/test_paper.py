@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -10,7 +11,7 @@ import pandas as pd
 import pytest
 
 from commodities_quant.errors import ConfigError
-from commodities_quant.paper import Market, PaperRules, PaperState, simulate
+from commodities_quant.paper import Market, PaperRules, PaperState, Position, simulate
 
 DAYS = pd.bdate_range("2026-03-02", periods=6)
 FREE = {"cost_bps": 0.0, "slip_bps": 0.0}
@@ -111,8 +112,53 @@ def test_a_roll_goes_on_after_the_stop() -> None:
 def test_orders_wait_on_limit_days() -> None:
     locked = pd.DataFrame({"AA": [False, True, True, False, False, False]}, index=DAYS)
     book = run({"AA": market([10.0] * 6)}, weights(), locked=locked)
-    assert book.fills[["decided", "base_date"]].iloc[0].tolist() == [DAYS[0], DAYS[3]]
+    assert book.fills[["decided", "base_date"]].iloc[0].tolist() == [DAYS[2], DAYS[3]]  # decided again every day
     assert len(book.fills) == 1
+
+
+def test_an_order_that_waited_follows_the_newest_signal() -> None:
+    locked = pd.DataFrame({"AA": [False, True, False, False, False, False]}, index=DAYS)
+    targets = weights()
+    targets.iloc[1:] = -0.2
+    book = run({"AA": market([10.0] * 6)}, targets, locked=locked)
+    assert book.fills[["base_date", "quantity"]].to_numpy().tolist() == [[DAYS[2], -20.0]]
+
+
+def test_waiting_orders_take_their_room_in_the_gross_limit() -> None:
+    roots = ("AA", "BB", "CC", "DD")
+    late = {r: market([10.0] * 5, f"{r}H26", days=DAYS.delete(1)) for r in roots[:2]}
+    targets = weights(1.0, roots)
+    targets.loc[DAYS[0], ["CC", "DD"]] = 0.0
+    book = run(
+        {**late, **{r: market([10.0] * 6, f"{r}H26") for r in roots[2:]}}, targets, max_product=1.0, max_gross=2.0
+    )
+    assert (book.equity["gross"] <= 2.0 * book.equity["equity"]).all()
+    assert book.equity["gross"].iloc[-1] == 200_000
+
+
+def test_an_expired_contract_without_prices_is_closed_at_its_last_mark(caplog) -> None:
+    prices = {"AAH26": [10.0, 10.0, 12.0, math.nan, math.nan, math.nan], "AAK26": [11.0] * 6}
+    paper = replace(market(prices, held=["AAH26"] * 2 + ["AAK26"] * 4), expiry={"AAH26": DAYS[3]})
+    book = run({"AA": paper}, weights(0.22))
+    closed = book.fills[(book.fills["contract"] == "AAH26") & (book.fills["quantity"] < 0)].iloc[0]
+    assert (closed.base_date, closed.price, closed.cost) == (DAYS[4], 12.0, 0.0)
+    assert set(book.positions.loc[book.positions["base_date"] == DAYS[4], "contract"]) == {"AAK26"}
+    assert "AAH26" in caplog.text
+
+
+def test_a_position_can_be_closed_at_a_negative_price() -> None:
+    targets = weights()
+    targets.iloc[2:] = 0.0
+    book = run({"AA": market([10.0, 10.0, -1.0, -5.0, -9.0, -9.0])}, targets, max_drawdown=1.0)
+    assert book.fills[["base_date", "quantity"]].iloc[-1].tolist() == [DAYS[3], -20.0]
+    assert not book.state.positions
+
+
+def test_after_the_stop_a_forbidden_purchase_takes_no_room() -> None:
+    held = PaperState(100_000.0, 200_000.0, True, {("BB", "BBH26"): Position("BBH26", 100.0, 10.0)})
+    markets = {r: market([10.0] * 6, f"{r}H26") for r in ("AA", "BB")}
+    book = run(markets, weights(1.0, ("AA", "BB")), state=held, max_product=1.0, max_gross=1.0)
+    assert book.fills.empty
 
 
 def test_a_closed_market_keeps_its_position_and_order() -> None:
@@ -188,3 +234,24 @@ def test_later_prices_do_not_change_earlier_rows() -> None:
 def test_bad_rules_are_refused(bad) -> None:
     with pytest.raises(ConfigError):
         PaperRules(**bad)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_positions_and_orders_together_stay_inside_the_gross_limit(seed) -> None:
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2026-03-02", periods=25)
+    roots = [f"R{i}" for i in range(7)]
+    markets = {}
+    for r in roots:
+        table = pd.DataFrame({f"{r}H26": 10.0, f"{r}K26": 10.0}, index=days[rng.random(25) > 0.2])
+        table = table.mask(rng.random(table.shape) < 0.05)
+        markets[r] = Market(table, [f"{r}H26" if d < days[12] else f"{r}K26" for d in table.index], 100.0)
+    locked = pd.DataFrame(rng.random((25, 7)) < 0.1, index=days, columns=roots)
+    targets = pd.DataFrame(rng.normal(0, 0.5, (25, 7)), index=days, columns=roots)
+    state = PaperState(1e6, 1e6)
+    for day in days:
+        state = run(markets, targets, [day], state=state, locked=locked).state
+        after = {key: p.quantity for key, p in state.positions.items()}
+        for o in state.orders:
+            after[o.root, o.contract] = after.get((o.root, o.contract), 0.0) + o.quantity
+        assert sum(abs(q) for q in after.values()) * 1000.0 <= 2.0 * state.equity

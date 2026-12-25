@@ -215,6 +215,71 @@ def test_a_damaged_account_is_one_clear_error(seeded) -> None:
         services.paper_status(seeded, "demo")
 
 
+def test_the_products_are_frozen_too(seeded) -> None:
+    for name in ("a", "b"):
+        opened(seeded, name)
+        services.paper_run(seeded, name, end=dt.date(2026, 11, 2))
+    assert seeded.source is not None
+    text = seeded.source.read_text(encoding="utf-8")
+    seeded.source.write_text(
+        text + "[instruments.ZS]\ncontract_size = 1000\nroll = { before_expiry = 9 }\n", encoding="utf-8"
+    )
+    changed = load_settings(seeded.source)
+    services.paper_run(seeded, "a")
+    services.paper_run(changed, "b")
+    assert services.paper_account(seeded, "a").state == services.paper_account(seeded, "b").state
+
+
+def test_the_automatic_window_of_ml_is_fixed_when_the_account_opens(seeded, monkeypatch) -> None:
+    monkeypatch.setattr(paper_services, "fit_window", lambda rows, rule: (rows, ""))
+    account = services.paper_init(seeded, "ml", "ml", ROOTS)
+    _, panel, _ = services.signal_positions(seeded, "momentum", ROOTS, **FAST)
+    assert panel is not None
+    assert account.parameters["lookback"]["ml"] == len(panel.pnl)
+
+
+def test_a_damaged_ledger_is_not_overwritten(seeded) -> None:
+    opened(seeded)
+    services.paper_run(seeded, "demo", end=dt.date(2026, 11, 2))
+    path = seeded.data_dir / "paper" / "demo" / "equity.parquet"
+    path.write_bytes(path.read_bytes()[:200])
+    damaged = path.read_bytes()
+    for call in (services.paper_run, services.paper_status):
+        with pytest.raises(ConfigError, match=r"equity\.parquet"):
+            call(seeded, "demo")
+    assert path.read_bytes() == damaged
+
+
+def test_options_that_are_none_or_of_another_type(seeded) -> None:
+    account = opened(seeded, options={**FAST, "target": None, "lookback": np.int64(20)})
+    assert account.parameters["backtest"]["target"] == 0.10
+    assert services.paper_account(seeded, "demo") == account
+    with pytest.raises(ConfigError, match="vol_window must be"):
+        opened(seeded, "x", options={"vol_window": "20"})
+
+
+def test_a_closed_market_is_not_a_missing_signal(seeded) -> None:
+    path = seeded.history_path("ZC")
+    whole = load_history(path)
+    assert save_history(whole[whole["base_date"] != "2026-11-26"], path)
+    opened(seeded)
+    assert services.paper_run(seeded, "demo", end=dt.date(2026, 11, 26)).silent == ()
+
+
+def test_days_without_a_price_are_shown(seeded) -> None:
+    path = seeded.history_path("ZS")
+    whole = load_history(path)
+    assert save_history(whole[(whole["contract"] != "ZSX26") | (whole["base_date"] < "2026-10-26")], path)
+    opened(seeded, options={**FAST, "flip": False})
+    run = services.paper_run(seeded, "demo")
+    assert run.missing > 0
+    contracts = services.paper_status(seeded, "demo").ledgers["positions"].query("root == 'ZS'")
+    assert contracts["contract"].iloc[-1] != "ZSX26"  # closed at the expiry
+    opened(seeded, "shown")
+    assert "without a price" in _cli(seeded, "run", "shown").output
+    assert "without a price" in _cli(seeded, "status", "shown").output
+
+
 # --- commands ---------------------------------------------------------------------------------------------------------
 
 

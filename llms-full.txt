@@ -593,16 +593,17 @@ services.signal_positions(settings, signal, assets, lookback=None, skip=21, targ
   close, before limits and costs (backtest_run and paper accounts use it)
 services.paper_init(settings, account, signal, roots, start=None, options=None, capital=1e6, max_gross=2.0, max_product=0.40,
   max_drawdown=0.20, fill="next", cost_bps=2.0, slip_bps=1.0, fractional=False, limit_pct=None, today=None) -> PaperAccount(name, signal, roots,
-  rules: PaperRules, limit_pct, parameters, created, start, state: PaperState, through, resumes). Defaults: [parameters.paper]. Freezes the
-  sections backtest (signal keys), lookback, trend, model_window, public_data. options: those signal keys + lookback. USD roots with a
+  rules: PaperRules, limit_pct, parameters, products, created, start, state: PaperState, through, resumes). Defaults: [parameters.paper]. Freezes the
+  sections backtest (signal keys), lookback, trend, model_window, public_data, the product facts, and the automatic window of ml. options: those signal keys + lookback. USD roots with a
   contract_size only; no spreads. ConfigError otherwise. Files: <data_dir>/paper/<account>/account.json + orders|fills|positions|equity.parquet
-services.paper_run(settings, account, end=None) -> PaperRun(account, days, fills, waiting {root: last day}, saved, silent). Idempotent; stops at
+services.paper_run(settings, account, end=None) -> PaperRun(account, days, fills, waiting {root: last day}, saved, silent, missing). Idempotent; stops at
   the last day every root has.   services.paper_account(settings, account) -> PaperAccount
 services.paper_status(settings, account) -> PaperStatus(account, ledgers {orders, fills, positions, equity}, stats: PerformanceStats | None)
 services.paper_resume(settings, account) -> PaperAccount: lifts the drawdown stop, peak = equity
-paper.simulate(state: PaperState, days, markets: {root: Market(prices, held, multiplier)}, targets, rules: PaperRules, locked=None) -> PaperBook(state,
+paper.simulate(state: PaperState, days, markets: {root: Market(prices, held, multiplier, expiry)}, targets, rules: PaperRules, locked=None) -> PaperBook(state,
   orders, fills, positions, equity). Day t: mark, stop check, fill yesterday's orders, decide on equity of t, order for t+1 (fill="close": at t).
-  Stop: orders only reduce; a roll keeps the size; both sides of a roll fill together or wait.
+  Stop: orders only reduce; a roll keeps the size; both sides of a roll fill together or wait; an
+  order that waited is decided again; an expired contract without prices is closed at its last mark.
 services.regime_run(settings, asset, n_states=2, fit_rows=None, k=0.5, h=5.0, depth=1) -> RegimeRun(asset, result: RegimeResult, shifts
   (cusum frame), states (mean, volatility a year, expected_days, in_sample, out_of_sample shares), fit_rows, as_of, note)
 services.ml_run(settings, assets, features=None (carry | hedging | speculative | inventory), horizon=5, train_rows=None, step=63,
