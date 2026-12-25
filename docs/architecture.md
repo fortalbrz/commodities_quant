@@ -42,7 +42,9 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `instruments.py`, `instruments.toml` | Built-in product metadata and the override merge. | M1a |
 | `models.py`, `storage.py` | History schema, sentinel results, schema-checked atomic Parquet, merge. | M1a |
 | `providers/` | `Provider` / `HistorySource` protocols; Yahoo, B3, B3 mirror, CSV; registry. | M1a |
-| `providers/<vendor>.py` | Paid providers (Bloomberg, LSEG, Databento), lazy SDK import, own extra. | M1b |
+| `providers/databento.py`, `vendor_services.py` | Paid settlements: price first, limit, download, separate store. Lazy client, own extra. | 1.2.0 |
+| `paper.py`, `paper_services.py` | Paper accounts: a pure engine (one day: mark, stop, fill, decide) and accounts on disk with dated ledgers. No broker. | 1.2.0 |
+| `parameters.py`, `parameters.toml` | Defaults of the parameters, overridden by `[parameters.<section>]` of `config.toml`. | 1.2.0 |
 | `fetch.py` | Priority fetch across a root's providers. | M1a |
 | `curves.py` | `CurveService` (curve snapshots, histories). | M1a |
 | `rolls.py` | `held_contract`, `held_contracts`, `roll_schedule`: which contract a rolled position holds. | M1b |
@@ -61,17 +63,20 @@ Heavy numerics run on an NVIDIA GPU whenever one is usable.
 | `signals/curve.py`, `signals/factors.py`, `signals/trend.py` | Curve factors and basis-momentum; skewness and idiosyncratic volatility; Carver EWMAC ensemble with expanding scalars and FDM. | M9 |
 | `regime.py` | Gaussian HMM (EM, forward filter) and CUSUM. | M9 |
 | `ml.py` | Pooled ridge signal with purged walk-forward evaluation. | M9 |
+| `model_services.py` | Regime and ridge reports on a series or a panel: window choice, in-sample and out-of-sample rows apart. | 1.2.0 |
 | `exogenous.py` | COT / fundamentals / weather from files, `align_release` (point in time). | M9 |
+| `public_data.py`, `public_services.py` | Free public data: download client, release calendars and the vintage store in `data/exogenous/` (COT, weather, ENSO, EIA stocks). Signals read only the store. | 1.2.0 |
+| `weather.py`, `weather.toml` | Weather groups as data; degree days and same-day-of-year anomalies. | 1.2.0 |
 | `portfolio.py` | Ledoit-Wolf covariance, inverse-vol / risk-parity / HRP weights, book-level `portfolio_positions`, no-trade bands, gross / margin limits, square-root impact and capacity curve. Pure and point in time. | M10 |
 | `execution.py` | Liquidity-aware cost frame (volume multiplier, slippage), limit-move locks, FX conversion of unit pnl; `backtest` takes the cost frame, `roll_days`, `roll_cost`. | M11 |
 | `validation.py` | Is the best of many trials more than luck: PSR / deflated Sharpe, p-value adjusters and the HLZ haircut, stationary bootstrap (Reality Check, SPA, intervals) by count-matrix matmul on `xp`, PBO (CSCV), purged K-fold and walk-forward splits, `validate_trials`. Per-replicate `SeedSequence` streams: device, chunk and worker invariant. | M8 |
-| `special.py` | `erfc`, `norm_cdf`, `norm_cdf2` (bivariate), `norm_pdf`, `norm_ppf` on `xp` (no SciPy). | M4 |
+| `special.py` | `erfc`, `norm_cdf`, `norm_cdf2` (bivariate), `norm_pdf`, `norm_ppf` on `xp`; `student_t_pdf`, `student_t_sf`, `student_t_ppf` (scalars). No SciPy. | M4 |
 | `option_models.py` | Bachelier; American prices (Barone-Adesi-Whaley, Bjerksund-Stensland 2002, binomial) with Greeks and implied vols; SVI and SABR fits with arbitrage checks; delta-hedged P&L attribution; variance-premium signal. `price_option` / `option_vol` choose a model for the command and the API. NumPy only. | M12, 1.2.0 |
 | `options.py` | Black-76 price and Greeks, implied vol (bracketed Newton on ln price, active-set loop) on `xp`; option quote files, forwards, `implied_vols`. | M4 |
 | `surface.py` | `VolSurface` (linear in k, linear in total variance across expiries), `vol_surface`, `arbitrage()`. | M4 |
 | `vintages.py` | Vintage tables of revised series read point in time: `as_of`, `pit_series`, look-ahead gap, revision statistics. | M14 |
 | `universe.py` | Listing spells, membership grid and mask, survivorship-bias measure. | M14 |
-| `risk_models.py` | GARCH(1,1), filtered historical simulation, extreme value VaR / ES, Kupiec and Christoffersen tests, rolling VaR, stress windows and shocks, risk contributions, factor attribution. NumPy only. | M13 |
+| `risk_models.py` | GARCH(1,1) with normal or Student-t shocks, constant-correlation covariance, filtered historical simulation, extreme value VaR / ES, Kupiec and Christoffersen tests, rolling VaR, stress windows and shocks, risk contributions, factor attribution. NumPy only. | M13 |
 | `risk.py` | `Book`, `book`, `risk_returns`, `revalue`, `var_es`; historical, parametric and Monte Carlo VaR/ES. | M4 |
 | `services.py` | Orchestration shared by the CLI and the API: stored data by `Settings`, panels, risk dates; `DataNotFoundError` for absent stored data. | M5 |
 | `api.py` | FastAPI app on 127.0.0.1 (`api` extra): `/v1` routes over `services`, records JSON, error mapping, request limits. | M5, M6, M7 |

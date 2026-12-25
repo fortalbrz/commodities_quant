@@ -111,3 +111,38 @@ def test_no_result_exits_1_with_the_reason() -> None:
     result = runner.invoke(app, args)
     assert result.exit_code == 1
     assert "bachelier" in result.output
+
+
+FILE = """[parameters.price_option]
+rate = 0.04
+default_style = "american"
+american_model = "bjs"
+european_model = "bachelier"
+"""
+
+
+@pytest.mark.parametrize(
+    ("asked", "model"),
+    [
+        ([], "bjs (american)"),
+        (["--style", "european"], "bachelier (european)"),
+        (["--style", "american"], "bjs (american)"),
+        (["--model", "black76"], "black76 (european)"),
+        (["--model", "baw"], "baw (american)"),
+    ],
+)
+def test_the_configuration_chooses_what_is_not_asked(tmp_path, asked, model) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(FILE, encoding="utf-8")
+    result = runner.invoke(app, [*BASE[:-2], "--vol", "0.2", "--config", str(path), *asked])
+    assert result.exit_code == 0, result.output
+    assert _values(result.output)["model"] == model
+    assert "rate 0.04" in result.output
+
+
+def test_a_model_of_the_wrong_style_in_the_file_is_refused(tmp_path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('[parameters.price_option]\neuropean_model = "baw"\n', encoding="utf-8")
+    result = runner.invoke(app, [*BASE, "--vol", "0.2", "--config", str(path)])
+    assert result.exit_code == 2
+    assert "baw prices american options" in result.output

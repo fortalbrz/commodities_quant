@@ -1,4 +1,4 @@
-"""Generator of notebooks/15_risk_models.ipynb: tail models, VaR backtests, stress and attribution.
+"""Generator of notebooks/15_risk_models.ipynb: tail models, VaR backtests, stress, attribution and Student-t GARCH.
 
 Run from the repo root::
 
@@ -43,6 +43,7 @@ CELLS = [
     | 4 | Stress scenarios | `shock_stress`, `window_stress` |
     | 5 | Where the risk comes from | `risk_contributions`, `factor_attribution`, `sector_factors` |
     | 6 | On the shipped histories | `services.tail_risk_run` |
+    | 7 | Fat tails inside the model, and a covariance for tomorrow | `garch_fit(dist="t")`, `garch_t_var`, `ccc_covariance` |
 
     Titles say what the data is: **synthetic, seeded** (generated here, reproducible, planted effects, no trading
     claim) or **seed data** (the curves shipped in `data/`).
@@ -415,6 +416,93 @@ CELLS = [
     methods, which is the reason to read them with the backtest (second table: exceptions and the two p-values of the
     methods that have a rolling form) and with a longer history of your own. This is a smoke test of the plumbing on real
     data, not a result.
+    """),
+    # ---------------------------------------------------------------------------------------------------------------
+    md("""
+    ---
+    ## 7. Fat tails inside the model, and a covariance for tomorrow  *(synthetic, seeded)*
+
+    **Question.** The filtered simulation takes its tail from past residuals. Can the model state the tail itself? And
+    what is tomorrow's covariance when each market has its own volatility cycle?
+
+    **Setup.** `garch_fit(r, dist="t")` fits Student-t shocks (scaled to unit variance) and their degrees of freedom `nu`;
+    `garch_t_var` turns the fit into a VaR and an ES, here through `rolling_var(R, "garch_t")`. The returns of section 1
+    were generated with `nu` = 5, so the answer is known. `ccc_covariance` fits one GARCH per market and joins the
+    volatility forecasts with the correlation of the residuals (constant conditional correlation). On the command line:
+    `commodities-quant tail-risk ZS --dist t`.
+    """),
+    code("""
+    from commodities_quant.risk_models import ccc_covariance
+    from commodities_quant.special import norm_cdf, student_t_sf
+
+    fit_t = garch_fit(R.to_numpy(), dist="t")
+    print(f"RESULT t_nu {fit_t.nu:.2f}")
+    print(f"RESULT t_loglik_gain {fit_t.loglik - fit.loglik:.1f}")
+    GT = rolling_var(R, "garch_t", 0.99, window=WINDOW, refit=63)
+    k_t = kupiec_pof(var_exceptions(R, GT).iloc[WINDOW:].to_numpy(), 0.99)
+    print(f"RESULT exc_garch_t {k_t.exceptions}")
+    print(f"RESULT kupiec_garch_t {k_t.pvalue:.3f}")
+    reactive = garch_fit(sim_returns(4000, 3, 5.0, 1e-5, 0.60, 0.30), dist="t")
+    print(f"RESULT reactive_alpha {reactive.alpha:.2f}")  # planted: 0.60; the search used to stop near 0.41
+    """),
+    code("""
+    z = np.sort(-fit_t.resid)[::-1]
+    z = z[z > 1.0]
+    grid = np.linspace(1.0, z[0] * 1.05, 150)
+    unit = np.sqrt((fit_t.nu - 2) / fit_t.nu)
+    fig = psub.make_subplots(rows=1, cols=2, horizontal_spacing=0.14,
+                             subplot_titles=("Standardised losses beyond one sigma", "99 % VaR: exceptions"))
+    fig.add_scatter(x=z, y=np.arange(1, z.size + 1) / N, mode="markers", marker=dict(color=BLUE, size=5, opacity=0.6),
+                    name="observed", row=1, col=1)
+    fig.add_scatter(x=grid, y=norm_cdf(-grid, np), mode="lines", line=dict(color=GREY, width=3), name="normal", row=1, col=1)
+    fig.add_scatter(x=grid, y=[student_t_sf(g / unit, fit_t.nu) for g in grid], mode="lines", line=dict(color=RED, width=3),
+                    name="fitted t", row=1, col=1)
+    counts = {"normal": BT.loc["normal", "exceptions"], "ewma": BT.loc["ewma", "exceptions"],
+              "fhs": BT.loc["fhs", "exceptions"], "garch_t": k_t.exceptions}
+    fig.add_bar(x=list(counts), y=list(counts.values()), marker_color=[GREY, GREY, BLUE, RED], showlegend=False,
+                text=list(counts.values()), textposition="outside", row=1, col=2)
+    fig.add_hline(y=float(BT["expected"].iloc[0]), line=dict(color="#191919", width=2, dash="dash"), row=1, col=2)
+    fig.update_xaxes(title_text="loss in units of that day's volatility", row=1, col=1)
+    fig.update_yaxes(title_text="share of days with a larger loss", type="log", range=[-4.3, -0.6],
+                     tickvals=[0.1, 0.01, 0.001, 0.0001], ticktext=["10 %", "1 %", "0.1 %", "0.01 %"], row=1, col=1)
+    fig.update_xaxes(title_text="method", row=1, col=2)
+    fig.update_yaxes(title_text="days the loss exceeded the VaR (dashed: expected)", row=1, col=2)
+    fig.update_layout(title="The fitted t follows the tail that the normal misses (synthetic, seeded)")
+    show(fig, 480)
+    """),
+    code("""
+    # three markets, each with its own volatility cycle; the shocks have constant correlations
+    rng = np.random.default_rng(71)
+    CORR = np.array([[1.0, 0.7, 0.2], [0.7, 1.0, 0.1], [0.2, 0.1, 1.0]])
+    shocks = rng.standard_normal((2000, 3)) @ np.linalg.cholesky(CORR).T
+    paths, s2 = np.empty((2000, 3)), np.full(3, 1e-4)
+    for t in range(2000):
+        paths[t] = np.sqrt(s2) * shocks[t]
+        s2 = 3e-6 + 0.10 * paths[t] ** 2 + 0.87 * s2
+    MKT = pd.DataFrame(paths, columns=["CL", "HO", "ZS"], index=pd.bdate_range("2016-01-04", periods=2000))
+    day = MKT["CL"].iloc[1000:].abs().idxmax()  # the evening of the largest oil move
+    known = MKT.loc[:day]
+    CCC, SAMPLE = ccc_covariance(known), known.cov()
+    VOLS = pd.DataFrame({"sample": np.sqrt(np.diag(SAMPLE)), "next day": np.sqrt(np.diag(CCC))}, index=MKT.columns)
+    d = VOLS["next day"].to_numpy()
+    print(f"RESULT ccc_vol_ratio_CL {VOLS.loc['CL', 'next day'] / VOLS.loc['CL', 'sample']:.2f}")
+    print(f"RESULT ccc_corr_error {np.abs(CCC.to_numpy() / np.outer(d, d) - CORR).max():.3f}")
+    print(f"RESULT ccc_min_eigenvalue {np.linalg.eigvalsh(CCC.to_numpy()).min():.2e}")
+    fig = go.Figure()
+    fig.add_bar(x=list(VOLS.index), y=VOLS["sample"] * 100, name="sample covariance (all days so far)", marker_color=GREY)
+    fig.add_bar(x=list(VOLS.index), y=VOLS["next day"] * 100, name="ccc_covariance (next day)", marker_color=BLUE)
+    fig.update_xaxes(title_text="market")
+    fig.update_yaxes(title_text="daily volatility (%)")
+    fig.update_layout(barmode="group", title="After the largest oil move, tomorrow's covariance is not the average one (synthetic, seeded)")
+    show(fig, 440)
+    """),
+    md("""
+    **What to see.** First figure, left: beyond two sigma the observed losses (dots) leave the normal curve and stay close to
+    the fitted t; the printed `nu` is near the planted 5. Right: the methods with a normal quantile (grey) are exceeded too
+    often, while the parametric t passes the count test (printed p-value), like the filtered simulation. Second figure: on
+    the evening of the largest oil move the next-day volatility of oil is about twice its long average (printed), and each
+    other market moves by its own amount. The correlations stay near the planted ones (printed): this model lets
+    volatilities move and holds correlations constant, so it does not show correlations rising in a crisis.
     """),
 ]
 

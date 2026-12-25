@@ -8,7 +8,7 @@
 > API on 127.0.0.1, lead-lag / unit-root / cointegration, deseasonalization of series and curves, and the seven
 > feature sets of `docs/future_features.md`: strategy validation (deflated Sharpe, PBO, SPA), commodity signals /
 > regimes / ML / exogenous data, portfolio construction, execution realism, option models (Bachelier, American, SVI, SABR),
-> tail risk (GARCH FHS, EVT, VaR backtests) and data infrastructure (point-in-time vintages, survivorship-aware universe).
+> tail risk (normal and Student-t GARCH, EVT, VaR backtests) and data infrastructure (point-in-time vintages, survivorship-aware universe).
 
 Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+https://github.com/fortalbrz/commodities_quant"`
 (Python >= 3.12); extras `cli`, `stats`, `api`, `all`, `gpu`.
@@ -48,17 +48,23 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [src/commodities_quant/signals/](src/commodities_quant/signals/): momentum, carry, value, seasonal, curve factors (slope, curvature, whole-curve carry), basis-momentum, skewness, idiosyncratic volatility, Carver trend ensemble; sign, rank, vol targeting
 - [src/commodities_quant/regime.py](src/commodities_quant/regime.py): Gaussian HMM (EM in NumPy, forward-filtered) and CUSUM change-point detector
 - [src/commodities_quant/ml.py](src/commodities_quant/ml.py): pooled ridge signal evaluated by purged walk-forward (IC, rank IC, hit rate, OOS R2)
+- [src/commodities_quant/model_services.py](src/commodities_quant/model_services.py): regime and ridge reports on stored data (`regime_run`, `ml_run`, `regime`, `ml`, `POST /v1/regime`, `/v1/ml`, signal `ml`)
 - [src/commodities_quant/exogenous.py](src/commodities_quant/exogenous.py): COT, fundamentals and weather from user-supplied files, aligned as of the release date (`align_release`)
+- [src/commodities_quant/providers/databento.py](src/commodities_quant/providers/databento.py): PAID settlements; price first, `max_usd`, separate store (`fetch --provider databento`, `fetch_paid` in `vendor_services.py`)
+- [src/commodities_quant/paper.py](src/commodities_quant/paper.py): paper account engine (`simulate`, `PaperRules`); accounts on disk in `paper_services.py` (`paper_init`, `paper_run`, `paper_status`, `paper_resume`, command `paper`). No real orders
+- [src/commodities_quant/parameters.toml](src/commodities_quant/parameters.toml): default parameters, overridden by `[parameters.<section>]` of config.toml
+- [src/commodities_quant/public_data.py](src/commodities_quant/public_data.py): CFTC COT download, release calendar, vintage store (`fetch_public`, `fetch-data cot`, signals `hedging` / `speculative`), NASA POWER weather, the Oceanic Nino Index, EIA stocks (`inventory_run`, `inventories`, signal `inventory`, key in `EIA_API_KEY`)
+- [src/commodities_quant/weather.py](src/commodities_quant/weather.py): weather groups (`weather.toml`), degree days, anomalies (`weather_run`, `weather`)
 - [src/commodities_quant/backtest.py](src/commodities_quant/backtest.py): point-in-time backtest with roll costs
 - [src/commodities_quant/performance.py](src/commodities_quant/performance.py): performance statistics
 - [src/commodities_quant/sweep.py](src/commodities_quant/sweep.py): GPU-batched momentum parameter sweep (`sweep_returns`: the net returns of every combination)
 - [src/commodities_quant/validation.py](src/commodities_quant/validation.py): is the best of many trials more than luck? Deflated Sharpe, PBO (CSCV), White Reality Check / Hansen SPA, Holm / BH / BHY and the Harvey-Liu-Zhu haircut, stationary-bootstrap intervals, purged K-fold and walk-forward splits, `validate_trials`
 - [notebooks/04_signals_and_backtest.ipynb](notebooks/04_signals_and_backtest.ipynb): signals, backtests, sweeps
-- [src/commodities_quant/special.py](src/commodities_quant/special.py): erfc, normal cdf / pdf / ppf, bivariate normal cdf on NumPy or CuPy
+- [src/commodities_quant/special.py](src/commodities_quant/special.py): erfc, normal cdf / pdf / ppf, bivariate normal cdf on NumPy or CuPy; Student-t pdf / sf / ppf
 - [src/commodities_quant/options.py](src/commodities_quant/options.py): Black-76 prices, Greeks, implied vols; option quote files
 - [src/commodities_quant/surface.py](src/commodities_quant/surface.py): implied vol surface, arbitrage diagnostics
 - [src/commodities_quant/risk.py](src/commodities_quant/risk.py): book, historical / parametric / Monte Carlo VaR and ES
-- [src/commodities_quant/risk_models.py](src/commodities_quant/risk_models.py): GARCH(1,1) and filtered historical simulation, peaks-over-threshold EVT, rolling VaR backtests (Kupiec, Christoffersen), stress windows and shocks, Euler risk contributions (`tail_risk_run`, `tail-risk`, `POST /v1/risk/tail`)
+- [src/commodities_quant/risk_models.py](src/commodities_quant/risk_models.py): GARCH(1,1) with normal or Student-t shocks, filtered historical simulation, a constant-correlation covariance, peaks-over-threshold EVT, rolling VaR backtests (Kupiec, Christoffersen), stress windows and shocks, Euler risk contributions (`tail_risk_run`, `tail-risk`, `POST /v1/risk/tail`)
 - [src/commodities_quant/option_models.py](src/commodities_quant/option_models.py): Bachelier; American options (Barone-Adesi-Whaley, Bjerksund-Stensland 2002 lower bound, tree) with Greeks and implied vols; SVI and SABR smiles with arbitrage checks; delta-hedged P&L, variance risk premium (`price_option`, `price-option`, `POST /v1/options/price`)
 - [src/commodities_quant/portfolio.py](src/commodities_quant/portfolio.py): Ledoit-Wolf, inverse-vol / risk parity / HRP weights, a book-level volatility target, no-trade bands, gross and margin limits, capacity under square-root impact
 - [src/commodities_quant/execution.py](src/commodities_quant/execution.py): liquidity-aware costs, roll spreading, limit-locked days, BRL / USD conversion
@@ -81,8 +87,11 @@ Install (not on PyPI until release): `pip install "commodities-quant[all] @ git+
 - [notebooks/12_portfolio.ipynb](notebooks/12_portfolio.ipynb): 7 plotly figures: Ledoit-Wolf shrinkage, risk weights (equal / inverse-vol / risk parity / HRP), a book at its volatility target, no-trade bands, gross and margin limits, capacity under square-root impact, the service options on seed data
 - [notebooks/13_execution.ipynb](notebooks/13_execution.ipynb): 6 plotly figures: the volume multiplier and cost per unit traded, flat against liquidity-aware by signal speed, roll spreading, limit-locked days, BRL against USD, the service options on seed data
 - [notebooks/14_option_models.ipynb](notebooks/14_option_models.ipynb): 9 plotly figures: Bachelier on a negative forward and the lognormal vol it implies, the American early-exercise premium and the BAW-tree gap, SVI slices, the butterfly check, hedged P&L attribution, the variance premium by signal fifth, the two American formulas against a tree, the largest shortfall of Bjerksund-Stensland near the money, a SABR fit whose wings allow arbitrage
-- [notebooks/15_risk_models.ipynb](notebooks/15_risk_models.ipynb): 6 plotly figures: the filtered VaR against the window VaR, four VaR methods backtested, the Pareto tail and VaR by level, stress P&L, risk share against capital share with factor attribution, tail risk on the seed history
+- [notebooks/15_risk_models.ipynb](notebooks/15_risk_models.ipynb): 8 plotly figures: the filtered VaR against the window VaR, four VaR methods backtested, the Pareto tail and VaR by level, stress P&L, risk share against capital share with factor attribution, tail risk on the seed history, the fitted Student-t tail, a next-day covariance
 - [notebooks/16_infrastructure.ipynb](notebooks/16_infrastructure.ipynb): 6 plotly figures: the point-in-time series against settled values, revision bias, the same strategy on settled and point-in-time data, a universe membership grid, survivorship bias by year, an illustrative universe on the seed roots
+- [notebooks/17_public_data.ipynb](notebooks/17_public_data.ipynb): 7 plotly figures: soybean positioning, days until each COT report is usable, the signal during the 2025 shutdown, both signs in the backtest, rain anomaly in the Brazilian soybean belt, ENSO when it was known, gas stocks against the season
+- [notebooks/19_paper.ipynb](notebooks/19_paper.ipynb): 5 plotly figures: paper account against its backtest, frictions over 40 paths, limits and stop, an account on the seed soybean curve
+- [notebooks/18_regimes_and_ml.ipynb](notebooks/18_regimes_and_ml.ipynb): 4 plotly figures: HMM and CUSUM on planted regimes, the ridge with and without an outside feature, regimes of the seed soybean curve
 
 ## Optional
 

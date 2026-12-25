@@ -28,6 +28,7 @@ from commodities_quant import (
     cli,
     services,
 )
+from commodities_quant.parameters import builtin_parameters
 
 
 @pytest.fixture
@@ -127,7 +128,7 @@ def test_serve_binds_loopback(monkeypatch, seeded) -> None:
     assert calls["host"] == "127.0.0.1"
     assert calls["port"] == 9999
     assert api.HOST == "127.0.0.1"
-    assert api.DEFAULT_PORT == 8765
+    assert builtin_parameters()["serve"]["port"] == 8765
 
 
 def test_import_does_not_load_fastapi() -> None:

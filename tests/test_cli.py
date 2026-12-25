@@ -158,7 +158,7 @@ def test_fetch_default_start_without_file(monkeypatch, cfg):
     yahoo = FakeProvider(hist([("2026-12-07", "ZSF27", 2.0)]))
     _use(monkeypatch, yahoo=yahoo, b3_mirror=FakeProvider())
     assert runner.invoke(app, ["fetch", "ZS", "--config", str(cfg)]).exit_code == 0
-    assert yahoo.ranges == [("ZS", TODAY - dt.timedelta(days=cli.DEFAULT_SPAN_DAYS), TODAY)]
+    assert yahoo.ranges == [("ZS", TODAY - dt.timedelta(days=30), TODAY)]
 
 
 def test_fetch_up_to_date_exits_zero(monkeypatch, cfg, data):  # Review Focus 2

@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from commodities_quant import api
+from commodities_quant.config import load_settings
 from commodities_quant.option_models import (
     american_greeks,
     american_tree,
@@ -102,3 +103,20 @@ def test_work_limits_of_the_american_models(client) -> None:
     assert status(1, model="tree", steps=2_001) == 422
     assert status(1, model="tree", steps=2, greeks=True) == 422
     assert status(2, model="tree", steps=20, greeks=True) == 200
+
+
+def test_the_configuration_chooses_what_the_request_leaves_out(seeded, tmp_path) -> None:
+    path = tmp_path / "own.toml"
+    path.write_text(
+        '[parameters.price_option]\nrate = 0.05\nsteps = 50\ndefault_style = "american"\namerican_model = "tree"\n',
+        encoding="utf-8",
+    )
+    own = TestClient(api.create_app(load_settings(path)), raise_server_exceptions=False)
+    body = {"f": 100.0, "k": 100.0, "t": 0.5, "sigma": 0.2}
+    out = own.post("/v1/options/price", json=body).json()
+    assert (out["model"], out["style"]) == ("tree", "american")
+    assert out["price"] == pytest.approx(american_tree(100.0, 100.0, 0.5, 0.2, 0.05, True, steps=50))
+    assert own.post("/v1/options/price", json={**body, "style": "european"}).json()["model"] == "black76"
+    assert own.post("/v1/options/price", json={**body, "model": "black76", "r": 0.0}).json()["price"] == pytest.approx(
+        float(black76_price(100.0, 100.0, 0.5, 0.2, 0.0))
+    )

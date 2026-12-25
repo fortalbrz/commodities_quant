@@ -28,13 +28,14 @@ How to read it:
 6. [Is it more than luck? Validation](#6-is-it-more-than-luck-validation)
 7. [Commodity factors, regimes, machine learning and exogenous data](#7-commodity-factors-regimes-machine-learning-and-exogenous-data)
 8. [Portfolio construction](#8-portfolio-construction)
-9. [Execution realism](#9-execution-realism)
+9. [Execution realism and paper accounts](#9-execution-realism-and-paper-accounts)
 10. [Options: Black-76, surfaces and beyond](#10-options-black-76-surfaces-and-beyond)
 11. [Risk: VaR, ES and the tails](#11-risk-var-es-and-the-tails)
 12. [Relationships: lead-lag, unit roots, cointegration](#12-relationships-lead-lag-unit-roots-cointegration)
 13. [Seasonality of series and of curves](#13-seasonality-of-series-and-of-curves)
 14. [Data infrastructure: revisions and survivorship](#14-data-infrastructure-revisions-and-survivorship)
 15. [Command line and HTTP API map](#15-command-line-and-http-api-map)
+16. [Keys and accounts](#16-keys-and-accounts)
 
 ## 1. Setup
 
@@ -58,6 +59,24 @@ Heavy array work (sweeps, bootstraps, Monte Carlo, option batches) runs on CuPy 
 otherwise; results agree between the two, and `device="cpu"` forces one. Errors that come from your inputs raise
 `ConfigError`; problems in the data (a missing price, a short history) give `NaN`, a note and a log line, never an
 exception.
+
+**Parameters.** Every default used below (windows, targets, costs, seeds, the cost limit of paid downloads) can be changed in
+`config.toml`, for the SDK, the commands and the API at once. An argument still wins:
+
+```toml
+[parameters.backtest]
+target = 0.15
+max_gross = 2.0
+
+[parameters.lookback]
+momentum = 126
+```
+
+```python
+print(settings.parameters["backtest"]["target"])  # the value in force
+```
+
+`commodities-quant parameters` lists them with their origin; `config.example.toml` has them all, commented.
 
 ## 2. Products, histories and curves
 
@@ -274,6 +293,63 @@ print(visible.dropna().head(2))
 print(stocks_to_use(pd.Series([300.0, 330.0]), pd.Series([100.0, 110.0])).tolist())  # stocks over use
 ```
 
+**Positioning, downloaded.** `commodities-quant fetch-data cot` stores the CFTC report of every product with a `cftc` code
+(free, no key) in `data/exogenous/`. Each value keeps the first day it could be used: the day after its release, which
+is normally the Friday after the Tuesday it describes, and weeks later around a government shutdown. Two backtest signals
+read the store. The literature disagrees on their sign, so `flip=True` (`--flip`) trades the opposite one:
+
+```python
+cot = services.cot_frame(settings)  # the shipped extract: six products since 2006
+print(cot[["report_date", "code", "prod_long", "prod_short", "release_date"]].tail(2))
+run = services.backtest_run(settings, "hedging", ["ZS"])
+opposite = services.backtest_run(settings, "hedging", ["ZS"], flip=True)
+print(round(run.stats.sharpe, 2), round(opposite.stats.sharpe, 2))  # two years: not enough to choose a sign
+```
+
+![The COT signal during the 2025 shutdown](docs/img/public_cot_shutdown.png)
+
+*With the real release dates the signal goes silent during the shutdown; a fixed lag trades on reports nobody had (seed
+data; notebook 17).*
+
+**Weather, downloaded.** `fetch-data weather` stores the daily temperature and rain of groups of places (NASA POWER, no key)
+and `fetch-data enso` NOAA's Oceanic Nino Index. For a window of $w$ days and $Y$ earlier years the anomaly is
+$a_t = S_t - \frac{1}{Y}\sum_{k=1}^{Y} S_{t-k\,\text{years}}$ with $S_t = \sum_{i<w} x_{t-i}$. Degree days are taken per place
+before averaging. The groups are `us_grains`, `us_heating`, `br_soy` and `br_coffee`; `[weather.<group>]` in `config.toml`
+replaces or adds one:
+
+```python
+soy = services.weather_run(settings, "br_soy", window=30, years=10)  # the shipped extract: since 1981
+print(soy.frame[["rain", "rain_anomaly", "available"]].tail(3).round(1))
+print(services.enso_frame(settings).tail(3))  # regime: +1 El Nino, -1 La Nina, once confirmed
+```
+
+![Rain in the Brazilian soybean belt](docs/img/public_br_soy_rain.png)
+
+*Thirty-day rain against the ten years before (seed data; notebook 17).*
+
+**Stocks, downloaded.** `fetch-data eia` stores the weekly US stocks of crude, gasoline, distillates and natural gas. It needs a
+free key ([chapter 16](#16-keys-and-accounts)). `services.inventory_run(settings)` and `commodities-quant inventories` compare each
+week with the same week in the five years before; the backtest signal `inventory` is
+$-(x_t-\bar x_t)/\bar x_t$ with $\bar x_t$ that mean, so low stocks give a long position in `CL`, `RB`, `HO` and `NG`.
+
+**Regimes and predictions, on stored data.** `services.regime_run` fits the hidden Markov model and the CUSUM to a stored
+root or spread; `services.ml_run` fits the walk-forward ridge to several together, optionally with stored features
+(`carry`, `hedging`, `speculative`, `inventory`). The window is 756 rows, or half of a short history, and the note says so.
+Only out-of-sample rows are scored. The backtest signal `ml` trades those predictions and stays flat before the first
+one:
+
+```python
+reg = services.regime_run(settings, "ZS")
+print(reg.note)
+print(reg.states.round(2))  # per state: mean and volatility a year, expected days, share in and out of sample
+ml = services.ml_run(settings, ["ZS"], features=["hedging"])
+print(ml.first_prediction, round(ml.result.ic, 3), ml.latest.round(2).to_dict())
+```
+
+![Regimes in and out of sample](docs/img/models_regime_out_of_sample.png)
+
+*The filter follows planted spells, also on rows it was not fitted on (synthetic, seeded; notebook 18).*
+
 On the command line the same factors are backtest signals: `commodities-quant backtest trend ZS ZM CL`.
 
 ![Three curve factors per root](docs/img/signals_curve_factors.png)
@@ -345,7 +421,7 @@ print(f"book-level sizing: Sharpe {run.stats.sharpe:.2f}, turnover {run.stats.tu
 
 *A band costs a little signal and saves a lot of trading: the net Sharpe rises.*
 
-## 9. Execution realism
+## 9. Execution realism and paper accounts
 
 **Context.** A flat 2 bp cost flatters fast signals and illiquid contracts. Execution realism lets the cost follow
 liquidity, spreads a roll over several days, treats limit-locked days as untradable and converts a contract quoted in
@@ -402,6 +478,47 @@ print(f"through the service (roll spread over 3 days, slippage 0.02 sigma): net 
 ![Spreading the roll](docs/img/execution_roll_spreading.png)
 
 *The roll is dear on the thinnest day: spreading it, and trading it as a spread, cuts the cost.*
+
+### A paper account
+
+**Context.** A backtest says whether an idea was good. A paper account says what to hold tonight: whole contracts, orders
+filled at the next settlement, costs, limits and a drawdown stop. No order leaves the computer.
+
+**Theory.** With equity $E_t$, target weight $w_{i,t}$, price $P_{i,t}$ and US\$ per point $m_i$, the target is
+$q_{i,t} = \mathrm{round}(w_{i,t} E_t / (P_{i,t} m_i))$ contracts, cut so that $|q_i P_i m_i| \le 0.4\,E$ for each product
+and $\sum_i |q_i P_i m_i| \le 2E$. The order $q_{i,t} - q_{i,t-1}$ is filled at the settlement of $t+1$. Once
+$E_t \le 0.8 \max_{s \le t} E_s$, orders can only make positions smaller. All these numbers are in `[parameters.paper]`.
+
+```python
+import datetime as dt
+import shutil
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+
+folder = Path(tempfile.mkdtemp())  # normally data/paper/<account>/, ignored by git
+store = replace(settings, data_dir=folder)
+store.history_path("ZS").parent.mkdir(parents=True)
+shutil.copy(settings.history_path("ZS"), store.history_path("ZS"))
+
+services.paper_init(store, "beans", "momentum", ["ZS"], start=dt.date(2025, 1, 2), options={"lookback": 126})
+added = services.paper_run(store, "beans")  # every stored day the account has not seen; again: nothing
+status = services.paper_status(store, "beans")
+print(added.days, "days to", status.account.through, "| equity", round(status.account.state.equity))
+print(status.ledgers["fills"].tail(3))
+print([(o.contract, o.quantity) for o in status.account.state.orders])  # to do in the next session
+shutil.rmtree(folder)
+```
+
+An account freezes its signal, its parameters and the facts of its products (contract size, unit, expiry and roll
+rules) when it is opened: a later change of `config.toml` does not touch it. The limits hold for what is decided; prices
+can take the book past them until the next decision. Fetch every root often enough: a position in a contract that
+expired without prices is closed at the last one known, with a warning. **The stop is not a floor**: it forbids new risk, it does not sell what the signal still wants to hold. In
+notebook 19 it changes the largest fall by less than one point.
+
+![What frictions take](docs/img/paper_frictions.png)
+
+*Filling a day later spreads the result without a direction; the costs are certain (synthetic, seeded; notebook 19).*
 
 ## 10. Options: Black-76, surfaces and beyond
 
@@ -549,6 +666,15 @@ today's $\sigma$. *Peaks over threshold* fits the excesses over a threshold $u$ 
 $$ \mathrm{VaR}_\alpha = u + \frac{\beta}{\xi}\left[\left(\frac{n}{N_u}(1-\alpha)\right)^{-\xi} - 1\right],\qquad
 \mathrm{ES}_\alpha = \frac{\mathrm{VaR}_\alpha}{1-\xi} + \frac{\beta - \xi u}{1-\xi}. $$
 
+The filtered simulation takes its tail from past residuals. The *Student-t GARCH* states it instead: $z_t$ follows a t with
+$\nu$ degrees of freedom scaled to unit variance, so with $q$ the $\alpha$-quantile of the t and $\hat\sigma$ the forecast for
+the next day,
+
+$$ \mathrm{VaR}_\alpha = -\mu + \hat\sigma\sqrt{\tfrac{\nu-2}{\nu}}\;q . $$
+
+For several markets, *constant conditional correlation* joins the volatility forecasts $D$ of the single fits with the
+correlation $R$ of their residuals: $H = D R D$.
+
 *Kupiec's test* asks whether the number of VaR exceptions $x$ in $n$ days fits the level $p = 1-\alpha$,
 $\mathrm{LR}_{uc} = -2\ln\!\big[(1-p)^{n-x}p^{x}\big] + 2\ln\!\big[(1-x/n)^{n-x}(x/n)^{x}\big] \sim \chi^2_1$;
 *Christoffersen's* test asks whether an exception is more likely right after another, $\chi^2_1$; their sum tests both
@@ -624,13 +750,40 @@ print(
 print(shock_stress(pd.Series({"ZS": 1e6, "CL": 2e6}), {"CL": -0.4}).pnl)  # a hypothetical 40 % oil fall
 ```
 
+Student-t shocks and the covariance of several markets, on the same generated series:
+
+```python
+from commodities_quant.risk_models import ccc_covariance, garch_t_var
+
+fit_t = garch_fit(series, dist="t")
+print(f"degrees of freedom {fit_t.nu:.1f}; log-likelihood gain over the normal {fit_t.loglik - fit.loglik:.0f}")
+one, ten = garch_t_var(series, 0.99), garch_t_var(series, 0.99, horizon=10)  # one day: formula; ten: simulated
+print(f"99 % VaR: one day {one.var:.2%}, ten days {ten.var:.2%}")
+
+markets = pd.DataFrame({"A": series, "B": 0.5 * series + rng.normal(0, 0.01, len(series))})
+print(ccc_covariance(markets))  # tomorrow's covariance; NaN days may differ between markets
+
+tail_t = services.tail_risk_run(settings, ["ZS"], sims=2000, dist="t")  # adds the method `garch_t`
+print({res.method: round(res.var, 4) for res in tail_t.results})
+```
+
+The t filter hardly moves `fhs`, whose shocks are the residuals either way; `garch_t` is the figure that uses $\nu$. With a
+year or two of data $\nu$ is known roughly, so read it with the backtest. Correlations are constant in `ccc_covariance`: it
+does not show them rising in a crisis.
+
 Stress by *window* (`window_stress`, with the dates of `STRESS_WINDOWS`: 2008, 2020, the 2012 drought) uses your own
 return history: a window the data does not cover is NaN with a note, never a guess. On the command line:
-`commodities-quant risk book.csv` and `commodities-quant tail-risk ZS ZM --weights ZS=0.6,ZM=0.4`.
+`commodities-quant risk book.csv` and `commodities-quant tail-risk ZS ZM --weights ZS=0.6,ZM=0.4` (`--dist t` for
+Student-t shocks).
 
 ![A VaR that follows the volatility](docs/img/risk_filtered_var.png)
 
 *The filtered VaR breathes with the volatility; the window VaR is nearly flat (synthetic, seeded; notebook 15).*
+
+![The fitted Student-t tail](docs/img/risk_student_t.png)
+
+*Left: beyond two sigma the losses leave the normal curve and follow the fitted t. Right: VaR with a normal quantile (grey)
+is exceeded too often (synthetic, seeded; notebook 15).*
 
 ![Backtest of four VaR methods](docs/img/risk_var_backtest.png)
 
@@ -792,12 +945,18 @@ Every service has a command; most have a route. The CLI prints boxed tables on a
 | `spread` | `spread` | GET `/v1/spreads/{name}/series` |
 | `seasonal` | `seasonal` | GET `/v1/seasonal/{target}` |
 | `backtest_run` | `backtest` | POST `/v1/backtest` |
+| `regime_run`, `ml_run` | `regime`, `ml` | POST `/v1/regime`, `/v1/ml` |
+| `paper_init`, `paper_run`, `paper_status`, `paper_resume` | `paper init`, `run`, `status`, `orders`, `resume` | (none: it writes state) |
 | `sweep_run` | `sweep` | POST `/v1/sweep` |
 | `validate_run` | `validate` | POST `/v1/validate` |
 | `quotes_with_vols`, `surface_from_quotes` | `iv` | POST `/v1/options/iv`, `/v1/options/surface` |
 | (`option_models.price_option`, `option_vol`) | `price-option` | POST `/v1/options/price` (`model`, `style`) |
 | `risk_run` | `risk` | POST `/v1/risk` |
 | `tail_risk_run` | `tail-risk` | POST `/v1/risk/tail` |
+| `fetch_public`, `cot_frame` | `fetch-data` | (none: it downloads) |
+| `weather_run`, `enso_frame` | `weather` | (none) |
+| `inventory_run` | `inventories` | (none) |
+| `key_status` | `keys` | (none) |
 | `vintage_run` | `vintages` | (none: it reads files) |
 | `universe_run` | `universe` | (none: it reads files) |
 | `leadlag_run` | `leadlag` | POST `/v1/leadlag` |
@@ -810,3 +969,81 @@ Every service has a command; most have a route. The CLI prints boxed tables on a
 returns the ASGI app (see notebook 06). Library-only features (portfolio, execution inputs other than the backtest
 flags, smile fits and other option models beyond pricing, risk models, factor signals beyond the backtest) are used as in the
 sections above.
+
+## 16. Keys and accounts
+
+Most data needs no key: Yahoo and B3 prices, CFTC positioning, NASA weather and the NOAA index. Two sources need one, and
+one of them costs money:
+
+| Variable | For | Cost |
+|---|---|---|
+| `EIA_API_KEY` | `fetch-data eia`: US oil and gas stocks | free |
+| `DATABENTO_API_KEY` | `fetch --provider databento`: settlements since 2010 | **paid**, by download |
+
+**Get the EIA key**
+
+1. Open <https://www.eia.gov/opendata/register.php>.
+2. Fill in your name and e-mail, accept the terms and send the form.
+3. EIA sends the key by e-mail, a line of about 40 letters and digits. If it is not there after a few minutes, look in the
+   spam folder.
+
+**Get the Databento key**
+
+1. Create an account at <https://databento.com/signup>. New accounts get a credit (US$ 125 for six months when this was
+   written; the site has the current terms).
+2. **Before anything else, set a monthly limit** in the portal, under Billing. Without one, spending has no ceiling on their
+   side.
+3. Open <https://databento.com/portal/keys> and copy the key: 32 characters that start with `db-`.
+4. Install the client: `pip install "commodities-quant[databento]"` (in this repository, `uv sync --all-extras`).
+
+**Store a key.** Keys are read from environment variables only, never from `config.toml`, and the package does not load
+`.env` files. The commands below ask for the key, so it does not stay in the history of the terminal. Never commit a
+key, send it in a chat or put it in a notebook.
+
+Windows (PowerShell), for your user, from the next terminal on:
+
+```powershell
+[Environment]::SetEnvironmentVariable("EIA_API_KEY", (Read-Host "EIA key"), "User")
+```
+
+Without a terminal: Start menu, "Edit environment variables for your account", New, name `EIA_API_KEY`. For Databento, do
+the same with the name `DATABENTO_API_KEY`.
+
+Linux and macOS, for the current terminal:
+
+```bash
+read -rs EIA_API_KEY && export EIA_API_KEY
+```
+
+To keep it, add `export EIA_API_KEY=...` to `~/.profile` with an editor and run `chmod 600 ~/.profile`.
+
+**Check.** Open a new terminal. `keys` says `set` or `missing` and never shows the value:
+
+```bash
+commodities-quant keys
+commodities-quant fetch-data eia
+commodities-quant inventories
+```
+
+**Buy the first history.** Ask the price, then buy. Above the limit nothing is bought:
+
+```bash
+commodities-quant fetch ZS --provider databento --start 2010-06-07 --dry-run
+commodities-quant fetch ZS --provider databento --start 2010-06-07
+commodities-quant --source databento show ZS
+```
+
+The limit is US$ 5 per download. Change it for one call with `--max-usd`, or for good in `config.toml`:
+
+```toml
+[parameters.databento]
+max_usd = 5.0
+```
+
+The files received stay in `data/vendor/databento/raw/` and are never bought twice. Paid prices have their own store, out of
+git; `--source databento`, `COMMODITIES_QUANT_SOURCE` or `data_source` in `config.toml` selects it. The licence is yours:
+do not commit or pass on the prices. The API refuses to serve them. If the command says that prices are many times the
+free ones, stop and check the unit.
+
+`HTTP 403` means that EIA refused the key, and `401` that Databento did: copy it again, without spaces. To
+replace a leaked key, register again at EIA or delete it in the Databento portal, and store the new one.

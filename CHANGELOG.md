@@ -7,9 +7,56 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Databento, a paid provider** (extra `databento`, `fetch ROOT --provider databento`, `services.fetch_paid`): settlements
+  of the CBOT, NYMEX and COMEX roots from June 2010. The price is asked first and nothing is bought above `max_usd`
+  (US$ 5 by default); `--dry-run` only asks. Files received are kept and never bought twice. Paid prices live in
+  `data/vendor/databento/`, chosen with `--source`, `COMMODITIES_QUANT_SOURCE` or `data_source`; the API does not serve
+  them. Not verified with a real key yet.
+- **Paper accounts** (`commodities-quant paper init | run | status | orders | resume`, `services.paper_init`, `paper_run`,
+  `paper_status`, `paper_account`, `paper_resume`, engine `commodities_quant.paper`): follow a backtest signal day by day with
+  whole contracts, next-day fills, costs, a limit per product and for the book, and a drawdown stop. Limits and capital in
+  `[parameters.paper]`. State in `data/paper/<account>/`, ignored by git. No broker and no real order. Without frictions, and
+  when all roots trade on the same days, the daily returns equal `backtest` within 1e-9. Notebook `19_paper.ipynb` (`make nb-19`).
+- **`contract_size`** in `instruments.toml`, from the exchanges' product pages; `services.signal_positions` gives a signal's
+  target positions before limits and costs.
+- **Every parameter in `config.toml`**: tables `[parameters.<section>]` override the package's `parameters.toml` for the SDK,
+  the commands and the API alike (cost limit of paid downloads, signal windows, targets, costs, training windows, risk
+  settings, verdict thresholds, server port). An argument or option still wins. `commodities-quant parameters` shows the
+  values in force and their origin; `config.example.toml` lists them all.
+- **CFTC positioning, point in time** (`commodities_quant.public_data`, `fetch-data cot`, `services.fetch_public`,
+  `services.cot_frame`): the free Commitments of Traders report for every product with a `cftc` code, kept in
+  `data/exogenous/cot.parquet` with the first day each value could be used. The release calendar knows the holidays, the
+  two reports a week that started in December 2026, and the delays of 2013, 2018-19, 2023 and 2025. A revised value is
+  added, never overwritten.
+- **Weather and ENSO, point in time** (`fetch-data weather`, `fetch-data enso`, `commodities-quant weather GROUP`,
+  `services.weather_run`, `services.enso_frame`): daily temperature and rain from NASA POWER for groups of places in the
+  US and Brazil (`weather.toml`, `[weather.<group>]`), with degree days and the anomaly against earlier years; NOAA's
+  Oceanic Nino Index with its regime from the day it was confirmed. Free, no key.
+- **EIA inventories, point in time** (`fetch-data eia`, `commodities-quant inventories`, `services.inventory_run`): weekly US
+  stocks of crude, Cushing crude, gasoline, distillates and natural gas against the same week in the five years before,
+  and the backtest signal `inventory` for `CL RB HO NG`. Needs a free key in `EIA_API_KEY`; the key never reaches a
+  message, a log or a file. Built from the EIA documentation and not yet run with a real key.
+- **`commodities-quant keys`** lists which API keys are set, never their values; `sdk_quick_start.md` chapter 16 has the steps to
+  get and store them.
+- **Regimes and machine learning on stored data**: `services.regime_run` and `services.ml_run`, the commands `regime` and `ml`,
+  the routes `POST /v1/regime` and `POST /v1/ml`, and the backtest signal `ml`. The reports separate the rows a model was
+  fitted on from the rows that test it. `ridge_signal` takes other features (`extra`) and can predict up to the newest row
+  (`tail`). Notebook `18_regimes_and_ml.ipynb` (`make nb-18`).
+- **Backtest signals `hedging` and `speculative`**, and `flip` / `--flip` to trade any signal with the opposite sign (service,
+  command and API). Notebook `17_public_data.ipynb` (`make nb-17`).
+- **Student-t GARCH** (`commodities_quant.risk_models`): `garch_fit(dist="t")` fits fat-tailed shocks and their degrees of
+  freedom (`GarchFit.dist`, `GarchFit.nu`). `fhs_var` and `rolling_var` accept `dist`. `garch_t_var` is the parametric VaR
+  and ES of that model (closed form for one day, simulated beyond), and `rolling_var(method="garch_t")` backtests it.
+  `ccc_covariance` gives the next day's covariance of many assets: a GARCH volatility for each and a constant correlation.
+  `tail_risk_run`, `tail-risk --dist t` and `POST /v1/risk/tail` take `dist`; with `t`, `all` also gives `garch_t`.
+  Notebook 15 has a new section with two figures. On 1,000 returns with a 250-day window and a refit every 21 days,
+  `rolling_var("fhs")` takes about 1 s with `dist="t"`, about twice the time of `dist="normal"`.
+- `special.student_t_pdf`, `student_t_sf` and `student_t_ppf` (no SciPy needed).
+### Added
+
 - **`price-option` command**: price and Greeks of one option on a future, or its implied vol when `--price` is given instead
   of `--vol`. Models: `black76`, `bachelier` (European), `baw`, `bjs`, `tree` (American); `--style american` alone picks
-  `baw`. In Python: `price_option`, `option_vol`, `resolve_model`.
+  `baw`. Defaults in `[parameters.price_option]`. In Python: `price_option`, `option_vol`, `resolve_model`.
 - **Bjerksund-Stensland 2002** (`bjs_price`): a lower bound of the American price, so it may underprice. Against a tree the
   shortfall within 20 % of the money is at most 0.16 % of the strike up to half a year, 0.21 % up to one year and 0.73 %
   up to three; deep in the money, before the exercise trigger, it reaches about 3.2 % of the price (5.1 % of the strike)
@@ -25,18 +72,28 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `exogenous.cot_signal` counts weeks, not reports: with two reports a week the window keeps its length. Weekly histories
+  give the same numbers as before. A `release_date` column now decides when a report counts.
+- **`garch_fit` searches `alpha` up to 0.95 and `beta` down to 0, and some existing results change.** The search used to
+  start on `alpha` 0.005 to 0.35 and `beta` 0.40 to 0.995 and could not pass `alpha` 0.41 or `beta` 0.30.
+  - A fit whose `alpha` was below 0.35 and `beta` above 0.40 is identical.
+  - Any other fit is replaced when the wider search finds a higher likelihood. These are very reactive series, series
+    with almost no volatility clusters, and now and then an ordinary clustered series on which the old search got stuck
+    at `beta` 0.30 (for example 0.30 / 0.30 becomes 0.11 / 0.84).
+  - `fhs_var`, `rolling_var("fhs")` and `tail-risk` follow, and the change can be large: up to about 27 % of the VaR in
+    either direction on simulated series. In 10,000 rolling VaR days of 8 persistent series (250-day window), 6 % of the
+    days changed and 0.4 % moved by more than 5 %.
 - **`POST /v1/options/price`** takes the models `bjs` and `tree` (`steps`), and `style` = `european` or `american`. A model
   that does not price the style is refused (422). `baw` now returns Greeks when asked (it used to refuse them). The answer
   also names the `model` and `style` used. With Greeks the American formulas take at most 12,500 elements a request
   (100,000 without). Requests without the new fields give the same prices.
-
 ### Fixed
 
 - **`backtest` with both `limit_pct` and `max_gross`**: the gross limit was applied before the limit lock, so an asset that
   could not be sold pushed the book over the limit. The open assets now make room for it
   (`execution.executable_positions`). Results change only when both options are given.
 - **Slippage (`slip_sigma`) in the first rows**: nothing was charged until the 60-row volatility existed. It now uses the
-  rows seen so far, from the 20th on. Costs rise a little on those rows.
+  rows seen so far, from the 20th on, and the last estimate after a data gap. Costs rise a little on those rows.
 
 ## [1.1.2] — Unreleased
 

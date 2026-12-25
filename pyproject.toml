@@ -43,6 +43,8 @@ stats = [
     "arch>=9",
     "statsmodels>=0.15",
 ]
+# Paid data, never part of `all`.
+databento = ["databento>=0.94"]
 api = [
     "fastapi>=0.115",
     "uvicorn>=0.32",

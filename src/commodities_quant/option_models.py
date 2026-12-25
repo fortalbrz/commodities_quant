@@ -7,7 +7,7 @@ Pure NumPy (the arrays are small, no GPU path pays). Prices are discounted by ``
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
@@ -598,24 +598,30 @@ def american_implied_vol(
     return float(out) if out.ndim == 0 else out
 
 
-def resolve_model(model: str | None = None, style: str | None = None) -> tuple[str, str]:
+def resolve_model(
+    model: str | None = None, style: str | None = None, defaults: Mapping[str, Any] | None = None
+) -> tuple[str, str]:
     """The model and the exercise style of a request that names either, both or neither.
 
     Args:
         model: ``black76``, ``bachelier`` (European), ``baw``, ``bjs``, ``tree`` (American) or None.
         style: ``european``, ``american`` or None.
+        defaults: ``[parameters.price_option]`` of the settings: ``default_style`` when neither is named, and the
+            ``european_model`` and ``american_model`` of a style without a model (default: :data:`STYLES`).
 
     Returns:
-        ``(model, style)``: no model gives the style's default (:data:`STYLES`), neither gives Black-76.
+        ``(model, style)``: no model gives the style's default, neither gives that of the default style.
 
     Raises:
         ConfigError: An unknown name, or a model that does not price the style.
     """
+    given = defaults or {}
+    if model is None and style is None:
+        style = given.get("default_style", "european")
     if style is not None and style not in STYLES:
         raise ConfigError(f"style must be european or american, got {style!r}")
-    if model is None:
-        style = style or "european"
-        return STYLES[style], style
+    if model is None and style is not None:
+        model = given.get(f"{style}_model", STYLES[style])
     if model not in EUROPEAN_MODELS + AMERICAN_MODELS:
         raise ConfigError(f"model must be one of {', '.join(EUROPEAN_MODELS + AMERICAN_MODELS)}, got {model!r}")
     own = "american" if model in AMERICAN_MODELS else "european"

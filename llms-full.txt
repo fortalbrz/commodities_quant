@@ -13,14 +13,14 @@ cointegration (Johansen with wild-bootstrap p-values, DOLS / FM-OLS / CCR hedge 
 deseasonalization of series (harmonic regression in calendar time, MSTL, unobserved components, tests) and of futures
 curves (a premium per delivery month, Sørensen two-factor model, constant-maturity PCA), strategy validation (deflated
 Sharpe, Reality Check / SPA, PBO, bootstrap, purged splits), commodity signals / regimes / ridge / exogenous data,
-portfolio construction, execution realism, option models (Bachelier, American, SVI, SABR), tail risk (GARCH FHS, EVT, VaR
+portfolio construction, execution realism, option models (Bachelier, American, SVI, SABR), tail risk (normal and Student-t GARCH, EVT, VaR
 backtests, stress, contributions) and data infrastructure (point-in-time vintages, survivorship-aware universe).
 Worked examples with theory and figures: sdk_quick_start.md (its code blocks run in tests/test_sdk_quick_start.py).
 Walkthroughs:
 notebooks/01_data_layer.ipynb,
 notebooks/02_rolls_and_carry.ipynb, notebooks/03_spreads_and_seasonality.ipynb,
 notebooks/04_signals_and_backtest.ipynb, notebooks/05_options_and_risk.ipynb, notebooks/06_http_api.ipynb,
-notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures), notebooks/12_portfolio.ipynb (7), notebooks/13_execution.ipynb (6), notebooks/14_option_models.ipynb (8), notebooks/15_risk_models.ipynb (6), notebooks/16_infrastructure.ipynb (6).
+notebooks/07_relationships.ipynb, notebooks/08_deseasonalization.ipynb, notebooks/09_gallery.ipynb (14 figures), notebooks/10_validation.ipynb (11 figures), notebooks/11_commodity_signals.ipynb (11 figures), notebooks/12_portfolio.ipynb (7), notebooks/13_execution.ipynb (6), notebooks/14_option_models.ipynb (9), notebooks/15_risk_models.ipynb (8), notebooks/16_infrastructure.ipynb (6), notebooks/17_public_data.ipynb (7), notebooks/18_regimes_and_ml.ipynb (4), notebooks/19_paper.ipynb (5).
 Repository: https://github.com/fortalbrz/commodities_quant   License: MIT   Python: >=3.12
 </summary>
 
@@ -63,6 +63,8 @@ ContractSpec (frozen): root, name, exchange, calendar ("us" | "b3" | "weekdays")
   unit, currency="USD", symbols {provider: template}, providers (priority order), backfill=True,
   position_prefix (default root; ZS uses "SB"), mirror: Mirror | None, roll: RollRule = DEFAULT_ROLL,
   roll_months: tuple[int] = () (subset of months held by a rolled position; empty = all listed months).
+  cftc: str = "" (CFTC contract market code, e.g. ZS "005602"; the product joins the COT download).
+  inventory: str = "" (its EIA stock series: crude | cushing | gasoline | distillate | gas).
   .roll_cycle -> roll_months or months   .roll_date(code) -> date (the position leaves `code` at that close)
   .maturity(code) -> date   .expiry(year, month) -> date   .code(year, month) -> str   .contract(code) -> ContractId
   .symbol(provider, code) -> str   .parse_symbol(provider, symbol) -> code | None   .is_session(day) -> bool
@@ -83,7 +85,7 @@ calendars: CALENDARS {"us", "b3", "weekdays"} -> is_session(day); us_holidays(ye
 
 # --- configuration (config.py) ---
 from commodities_quant.config import load_settings, Settings
-load_settings(path=None) -> Settings   (ConfigError on unknown keys / bad values)
+load_settings(path=None, data_source=None) -> Settings   (ConfigError on unknown keys / bad values); .with_source("free"|"databento"); .parameters[section][key]
 Settings(data_dir, device, instruments, provider_options, source)   frozen
   .device_for(device=None) -> device if given, else the configured one (None for "auto": the benchmarked default)
   .spec(root) -> ContractSpec   .history_path(root) -> data_dir/curves/<root>_curve_history.parquet
@@ -384,7 +386,7 @@ cusum(returns, k=0.5, h=5.0, min_rows=60) -> DataFrame (z, s_pos, s_neg, signal)
   with the expanding mean / std of the PREVIOUS rows; signal = +-1 on the alarm row, then the sums restart.
 
 # --- ml signal (ml.py) ---
-ridge_signal(panel, horizon=5, lookbacks=(21,63,126,252), train_rows=756, step=63, alpha=10.0) -> MLResult(pred, ic, rank_ic,
+ridge_signal(panel, horizon=5, lookbacks=(21,63,126,252), train_rows=756, step=63, alpha=10.0, extra=None {name: frame}, tail=False) -> MLResult(pred, ic, rank_ic,
   hit_rate, r2_oos, n_obs, coef, refits, train_end): pooled ridge of the next-horizon return / sigma on trailing returns /
   (sigma sqrt(lookback)); windows from validation.walk_forward with the last horizon training rows purged; predictions only
   on test windows (NaN before the first); r2_oos is against a zero forecast.
@@ -394,17 +396,37 @@ align_release(frame, index, value, date_col, release_col=None, lag_days=0, max_a
   value RELEASED on or before each date (release = release_col, else date + lag_days); NaN rows never replace a value.
 load_cot(source, columns=None) -> DataFrame (report_date, market, open_interest, prod_long, prod_short, mm_long, mm_short)
   from a CFTC disaggregated CSV / frame (CFTC_DISAGGREGATED maps the column names); missing file / column: ConfigError.
-cot_pressure(cot, market) -> (report_date, hedging, speculative) = (long - short) / open interest.
+cot_pressure(cot, market) -> (report_date, hedging, speculative[, release_date]) = (long - short) / open interest; `market` = exact
+  CFTC code when the frame has `code`, else text in the market name.
 cot_signal(cot, panel, markets, column="hedging", window=156, lag_days=4, max_age_days=21) -> centred trailing percentile 2 pct - 1, usable
   from the next trading day after the release (Tuesday report, Friday afternoon release, so +4 days); older than max_age_days:
-  NaN; unmatched asset: NaN + warning. The sign is left to the caller.
+  NaN; unmatched asset: NaN + warning. The sign is left to the caller. `window` counts weeks (the last report of each earlier week);
+  a release_date column replaces lag_days.
 stocks_to_use(stocks, use), seasonal_anomaly(series, years=5, tol_days=15), surprise_z(actual, expected, min_obs=12),
   degree_days(temperature, base=18.3) -> (hdd, cdd), enso_regime(oni, threshold=0.5, min_run=5) -> +1 / -1 / 0 confirmed
-  after min_run consecutive periods. Nothing is downloaded; revised data is out of scope (pass first releases).
+  after min_run consecutive periods. Nothing is downloaded here; revised data is out of scope (pass first releases).
+
+# --- public data (public_data.py): free downloads, kept point in time ---
+HttpClient(session=None, timeout=60, retries=3, backoff=1.0)   retries network errors, 429, 5xx
+fetch_cot(codes, start, end, client) -> PublicFetch(frame: series "<code>:<field>", observed, vintage, value; errors)
+  fields open_interest, prod_long, prod_short, mm_long, mm_short; vintage = first usable day = release + 1. Any failure: empty + errors.
+cot_release_dates(reports) -> 3 federal business days after the report date, 2 from 2026-12-14, COT_LATE for announced delays
+fetch_weather(lat, lon, start, end, client) -> series "<lat>,<lon>:<tmax|tmin|rain>" (NASA POWER, C and mm, from 1981), usable day + 3
+fetch_oni(client) -> series "oni"; observed = last day of the 3-month season, usable on the 10th of the next month
+EIA_SERIES {crude, cushing, gasoline, distillate, gas: EiaSeries(code, title, unit, report)}
+eia_release_dates(weeks, report="petroleum"|"gas") -> third federal business day from Monday / Tuesday; EIA_LATE for announced delays
+fetch_eia(names, start, end, client, key) -> one series per name, usable the day after its release; failed series in errors; no message or log holds the key
+merge_vintages(stored | None, new, today) -> (store, added, revised)   a changed value is a new row usable from today + 1;
+  store columns: series, observed, vintage, value, reconstructed (published over 14 days before its download)
+cot_table(store) -> frame for cot_signal (report_date, code, market, ..., release_date), first published values
+weather.py: WeatherPoint(name, lat, lon) .key; WeatherGroup(name, title, points); load_weather_groups(overrides) (built-ins us_grains,
+  us_heating, br_soy, br_coffee; config [weather.<group>] title, points = [{name, lat, lon}] replaces the whole group);
+  anomaly(series, window=30, years=10) = trailing sum - mean of the same calendar day in each of the earlier years (all needed)
+The disaggregated report started on 2009-09-04 (smaller markets 2009-12-04): earlier rows were computed later by the CFTC.
 
 # --- execution realism (execution.py): optional inputs, defaults change nothing ---
 execution_costs(panel, base, volume=None, ref_volume=None, alpha=0.5, clip=(0.25, 4.0), slip_sigma=0.0, sigma_window=60) -> cost frame:
-  base * clip((ref / volume) ** alpha) + slip_sigma * trailing sigma (rows seen so far until the window is full; 0 before 20 rows). base = asset -> number (absent 0) or a quoted-spread frame; ref default
+  base * clip((ref / volume) ** alpha) + slip_sigma * trailing sigma (from 80 % of the window on; earlier the rows seen so far, from the 20th; after a gap the last value). base = asset -> number (absent 0) or a quoted-spread frame; ref default
   = expanding median of volume (neutral until 20 rows); missing volume carried forward (none yet: neutral, one warning); zero volume = the
   worst multiplier. alpha < 0, slip_sigma < 0, bad clip, unknown asset: ConfigError.
 limit_locked(panel, limit, tol=0.01) -> bool frame where |pnl| >= limit * (1 - tol) (limit: number for all, or asset -> limit);
@@ -437,6 +459,8 @@ services.backtest_run / `backtest` command / POST /v1/backtest accept sizing ("p
   cov_window=252, buffer=0.0, max_gross=None. Defaults leave results unchanged.
 
 # --- special functions (special.py) ---
+student_t_pdf(x, nu), student_t_sf(x, nu), student_t_ppf(p, nu) -> float   standard Student-t (variance nu / (nu - 2)), scalars, no SciPy;
+  tested for nu 0.8 to 100 (sf 1e-11, ppf 1e-9 relative for tails down to 1e-6); ppf NaN outside (0, 1) or when Newton does not reach the quantile
 erfc(x, xp), norm_cdf(x, xp), norm_pdf(x, xp), norm_ppf(p, xp): elementwise on NumPy or CuPy, no SciPy. erfc is the
   power series (|x| < 1.5) + continued fraction (< 30) CPython's math module used: abs <= 1e-15, rel <= 1e-13 vs
   math.erfc. norm_ppf: Acklam + one Halley step (round trip 1e-13). NaN in -> NaN out.
@@ -458,7 +482,8 @@ bjs_price(f, k, t, sigma, r=0.0, is_call=True) -> American option by Bjerksund-S
 american_greeks(f, k, t, sigma, r=0.0, is_call=True, model="baw"|"bjs"|"tree", steps=500) -> delta/gamma/vega/theta/rho, central differences (the
   tree moves by nodes and steps of its own lattice; vega = 2 (t dV/dt - r dV/dr) / sigma). Least accurate near the exercise trigger.
 american_implied_vol(price, f, k, t, r=0.0, is_call=True, model="baw", steps=500) -> lognormal vol; NaN + one warning at or below intrinsic value.
-resolve_model(model=None, style=None) -> (model, style): neither -> black76; style alone -> black76 | baw; a model that does not price the
+resolve_model(model=None, style=None, defaults=None) -> (model, style): neither -> black76; style alone -> black76 | baw (defaults = [parameters.price_option]:
+  default_style, european_model, american_model; the command and the API pass it, price_option and option_vol do not); a model that does not price the
   style -> ConfigError. EUROPEAN_MODELS = black76, bachelier; AMERICAN_MODELS = baw, bjs, tree.
 price_option(f, k, t, sigma, r=0.0, is_call=True, *, model=None, style=None, greeks=False, steps=500, device=None) -> OptionValue(model, style, price,
   greeks | None); option_vol(price, f, k, t, r=0.0, is_call=True, *, model=None, style=None, steps=500, device=None) -> implied vol of any model.
@@ -494,15 +519,23 @@ load_universe(source, columns=None) -> DataFrame(root, listed, delisted, reason)
   survivorship_bias(returns, universe, lag=1) -> SurvivorshipBias(table by year: pit, survivor, bias; mean_bias; note).
 
 # --- tail-risk models (risk_models.py): pure NumPy on a return series; losses positive; data problems NaN + note, bad arguments ConfigError ---
-garch_fit(returns) -> GarchFit(omega, alpha, beta, mean, loglik, sigma, resid, next_sigma2, n, ok)   Gaussian GARCH(1,1), variance targeting,
-  vectorised grid + refinement (no optimiser library); < 100 finite returns or no variance: ok False, NaN, warning.
-fhs_var(returns, level=0.99, horizon=1, n_sims=10000, seed=0) -> TailRisk(method, level, horizon, var, es, n, xi, note)  filtered historical
-  simulation; n_sims x horizon <= 10^7 else ConfigError.   evt_var(returns, level=0.99, threshold_q=0.95, horizon=1): peaks over threshold,
+garch_fit(returns, dist="normal"|"t") -> GarchFit(omega, alpha, beta, mean, loglik, sigma, resid, next_sigma2, n, ok, dist, nu)   GARCH(1,1),
+  variance targeting, alpha up to 0.95, alpha + beta <= 0.9999, vectorised grid + refinement (no optimiser library); t shocks have unit variance,
+  nu in [2.1, 100] (NaN for normal);
+  normal: a fit with alpha < 0.35 and beta > 0.40 comes from the 1.1.2 search, unchanged; < 100 finite returns or no variance: ok False, NaN, warning.
+fhs_var(returns, level=0.99, horizon=1, n_sims=10000, seed=0, dist="normal") -> TailRisk(method, level, horizon, var, es, n, xi, note)  filtered
+  historical simulation; dist changes the volatility filter only (the shocks are the residuals); n_sims x horizon <= 10^7 else ConfigError.
+garch_t_var(returns, level=0.99, horizon=1, n_sims=10000, seed=0) -> TailRisk   parametric tail of the t GARCH: closed form for one day; horizon > 1
+  simulates independent t shocks through the recursion (no square-root rule).
+ccc_covariance(returns [time x asset], dist="normal") -> next-day covariance asset x asset (frame for a frame): GARCH volatility of each asset,
+  constant correlation of the residuals; an asset without a fit: NaN row and column; < 100 common days: all NaN (logged).
+evt_var(returns, level=0.99, threshold_q=0.95, horizon=1): peaks over threshold,
   GPD by probability-weighted moments (gpd_fit -> (xi, beta)); needs 20 exceedances; xi >= 1: ES NaN; horizon by sqrt(h).
 historical_tail(returns, level, horizon) (overlapping sums) and normal_tail(returns, level, horizon).
 var_exceptions(returns, var) -> bool (return < -VaR; NaN = no exception); kupiec_pof(exceptions, level), christoffersen_independence(exceptions),
   christoffersen_cc(exceptions, level) -> TestResult(stat, pvalue, n, exceptions) (small p rejects).
-rolling_var(returns, method="historical"|"normal"|"ewma"|"fhs", level=0.99, window=250, refit=21) -> Series: VaR of day t from returns before t.
+rolling_var(returns, method="historical"|"normal"|"ewma"|"fhs"|"garch_t", level=0.99, window=250, refit=21, dist="normal") -> Series: VaR of day t from
+  returns before t (dist: shocks of the fhs filter; garch_t always uses t).
 shock_stress(exposures, {root: simple return}) and window_stress(returns, exposures, start, end) -> StressResult(pnl, by_asset, worst_day_pnl,
   covered_days, note); STRESS_WINDOWS holds dates only (lehman_2008, covid_2020, oil_negative_2020, us_drought_2012): the P&L comes from the
   caller's history, an uncovered window is NaN + note.
@@ -585,6 +618,39 @@ services.instruments_table(settings), services.spreads_table(settings) -> DataFr
 services.asset_frames(settings, assets, depth=1) -> AssetFrames(frames, yields, spread_names, skipped)
 services.backtest_run(settings, signal, assets, lookback=None, skip=21, target=0.10, vol_window=60, cost_bps=2.0,
   by="month", min_years=3, depth=1) -> BacktestRun(result | None, stats | None, assets, skipped)
+  also flip=False (opposite sign); signals hedging / speculative read the stored COT (lookback = weeks, default 156; inventory = the stored EIA stocks, lookback = years, default 5; DataNotFoundError
+  without `fetch-data cot`, ConfigError when no asset has a cftc code; spreads get no score)
+services.signal_positions(settings, signal, assets, lookback=None, skip=21, target=0.10, vol_window=60, by="month", min_years=3, depth=1,
+  sizing="per_asset", cov_window=252, buffer=0.0, flip=False) -> (positions | None, AssetPanel | None, AssetFrames): targets decided at each
+  close, before limits and costs (backtest_run and paper accounts use it)
+services.paper_init(settings, account, signal, roots, start=None, options=None, capital=1e6, max_gross=2.0, max_product=0.40,
+  max_drawdown=0.20, fill="next", cost_bps=2.0, slip_bps=1.0, fractional=False, limit_pct=None, today=None) -> PaperAccount(name, signal, roots,
+  rules: PaperRules, limit_pct, parameters, products, created, start, state: PaperState, through, resumes). Defaults: [parameters.paper]. Freezes the
+  sections backtest (signal keys), lookback, trend, model_window, public_data, the product facts, and the automatic window of ml. options: those signal keys + lookback. USD roots with a
+  contract_size only; no spreads. ConfigError otherwise. Files: <data_dir>/paper/<account>/account.json + orders|fills|positions|equity.parquet
+services.paper_run(settings, account, end=None) -> PaperRun(account, days, fills, waiting {root: last day}, saved, silent, missing). Idempotent; stops at
+  the last day every root has.   services.paper_account(settings, account) -> PaperAccount
+services.paper_status(settings, account) -> PaperStatus(account, ledgers {orders, fills, positions, equity}, stats: PerformanceStats | None)
+services.paper_resume(settings, account) -> PaperAccount: lifts the drawdown stop, peak = equity
+paper.simulate(state: PaperState, days, markets: {root: Market(prices, held, multiplier, expiry)}, targets, rules: PaperRules, locked=None) -> PaperBook(state,
+  orders, fills, positions, equity). Day t: mark, stop check, fill yesterday's orders, decide on equity of t, order for t+1 (fill="close": at t).
+  Stop: orders only reduce; a roll keeps the size; both sides of a roll fill together or wait; an
+  order that waited is decided again; an expired contract without prices is closed at its last mark.
+services.regime_run(settings, asset, n_states=2, fit_rows=None, k=0.5, h=5.0, depth=1) -> RegimeRun(asset, result: RegimeResult, shifts
+  (cusum frame), states (mean, volatility a year, expected_days, in_sample, out_of_sample shares), fit_rows, as_of, note)
+services.ml_run(settings, assets, features=None (carry | hedging | speculative | inventory), horizon=5, train_rows=None, step=63,
+  alpha=10, depth=1) -> MLRun(result: MLResult | None, train_rows, lookbacks, first_prediction, latest, note, assets, skipped; .pred)
+  automatic window: 756 rows from 1,008 rows of history on, else max(250, half) and lookbacks 5, 21, 63, with a note.
+  backtest signal "ml" = sign of these predictions (lookback = train_rows, 0 = automatic), flat before the first one
+services.fetch_paid(settings, root, start=None, end=None, max_usd=5.0, days=400, dry_run=False, provider=None, today=None) ->
+  PaidFetch(root, first, last, usd, limit, status "quoted" | "refused" | "empty" | "failed" | "saved", path, rows, versus_free, unit_doubt)
+  PAID (Databento, CBOT/CME/NYMEX/COMEX, from 2010-06-06): asks the price, buys only within max_usd, saves in <data_dir>/vendor/databento
+services.fetch_public(settings, source ("cot" | "weather" | "enso" | "eia"), start=None, end=None, client=None, today=None) -> PublicRun(source, path, start, end, added,
+  revised, last, errors)   merges into <data_dir>/exogenous/<source>.parquet; what failed is left unchanged (weather: per place)
+services.weather_run(settings, group, window=30, years=10) -> WeatherRun(group, frame (tmax, tmin, rain, hdd, cdd, *_anomaly, available),
+  window, years), first stored values;  services.inventory_run(settings, years=5) -> InventoryRun(table (series, title, unit, week, level,
+  change, anomaly, anomaly_pct, available), history, years);  services.key_status() -> variable, status (set | missing), use;  services.enso_frame(settings) -> season_end, oni, available, regime
+services.public_store(settings, source) -> stored vintages;  services.cot_frame(settings) -> cot_table of the store
 services.sweep_run(settings, assets, lookbacks, skips, vol_windows, target=0.10, cost_bps=2.0, device=None, depth=1)
   -> SweepRun(table, assets, skipped)
 services.validate_run(settings, assets, lookbacks, skips, vol_windows, target=0.10, cost_bps=2.0, depth=1, n_boot=1000,
@@ -598,8 +664,8 @@ services.vintage_run(source, when=None, columns=None) -> VintageRun(vintages, kn
   (default: the latest vintage); `stats` = RevisionStats (revision of last vs first release, mean, sd, share up, t)
 services.universe_run(source, settings=None, roots=None, when=None, lag=1, columns=None) -> UniverseRun(universe, members, survivors,
   bias | None, when)   with `roots` (stored roots, needs settings) also the survivorship bias of their front returns
-services.tail_risk_run(settings, roots, weights=None, methods="all"|"historical"|"normal"|"fhs"|"evt", level=0.99, horizon=1, window=1000,
-  sims=10000, seed=0, backtest=True) -> TailRiskRun(results [TailRisk], backtests {method: n, exceptions, expected, kupiec_p,
+services.tail_risk_run(settings, roots, weights=None, methods="all"|"historical"|"normal"|"fhs"|"evt"|"garch_t", level=0.99, horizon=1, window=1000,
+  sims=10000, seed=0, backtest=True, dist="normal"|"t" (t: the fhs filter is a t GARCH and "all" adds garch_t)) -> TailRiskRun(results [TailRisk], backtests {method: n, exceptions, expected, kupiec_p,
   independence_p, cc_p}, weights, as_of | None, n_returns)   portfolio return = weights . front log returns on common dates
   (default equal weights); a method without enough data is NaN + note; the one-day rolling-VaR backtest needs 280 returns.
 services.relationship_series(settings, assets, kind="levels"|"returns", depth=1) -> (frame date x asset, skipped)
@@ -619,7 +685,7 @@ services.curve_season_run(settings, root, basis="months"|"fourier", harmonics=2 
 
 # --- HTTP API (api.py, extra `api`; importing it without the extra raises DependencyError) ---
 api.create_app(settings=None) -> FastAPI      api.serve(port=8765, settings=None)  # uvicorn on 127.0.0.1 only
-api.HOST = "127.0.0.1", api.DEFAULT_PORT = 8765; api.to_records(frame), api.jsonable(value): ISO dates, NaN -> None
+api.HOST = "127.0.0.1", port [parameters.serve] = 8765; api.to_records(frame), api.jsonable(value): ISO dates, NaN -> None
 </python_api>
 
 <http_api>
@@ -634,7 +700,10 @@ GET  /v1/carry/{root}?near&far&start&end     {root, unit, rows}
 GET  /v1/spreads/{name}/series?depth&start&end   {name, unit, depth, rows}
 GET  /v1/seasonal/{target}?by=month|week|dayofyear&depth   {target, series, unit, by, rows}
 POST /v1/backtest   {signal, assets, lookback?, skip, target, vol_window, cost_bps, by, min_years, depth,
-                     include_daily} -> {signal, assets, skipped, stats | null, daily?}
+                     flip, include_daily} -> {signal, assets, skipped, stats | null, daily?}
+POST /v1/regime     {asset, n_states, fit_rows?, k, h, depth, include_daily} -> {asset, as_of, fit_rows, note, states, current, daily?}
+POST /v1/ml         {assets, features, horizon, train_rows?, step, alpha, depth, include_daily} -> {assets, skipped, note, train_rows,
+                     lookbacks, first_prediction, out_of_sample | null, coefficients, latest, daily?}
 POST /v1/sweep      {assets, lookbacks, skips, vol_windows, target, cost_bps, device, depth} -> {assets, skipped, rows}
 POST /v1/validate   the sweep body + {n_boot (2..9999), mean_block?, n_blocks (4..20), seed} -> {assets, skipped, verdict,
                      best, n_trials, n_obs, first_row, dsr, pbo, spa, ci, table}; NaN -> null; verdict null if no data
@@ -649,8 +718,8 @@ POST /v1/options/surface  {quotes, rate, grid?: {k: [...], t: [...]}} -> {underl
 POST /v1/risk       {portfolio: [{underlying, kind, strike?, expiry?, quantity, forward, vol?, rate?}], method=all,
                      level=0.99, horizon=1, window=500, paths=100000, seed=0, as_of?, device}
                      -> {as_of, currency, results: [{method, level, horizon, var, es, n_scenarios, currency, as_of, note}]}
-POST /v1/risk/tail  {roots, weights?: {root: fraction}, method=all|historical|normal|fhs|evt, level=0.99, horizon=1, window=1000,
-                     sims=10000 (sims x horizon <= 10^7 for fhs), seed=0, backtest=true}
+POST /v1/risk/tail  {roots, weights?: {root: fraction}, method=all|historical|normal|fhs|evt|garch_t, dist=normal|t, level=0.99, horizon=1,
+                     window=1000, sims=10000 (sims x horizon <= 10^7 for fhs and garch_t), seed=0, backtest=true}
                      -> {as_of, weights, n_returns, results: [{method, level, horizon, var, es, n, xi, note}], backtests}
 POST /v1/leadlag    {x, y, max_lag=10 (1..60), depth} -> {assets, n, ccf, hy, granger | null}
 POST /v1/cointegration  {assets (2..12), det_order=0|1, k_ar_diff? (0..24), bootstrap=399 (0..9999), seed=0,
@@ -690,9 +759,22 @@ commodities-quant seasonal TARGET [--by month|week|dayofyear] [--depth 1] [--con
   TARGET = a spread name (its pnl) or a root (front continuous log returns); prints the profile
 commodities-quant backtest SIGNAL ASSET... [--lookback N] [--skip 21] [--target 0.10] [--vol-window 60] [--cost-bps 2]
   [--by month] [--min-years 3] [--depth 1] [--config F] [--output F]   -> backtest_path(SIGNAL); prints the statistics
-  SIGNAL = momentum | carry | value | seasonal | skewness | idio_vol | trend (skewness / idio_vol: cs_rank positions; trend:
+  SIGNAL = momentum | carry | value | seasonal | skewness | idio_vol | trend | hedging | speculative | inventory | ml; --flip = opposite sign (skewness / idio_vol: cs_rank positions; trend:
   vol_target(forecast / 10); the others vol_target(ts_sign(score))); ASSET = roots and/or spread names; positions = vol_target(ts_sign(score));
   roots cost --cost-bps of notional per unit traded, spreads 0. An asset without data is skipped (1 if none has data).
+commodities-quant weather GROUP|enso [--window 30] [--years 10] [--rows 10] [--config F]   from the stored data (1 when nothing is stored)
+commodities-quant regime ASSET [--states 2] [--fit-rows N] [--depth 1] [--config F]   HMM states and CUSUM shifts (1 when the history is too short)
+commodities-quant paper init ACCOUNT SIGNAL ROOT... [--start D] [--lookback N] [--target X] [--sizing S] [--buffer X] [--flip] [--capital X]
+  [--max-gross 2] [--max-product 0.4] [--max-drawdown 0.2] [--fill next|close] [--cost-bps 2] [--slip-bps 1] [--fractional] [--limit-pct X] [--config F]
+commodities-quant paper run ACCOUNT [--end D] | paper status ACCOUNT | paper orders ACCOUNT | paper resume ACCOUNT   [--config F]
+commodities-quant ml ASSET... [--feature F]... [--horizon 5] [--train-rows N] [--step 63] [--alpha 10] [--depth 1] [--config F]
+commodities-quant inventories [--years 5] [--config F]   US stocks against the same week in earlier years
+commodities-quant [--source free|databento] COMMAND ...   price store of any command
+commodities-quant fetch ROOT --provider databento [--start D] [--end D] [--max-usd X] [--dry-run]   PAID; exit 1 above the limit
+commodities-quant parameters [SECTION] [--config F]   every parameter in force and its origin (package | config.toml)
+commodities-quant keys   which API keys are set (never the values)
+commodities-quant fetch-data cot|weather|enso|eia [--start D] [--end D] [--config F]   free public data into data/exogenous/ (default: from shortly before the
+  last stored date, or everything); 1 when a download fails (what failed is left unchanged)
 commodities-quant sweep momentum ASSET... [--lookbacks 63,126,252] [--skips 21] [--vol-windows 60] [--target 0.10]
   [--cost-bps 2] [--device cpu|gpu|auto] [--depth 1] [--config F] [--output F]   -> backtest_path("momentum_sweep");
   prints the table sorted by Sharpe (2 when no combination is valid)
@@ -704,14 +786,14 @@ commodities-quant iv QUOTES [--rate 0] [--config F] [--output F]   -> options_pa
   from the file come from the stored histories; prints the ATM vol of each (date, root, expiry); 1 when no quote is
   usable or no vol could be computed, 2 for a bad file
 commodities-quant price-option --forward F --strike K --years T (--vol V | --price P) [--rate 0] [--call/--put]
-  [--model black76|bachelier|baw|bjs|tree] [--style european|american] [--steps 500]   price and Greeks of one option; with
+  [--model black76|bachelier|baw|bjs|tree] [--style european|american] [--steps 500] [--config FILE]   price and Greeks of one option; with
   --price its implied vol first. 2 for bad or contradictory options, 1 when there is no price or no implied vol
 commodities-quant serve [--port 8765] [--config F]   the HTTP API (see <http_api>)
 commodities-quant vintages FILE [--as-of D]   FILE = CSV observed, vintage, value (one row per publication): the series as known on D
   (default: the latest vintage) and the revision statistics (mean, share up, t); 1 for an empty file, 2 for a bad file
 commodities-quant universe FILE [--as-of D] [--roots R]... [--lag 1] [--config F]   FILE = CSV root, listed, delisted[, reason]: roots
   tradable and still listed on D; with --roots the survivorship bias (survivors only against tradable at the time) on stored roots
-commodities-quant tail-risk ROOTS... [--method all|historical|normal|fhs|evt] [--level 0.99] [--horizon 1] [--window 1000]
+commodities-quant tail-risk ROOTS... [--method all|historical|normal|fhs|evt|garch_t] [--dist normal|t] [--level 0.99] [--horizon 1] [--window 1000]
   [--weights ZS=0.7,ZC=0.3] [--sims 10000] [--seed 0] [--backtest/--no-backtest] [--config F]   VaR and ES of a weighted portfolio
   of roots (fractions of capital) and the Kupiec / Christoffersen tests of the one-day rolling VaR
 commodities-quant risk PORTFOLIO [--method all|historical|parametric|mc] [--level 0.99] [--horizon 1] [--window 500]
@@ -737,7 +819,11 @@ Env vars (.env.example):
   COMMODITIES_QUANT_DEVICE = auto | cpu | gpu   compute device; overrides config.toml `device`; default auto
   COMMODITIES_QUANT_CONFIG = path               config file when no --config / path argument is given
   COMMODITIES_QUANT_HOME = path                 default data_dir is $COMMODITIES_QUANT_HOME/data (else ./data)
-Config file (config.toml, template config.example.toml): keys data_dir, device, [providers.<name>] (constructor
+  COMMODITIES_QUANT_SOURCE = free | databento    price store (argument / --source > this > data_source in the file > free)
+  DATABENTO_API_KEY = key                       paid data; read only from the environment, never logged or stored
+  EIA_API_KEY = key                             free EIA key, read only from the environment (fetch-data eia); never logged or stored
+Config file (config.toml, template config.example.toml): keys data_dir, data_source, device, [parameters.<section>]
+  (every default of the services, commands and API bodies, from parameters.toml: argument > file > package; "none" = not set), [providers.<name>] (constructor
   options), [instruments.<ROOT>] (add a product or override keys of a built-in one), [spreads.<name>] (add a spread
   or override keys of a built-in one). Search order: argument >
   $COMMODITIES_QUANT_CONFIG > ./config.toml > built-in defaults. Relative data_dir and path-like provider

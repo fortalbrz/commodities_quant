@@ -29,7 +29,7 @@ series, roll yield, spreads with unit conversion (crush, crack, FOB premium, cal
 - Portfolio construction (Ledoit-Wolf, risk parity, HRP, a book-level volatility target, no-trade bands, limits, capacity),
 - Execution realism (liquidity-aware costs, roll spreading, limit-locked days, BRL / USD),
 - Option models (Bachelier, American options, SVI and SABR smiles, delta-hedged P&L, variance risk premium),
-- Tail risk (GARCH filtered simulation, generalised Pareto tails, VaR backtests, stress, risk contributions),
+- Tail risk (normal and Student-t GARCH, filtered simulation, generalised Pareto tails, VaR backtests, stress, risk contributions),
 - Data infrastructure (point-in-time vintages of revised data, a survivorship-aware universe),
 - CLI and a local HTTP API. 
 
@@ -58,8 +58,11 @@ Walkthroughs (all run offline on the shipped seed data; `make nb-NN` rebuilds on
  - [12 - portfolio](notebooks/12_portfolio.ipynb): Ledoit-Wolf covariance, equal / inverse-vol / risk-parity / HRP weights, a book that holds its volatility target, no-trade bands, gross and margin limits, capacity under square-root impact (`make nb-12`)
  - [13 - execution](notebooks/13_execution.ipynb): costs that follow liquidity, flat against liquidity-aware by signal speed, spreading the roll, limit-locked days, BRL against USD (`make nb-13`)
  - [14 - option models](notebooks/14_option_models.ipynb): Bachelier for negative prices, American puts (Barone-Adesi-Whaley against a tree), SVI smiles with butterfly and calendar checks, delta-hedged P&L attribution, the variance risk premium, a second American formula (Bjerksund-Stensland) with its shortfall below a tree, and a SABR smile with its failing wings (`make nb-14`)
- - [15 - risk models](notebooks/15_risk_models.ipynb): a VaR that follows the volatility (GARCH filtered simulation), Kupiec and Christoffersen backtests, the generalised Pareto tail, stress windows and shocks, risk contributions and factor attribution (`make nb-15`)
+ - [15 - risk models](notebooks/15_risk_models.ipynb): a VaR that follows the volatility (GARCH filtered simulation), Kupiec and Christoffersen backtests, the generalised Pareto tail, stress windows and shocks, risk contributions and factor attribution, Student-t shocks and a next-day covariance (`make nb-15`)
  - [16 - data infrastructure](notebooks/16_infrastructure.ipynb): revised fundamentals read point in time (vintages, look-ahead gap, revision bias) and a survivorship-aware universe (who was tradable when, what survivors-only hides) (`make nb-16`)
+ - [17 - public data](notebooks/17_public_data.ipynb): CFTC positioning with its real release dates, what a government shutdown does to the signal, both signs in the backtest, rain in the Brazilian soybean belt, El Nino when it was known, oil and gas stocks against the season (`make nb-17`)
+ - [18 - regimes and machine learning](notebooks/18_regimes_and_ml.ipynb): the hidden Markov model, the CUSUM and the walk-forward ridge through the services, in and out of sample (`make nb-18`)
+ - [19 - paper account](notebooks/19_paper.ipynb): the account next to its backtest, what the fills and costs take, the limits and what the drawdown stop does not do (`make nb-19`)
 
  
 ## What's new
@@ -84,7 +87,8 @@ a verdict (`robust`, `overfit`, `inconclusive`). The best of 58 momentum combina
 EWMAC **trend ensemble**), `regime` (a forward-filtered Gaussian **HMM** and **CUSUM**, no look-ahead), `ml` (a purged
 walk-forward **ridge** signal scored by its out-of-sample information coefficient) and `exogenous` (CFTC **COT**
 positioning, stocks-to-use, report surprises, degree days, ENSO; every number is usable from its **release date**, not
-the date it describes). `skewness`, `idio_vol` and `trend` are also `backtest` signals.
+the date it describes). `skewness`, `idio_vol` and `trend` are also `backtest` signals. The COT is downloaded for you:
+`fetch-data cot`, then `backtest hedging` or `backtest speculative` ([notebook 17](notebooks/17_public_data.ipynb)).
 
 ![Three curve factors per root](docs/img/signals_curve_factors.png)
 
@@ -119,7 +123,8 @@ underprice, never overprice.
 
 `risk_models`, `services.tail_risk_run`, `commodities-quant tail-risk`, `POST /v1/risk/tail`: **GARCH(1,1)** with
 **filtered historical simulation**, **peaks-over-threshold EVT** (generalised Pareto), rolling **VaR backtests** (Kupiec,
-Christoffersen), **stress** by window and by shock, and Euler **risk contributions**. `risk_run` (historical, normal and
+Christoffersen), **stress** by window and by shock, and Euler **risk contributions**. `--dist t` fits **Student-t shocks**
+and adds their parametric VaR (`garch_t_var`); `ccc_covariance` gives the next day's covariance of several markets. `risk_run` (historical, normal and
 Monte Carlo VaR of futures and options books) stays as it was.
 
 ![A VaR that follows the volatility](docs/img/risk_filtered_var.png)
@@ -133,7 +138,7 @@ Both read files you bring: nothing is downloaded.
 
 ![Survivorship bias](docs/img/infra_survivorship_bias.png)
 
-Not in the package by design: paid data providers, a paper / live order layer, longer seed data. See
+Not in the package by design: real orders and a broker connection. See
 [future features](docs/future_features.md) for what is still open.
 
 ## Gallery
@@ -226,6 +231,20 @@ commodities-quant sweep momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   
 commodities-quant validate momentum ZS ZC CL --lookbacks 63,126,252 --skips 0,21   # is the best cell more than luck? DSR, PBO, SPA
 commodities-quant backtest trend ZS ZM CL --sizing risk_parity --buffer 0.2 --max-gross 3   # book-level sizing, no-trade band, gross cap
 commodities-quant backtest trend ZS ZM CL     # also: skewness, idio_vol (Carver EWMAC ensemble for trend)
+commodities-quant fetch-data cot              # CFTC positioning since 2006, kept point in time (free, no key)
+commodities-quant fetch-data weather          # daily temperature and rain of the crop and heating regions (NASA POWER; also: enso)
+commodities-quant weather br_soy              # rain, degree days and their anomaly against the ten years before
+commodities-quant paper init beans momentum ZS --lookback 126 --start 2025-01-02  # a paper account: whole contracts, limits, costs
+commodities-quant paper run beans             # add the new stored days; then `paper orders beans`, `paper status beans`
+commodities-quant parameters backtest         # parameters in force; change them in config.toml, [parameters.backtest]
+commodities-quant keys                        # which API keys are set, and where to get them
+commodities-quant fetch ZS --provider databento --start 2010-06-07 --dry-run  # price of the PAID settlement history
+commodities-quant --source databento backtest carry ZS  # the same commands on the paid store
+commodities-quant fetch-data eia              # weekly US oil and gas stocks (free key in EIA_API_KEY)
+commodities-quant inventories                 # stocks against the same week in the five years before
+commodities-quant regime ZS                   # calm and stressed states (HMM) and mean shifts (CUSUM)
+commodities-quant ml ZS ZC --feature hedging  # walk-forward ridge prediction, scored out of sample; also `backtest ml`
+commodities-quant backtest hedging ZS ZC CL   # also: speculative, inventory (CL RB HO NG); --flip trades the opposite sign
 commodities-quant iv chain.csv                # Black-76 implied vols of an option quote file into data/options/
 commodities-quant price-option --forward 1400 --strike 1450 --years 0.5 --rate 0.04 --vol 0.2 --put --model bjs  # price, Greeks
 commodities-quant price-option --forward 1400 --strike 1450 --years 0.5 --rate 0.04 --price 105 --put --style american  # implied vol
@@ -233,6 +252,7 @@ commodities-quant risk book.csv --level 0.99  # VaR and ES of futures and option
 commodities-quant vintages stocks.csv --as-of 2020-03-20  # a revised series as it was known that day; revision bias
 commodities-quant universe universe.csv --roots ZS --roots ZM  # who was tradable when; survivorship bias on stored roots
 commodities-quant tail-risk ZS ZM --weights ZS=0.6,ZM=0.4  # historical, normal, filtered simulation, extreme value; backtest
+commodities-quant tail-risk ZS --dist t                    # GARCH with Student-t shocks, plus its parametric VaR
 commodities-quant leadlag ZS ZM               # who leads: prewhitened cross-correlation, Hayashi-Yoshida, Granger
 commodities-quant coint ZS ZM ZL              # Johansen (bootstrap p-values), hedge ratio, spread half-life
 commodities-quant unitroot ZS --on returns    # ADF, DF-GLS, PP, KPSS, Zivot-Andrews and a verdict
@@ -366,7 +386,7 @@ curl -X POST http://127.0.0.1:8765/v1/options/price \
 ```
 
 GET `/v1/health`, `instruments`, `spreads`, `history/{root}`, `curves/{root}`, `continuous/{root}`, `carry/{root}`,
-`spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `sweep`, `validate`, `options/price`, `options/iv`,
+`spreads/{name}/series`, `seasonal/{target}`; POST `/v1/backtest`, `regime`, `ml`, `sweep`, `validate`, `options/price`, `options/iv`,
 `options/surface`, `risk`, `risk/tail`, `leadlag`, `cointegration`, `unitroot`, `deseasonalize`, `curve-seasonality`. Frames come back as records with ISO dates and `null` for NaN; errors are
 `{"error", "detail"}` with 400 / 404 (stored data absent) / 422 / 501 / 500. In Python, `create_app(settings)` returns
 the ASGI app (see [`06_http_api`](notebooks/06_http_api.ipynb)).

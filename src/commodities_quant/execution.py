@@ -59,11 +59,14 @@ def _multiplier(
 
 
 def _slippage_sigma(panel: AssetPanel, window: int) -> np.ndarray:
-    """Trailing volatility of the unit pnl; until the window is full, that of the rows seen so far (0 before 20)."""
+    """Trailing volatility of the unit pnl, from the row where the window is 80 % full.
+
+    Before that, the volatility of the rows seen so far, from the 20th on (0 earlier). After a data gap, the last value.
+    """
     seen = per_asset(
         panel.pnl, panel.traded, lambda u: pd.Series(u).expanding(min_periods=MIN_SLIP_ROWS).std().to_numpy()
     )
-    sigma = rolling_sigma(panel, window).fillna(seen)
+    sigma = rolling_sigma(panel, window).ffill().fillna(seen)
     none = int((sigma.isna() & panel.traded).to_numpy().sum())
     if none:
         logger.info("execution_costs: %d traded row(s) have no volatility estimate yet: no slippage there", none)
@@ -93,7 +96,7 @@ def execution_costs(
         clip: ``(low, high)`` bounds of the multiplier, ``0 < low <= high``.
         slip_sigma: Shortfall of trading at the close instead of the settlement, as a share of the trailing daily
             volatility of the unit pnl (>= 0).
-        sigma_window: Rows of the volatility estimate; before it is full, the rows seen so far (at least 20) are used.
+        sigma_window: Rows of the volatility estimate; before 80 % of it is there, the rows seen so far (at least 20).
 
     Returns:
         Frame on the panel's index and columns (never NaN from the liquidity or slippage terms).
@@ -172,7 +175,8 @@ def executable_positions(
 
     A locked or closed market keeps the position it has. The other assets take their targets, scaled down together so
     that ``sum |position|`` fits in the room that is left. Limiting first and locking afterwards would let a locked
-    asset push the book over the limit.
+    asset push the book over the limit. A market closed up to the last row of the panel counts as delisted: its position
+    is 0 and its room is free, so the last rows can change when newer data shows that it was only a holiday.
 
     Args:
         positions: Target positions (multiples of capital in notional).

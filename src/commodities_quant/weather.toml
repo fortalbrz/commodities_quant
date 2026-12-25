@@ -1,0 +1,40 @@
+# Weather groups: places whose days are averaged with equal weights. Replace or add one in config.toml with
+# [weather.<group>]. Coordinates are decimal degrees (south and west negative), in the middle of the producing area or
+# of the city. NASA POWER serves a grid of about 50 km, so two decimals are enough.
+
+[us_grains]
+title = "US Corn Belt (corn, soybeans)"
+points = [
+    { name = "Iowa", lat = 42.00, lon = -93.60 },
+    { name = "Illinois", lat = 40.10, lon = -89.40 },
+    { name = "Indiana", lat = 40.30, lon = -86.10 },
+    { name = "Nebraska", lat = 41.10, lon = -97.60 },
+    { name = "Minnesota", lat = 44.20, lon = -94.50 },
+]
+
+[us_heating]
+title = "US Northeast and Midwest cities (natural gas, heating oil)"
+points = [
+    { name = "New York", lat = 40.71, lon = -74.01 },
+    { name = "Chicago", lat = 41.88, lon = -87.63 },
+    { name = "Philadelphia", lat = 39.95, lon = -75.17 },
+    { name = "Boston", lat = 42.36, lon = -71.06 },
+    { name = "Detroit", lat = 42.33, lon = -83.05 },
+]
+
+[br_soy]
+title = "Brazilian soybean belt"
+points = [
+    { name = "Sorriso MT", lat = -12.54, lon = -55.71 },
+    { name = "Rio Verde GO", lat = -17.79, lon = -50.92 },
+    { name = "Cascavel PR", lat = -24.96, lon = -53.46 },
+    { name = "Passo Fundo RS", lat = -28.26, lon = -52.41 },
+]
+
+[br_coffee]
+title = "Brazilian arabica belt"
+points = [
+    { name = "Varginha MG", lat = -21.55, lon = -45.43 },
+    { name = "Patrocinio MG", lat = -18.94, lon = -46.99 },
+    { name = "Franca SP", lat = -20.54, lon = -47.40 },
+]

@@ -240,3 +240,86 @@ def test_align_release_rejects_bad_indexes_with_config_errors() -> None:
         align_release(frame, DAYS[::-1], "value", "date")
     ms = DAYS.astype("datetime64[ms]")
     assert align_release(frame, ms, "value", "date").notna().any()
+
+
+# --- weeks, codes and release dates (twice-weekly reports) --------------------------------------------------------
+
+
+def _panel_over(start: str, periods: int):
+    days = pd.bdate_range(start, periods=periods)
+    rng = np.random.default_rng(1)
+    return asset_panel({"ZS": pd.DataFrame({"base_date": days, "ret": rng.normal(0, 0.01, periods)})})
+
+
+def _cot(dates, hedging) -> pd.DataFrame:
+    h = np.asarray(hedging, dtype=float)
+    return pd.DataFrame(
+        {
+            "report_date": pd.to_datetime(dates),
+            "code": "005602",
+            "market": "SOYBEANS",
+            "open_interest": 100.0,
+            "prod_long": 100.0 * h,
+            "prod_short": 0.0,
+            "mm_long": 0.0,
+            "mm_short": 0.0,
+        }
+    )
+
+
+def test_a_weekly_history_gives_the_rolling_window_of_before() -> None:
+    dates = pd.date_range("2020-01-07", periods=150, freq="7D")
+    rng = np.random.default_rng(0)
+    h = rng.normal(0, 0.1, 150)
+    h[[20, 90]] = np.nan
+    cot = _cot(dates, h)
+    panel = _panel_over("2020-01-06", 780)
+    out = cot_signal(cot, panel, {"ZS": "005602"}, window=52)["ZS"]
+
+    def rank(x):
+        ok = x[np.isfinite(x)]
+        return ((ok < x[-1]).sum() + 0.5 * (ok == x[-1]).sum()) / len(ok) if np.isfinite(x[-1]) else np.nan
+
+    pct = pd.Series(h, index=dates).rolling(52, min_periods=26).apply(rank, raw=True)
+    old = align_release(
+        pd.DataFrame({"d": dates, "s": 2 * pct.to_numpy() - 1}), panel.pnl.index, "s", "d", lag_days=4, max_age_days=21
+    )
+    np.testing.assert_allclose(out, old.where(panel.traded["ZS"]))
+    assert out.notna().sum() > 400
+
+
+def test_two_reports_a_week_do_not_halve_the_window() -> None:
+    weekly = pd.date_range("2025-01-07", periods=100, freq="7D")
+    start = weekly[-1] + pd.Timedelta(days=6)  # a Monday
+    twice = [start + pd.Timedelta(days=7 * w + d) for w in range(10) for d in (0, 2)]
+    rng = np.random.default_rng(2)
+    h_week, h_twice = rng.normal(0, 0.1, 100), rng.normal(0, 0.1, 20)
+    cot = _cot([*weekly, *twice], [*h_week, *h_twice])
+    panel = _panel_over("2025-01-06", 600)
+    out = cot_signal(cot, panel, {"ZS": "005602"}, window=30)["ZS"]
+    # the last report (a Wednesday) against the last report of each of the 29 weeks before it
+    sample = np.append(np.append(h_week, h_twice[1::2])[-30:-1], h_twice[-1])
+    expected = 2 * ((sample < h_twice[-1]).sum() + 0.5) / 30 - 1
+    assert out.dropna().iloc[-1] == pytest.approx(expected)
+
+
+def test_the_release_date_column_decides_when_a_report_counts() -> None:
+    dates = pd.date_range("2024-01-02", periods=30, freq="7D")
+    cot = _cot(dates, np.linspace(0.0, 1.0, 30))
+    cot["release_date"] = cot["report_date"] + pd.Timedelta(days=4)
+    held_back = dates[29] + pd.Timedelta(days=50)
+    cot.loc[29, "release_date"] = held_back
+    panel = _panel_over("2024-01-01", 250)
+    out = cot_signal(cot, panel, {"ZS": "005602"}, window=8, max_age_days=None)["ZS"]
+    cot.loc[29, "prod_long"] = -900.0
+    changed = cot_signal(cot, panel, {"ZS": "005602"}, window=8, max_age_days=None)["ZS"]
+    seen = panel.pnl.index >= held_back
+    np.testing.assert_allclose(out[~seen], changed[~seen])
+    assert (out[seen] != changed[seen]).all()
+
+
+def test_a_code_matches_exactly_and_never_a_longer_name() -> None:
+    cot = pd.concat([_cot(["2024-01-02"], [0.5]), _cot(["2024-01-02"], [0.1]).assign(code="005603")])
+    assert cot_pressure(cot, "005603")["hedging"].tolist() == pytest.approx([0.1])
+    with pytest.raises(ConfigError, match="no market"):
+        cot_pressure(cot, "00560")
