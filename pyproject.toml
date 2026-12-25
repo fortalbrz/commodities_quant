@@ -34,7 +34,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-cli = ["typer>=0.12", "rich>=13.8"]
+# typer < 0.13 rejects `str | None` options; 0.13 to 0.15.3 break with click >= 8.2.
+cli = ["typer>=0.15.4", "rich>=13.8"]
 all = ["commodities-quant[cli,stats,api]"]
 # NVIDIA GPU (CUDA 13, driver >= 580). Not in `all`; skipped on macOS (no CuPy wheels). `[ctk]` bundles the CUDA runtime libraries.
 gpu = ["cupy-cuda13x[ctk]>=14.2; sys_platform != 'darwin'"]
