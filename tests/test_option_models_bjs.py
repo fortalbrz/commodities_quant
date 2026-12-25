@@ -8,25 +8,28 @@ import numpy as np
 import pytest
 
 from commodities_quant import option_models
-from commodities_quant.option_models import bjs_price, price_option
+from commodities_quant.option_models import baw_price, bjs_price, price_option
 from commodities_quant.options import black76_price
 from commodities_quant.special import norm_cdf
 
 K = 100.0
-MONEYNESS = np.geomspace(0.4, 2.5, 21)
-MATURITIES = (0.1, 0.5, 1.0, 3.0)
-RATES = (0.01, 0.05, 0.10)
+#: Both sides of the strike; the 20 % limit of the documented claim is a node.
+MONEYNESS = np.array([1 / 2.5, 1 / 2.08, 1 / 1.75, 1 / 1.4, 1 / 1.2, 1 / 1.1, 1.0, 1.1, 1.2, 1.4, 1.75, 2.08, 2.5])
+#: Maturities, rates and vols lie at or next to the worst cases of a finer scan (rates by 0.25 %, vols by 1 to 5 %, trees of
+#: 600 to 4000 steps; 2026-12-25).
+MATURITIES = (0.14, 0.5, 1.0, 3.0)
+RATES = (0.01, 0.0225, 0.0425, 0.0625, 0.095)
 VOLS = (0.15, 0.30, 0.60)
-STEPS = 400
-#: The tree is itself an approximation: over the grid its own error is below 0.03 % of the strike.
-TREE_NOISE = 0.03
-#: Largest shortfall below the tree in per cent of the strike, by maturity: within 20 % of the money, and anywhere.
-#: Measured 2026-12-25: 0.028, 0.055, 0.131, 0.380 near; 0.15, 1.00, 2.10, 3.86 anywhere. The worst cases are deep in the
-#: money, just before the exercise trigger, at a vol of 60 %.
-NEAR_THE_MONEY = {0.1: 0.03, 0.5: 0.06, 1.0: 0.14, 3.0: 0.39}
-ANYWHERE = {0.1: 0.16, 0.5: 1.01, 1.0: 2.11, 3.0: 3.88}
-#: Largest shortfall in per cent of the option's own price (options worth at least 1 % of the strike); measured 2.48.
-OF_THE_PRICE = 2.6
+STEPS = 300
+#: The tree (mean of ``STEPS`` and ``STEPS + 1``) is an approximation: its own error is below 0.02 % of the strike.
+TREE_NOISE = 0.02
+#: Largest shortfall below the tree in per cent of the strike, over all maturities up to the key: within 20 % of the
+#: money, and anywhere. The scan measured 0.150, 0.205, 0.721 near and 1.27, 2.38, 5.12 anywhere. The worst cases lie
+#: before the exercise trigger, most of them at a vol of 60 %.
+NEAR_THE_MONEY = {0.5: 0.16, 1.0: 0.21, 3.0: 0.73}
+ANYWHERE = {0.5: 1.3, 1.0: 2.4, 3.0: 5.2}
+#: Largest shortfall in per cent of the option's own price (options worth at least 1 % of the strike); measured 3.20.
+OF_THE_PRICE = 3.25
 
 
 def _grid() -> tuple[np.ndarray, ...]:
@@ -34,11 +37,17 @@ def _grid() -> tuple[np.ndarray, ...]:
     return tuple(np.array(c) for c in zip(*rows, strict=True))
 
 
+def _tree(f, t, s, r, is_call, steps=STEPS) -> np.ndarray:
+    """Mean of two trees with an even and an odd number of steps: their errors have opposite signs."""
+    pair = [price_option(f, K, t, s, r, is_call, model="tree", steps=n).price for n in (steps, steps + 1)]
+    return np.mean(pair, axis=0)
+
+
 @pytest.fixture(scope="module")
 def tree() -> np.ndarray:
     """Tree prices of the grid: a row of calls and a row of puts."""
     f, t, s, r = _grid()
-    return np.array([price_option(f, K, t, s, r, c, model="tree", steps=STEPS).price for c in (True, False)])
+    return np.array([_tree(f, t, s, r, c) for c in (True, False)])
 
 
 @pytest.fixture(scope="module")
@@ -52,19 +61,39 @@ def test_bjs_is_a_lower_bound(gaps) -> None:
     assert gaps.min() > -TREE_NOISE  # never above the tree by more than the tree's own error
 
 
+def _near() -> np.ndarray:
+    return np.abs(np.log(_grid()[0] / K)) <= np.log(1.2) + 1e-12
+
+
 def test_the_shortfall_below_the_tree_is_the_documented_one(gaps, tree) -> None:
-    f, t, _, _ = _grid()
-    near = np.abs(np.log(f / K)) < np.log(1.2)
-    for maturity in MATURITIES:
-        assert gaps[:, near & (t == maturity)].max() < NEAR_THE_MONEY[maturity]
-        assert gaps[:, t == maturity].max() < ANYWHERE[maturity]
-    assert (gaps / np.maximum(tree / K * 100.0, 1.0)).max() * 100.0 < OF_THE_PRICE
+    t, near = _grid()[1], _near()
+    assert np.isclose(_grid()[0][near].max(), 120.0)  # the claim is measured up to its own limit
+    for where, limits in ((near, NEAR_THE_MONEY), (np.full(t.shape, True), ANYWHERE)):
+        for horizon, documented in limits.items():
+            assert 0.85 * documented < gaps[:, where & (t <= horizon)].max() < documented, horizon
+    of_the_price = (gaps / np.maximum(tree / K * 100.0, 1.0)).max() * 100.0
+    assert 0.9 * OF_THE_PRICE < of_the_price < OF_THE_PRICE
+
+
+def test_which_formula_is_closer_depends_on_the_expiry(gaps, tree) -> None:
+    f, t, s, r = _grid()
+    baw = np.abs(tree - np.array([baw_price(f, K, t, s, r, c) for c in (True, False)])) / K * 100.0
+    bjs = np.abs(gaps)
+    intrinsic = np.array([np.maximum(f - K, 0.0), np.maximum(K - f, 0.0)])
+    live = tree - intrinsic > 1e-3 * K / 100.0  # exercised options are priced exactly by both
+    for maturity in (0.14, 0.5, 1.0):
+        rows = live & (t == maturity)
+        assert baw[rows].mean() < bjs[rows].mean()
+    rows = live & (t == 3.0)
+    assert (bjs < baw)[rows].mean() > 0.6
+    rows = live & _near() & (t >= 1.0)
+    assert bjs[rows].mean() < baw[rows].mean()
 
 
 def test_the_tree_noise_allowance_is_justified() -> None:
     f, t, s, r = (x[::37] for x in _grid())
     for is_call in (True, False):
-        coarse, fine = (price_option(f, K, t, s, r, is_call, model="tree", steps=n).price for n in (STEPS, 4 * STEPS))
+        coarse, fine = (_tree(f, t, s, r, is_call, steps=n) for n in (STEPS, 4 * STEPS))
         assert np.abs(coarse - fine).max() / K * 100.0 < TREE_NOISE
 
 

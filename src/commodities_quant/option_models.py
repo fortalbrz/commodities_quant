@@ -44,7 +44,8 @@ _AM_VOL_LOW, _AM_VOL_HIGH = 1e-4, 10.0
 _ROOT_TOL, _ROOT_ITER = 1e-12, 100
 _SABR_MIN_POINTS = 3
 _SABR_MAX_RHO = 0.9999
-_SABR_ITER = 100
+#: SABR search: Levenberg-Marquardt starts taken from the grid, passes that match the level of each start, and step cap.
+_SABR_STARTS, _SABR_LEVEL_ITER, _SABR_ITER = 5, 10, 300
 #: A SABR density factor below this counts as arbitrage (its derivatives are numerical: rounding is about 1e-7).
 _SABR_G_TOL = -1e-6
 
@@ -334,10 +335,11 @@ def bjs_price(f: Any, k: Any, t: Any, sigma: Any, r: Any = 0.0, is_call: Any = T
     swapped. With ``r <= 0`` there is no early-exercise premium and the Black-76 value is returned.
 
     Size of the shortfall against a binomial tree (future at 0.4 to 2.5 times the strike, up to three years, vols 15 to
-    60 %, rates 1 to 10 %): within 20 % of the money at most 0.06 % of the strike up to half a year, 0.14 % at one year
-    and 0.4 % at three. It is largest deep in the money, just before the trigger: about 2.5 % of the option's price
-    (3.9 % of the strike) at a vol of 60 % and three years. :func:`baw_price` is usually closer, but
-    can err on either side.
+    60 %, rates 1 to 10 %): within 20 % of the money at most 0.16 % of the strike up to half a year, 0.21 % up to one
+    year and 0.73 % up to three. It is largest deep in the money, before the trigger: about 3.2 % of the option's price
+    (5.1 % of the strike) at a vol of 60 % and three years. On average :func:`baw_price` errs less up to about two years
+    (up to about half a year within 20 % of the money); at three years this formula is usually the closer one.
+    :func:`baw_price` can err on either side.
 
     Args:
         f: Futures prices (> 0: a negative forward needs :func:`bachelier_price`).
@@ -1047,7 +1049,8 @@ class SabrFit:
         n: Points used.
         ok: True when a fit was produced.
         arbitrage: ``(lowest, highest)`` strike of every stretch of the check grid with a negative density, in order.
-        note: Why there is no fit, or where the fit allows arbitrage; empty when clean.
+        note: Why there is no fit, that the search stopped before it settled, or where the fit allows arbitrage; empty
+            when clean.
     """
 
     params: SabrParams
@@ -1099,8 +1102,26 @@ def sabr_density(params: SabrParams, f: float, k: Any, t: float, normal: bool = 
     return float(out[0]) if np.ndim(k) == 0 else out
 
 
-def _sabr_search(model: Callable[[np.ndarray], np.ndarray], vol: np.ndarray, level: float, t: float) -> np.ndarray:
-    """Least squares over ``(ln alpha, rho nu, nu sqrt(1 - rho^2))``: a grid of starts, then Levenberg-Marquardt."""
+def _sabr_search(
+    model: Callable[[np.ndarray], np.ndarray], vol: np.ndarray, level: float, t: float
+) -> tuple[np.ndarray, bool]:
+    """Least squares over ``(ln alpha, rho nu, nu sqrt(1 - rho^2))``: a grid of starts, then Levenberg-Marquardt.
+
+    ``alpha`` is not the at-the-money vol: the expiry term of the formula moves the level too, by more the larger ``nu``
+    and ``t`` are. So every start gets the ``alpha`` that matches the mean quote (else the starts are ranked by their
+    level, not by their shape), and every step is tried as it is and with its level matched again (else the search
+    crawls along a curved valley between ``alpha`` and ``nu``).
+
+    Returns:
+        The best point, and whether its search settled within the step cap.
+    """
+
+    def match_level(theta: np.ndarray) -> np.ndarray:
+        with np.errstate(all="ignore"):
+            shift = np.log(vol.mean() / model(theta).mean(axis=1))
+        out = theta.copy()
+        out[:, 0] += np.where(np.isfinite(shift), shift, 0.0)
+        return out
 
     def errors(theta: np.ndarray) -> np.ndarray:
         with np.errstate(all="ignore"):
@@ -1108,31 +1129,37 @@ def _sabr_search(model: Callable[[np.ndarray], np.ndarray], vol: np.ndarray, lev
 
     rho, nu = np.meshgrid(np.linspace(-0.9, 0.9, 13), np.geomspace(0.05, 4.0, 14) / max(np.sqrt(t), 0.25))
     starts = np.stack([np.full(rho.size, level), (rho * nu).ravel(), (nu * np.sqrt(1.0 - rho**2)).ravel()], axis=1)
-    order = np.argsort((errors(starts) ** 2).sum(axis=1), kind="stable")[:5]
-    best, best_cost = starts[order[0]], np.inf
+    for _ in range(_SABR_LEVEL_ITER):
+        starts = match_level(starts)
+    order = np.argsort((errors(starts) ** 2).sum(axis=1), kind="stable")[:_SABR_STARTS]
+    best, best_cost, best_settled = starts[order[0]], np.inf, False
     for start in starts[order]:
         theta = start
         error = errors(theta[None])[0]
-        cost, damp = float(error @ error), 1e-3
+        cost, damp, settled = float(error @ error), 1e-3, False
         for _ in range(_SABR_ITER):
             step = 1e-6 * np.eye(3)
             jac = (errors(theta + step) - errors(theta - step)).T / 2e-6
             grad, hess = jac.T @ error, jac.T @ jac
             move = np.linalg.solve(hess + damp * np.diag(np.diag(hess) + 1e-12), -grad)
-            trial = errors((theta + move)[None])[0]
-            new = float(trial @ trial)
+            plain = (theta + move)[None]
+            points = np.concatenate([plain, match_level(plain)])
+            trials = errors(points)
+            costs = (trials**2).sum(axis=1)
+            pick = int(costs.argmin())
+            new = float(costs[pick])
             if new < cost:
                 gain = cost - new
-                theta, error, cost, damp = theta + move, trial, new, max(damp / 10.0, 1e-12)
-                if gain <= 1e-14 * cost or np.abs(move).max() < 1e-12:
-                    break
+                theta, error, cost, damp = points[pick], trials[pick], new, max(damp / 10.0, 1e-12)
+                settled = gain <= 1e-14 * cost or bool(np.abs(move).max() < 1e-12)
             else:
                 damp *= 10.0
-                if damp > 1e12:
-                    break
+                settled = damp > 1e12
+            if settled:
+                break
         if cost < best_cost:
-            best, best_cost = theta, cost
-    return best
+            best, best_cost, best_settled = theta, cost, settled
+    return best, best_settled
 
 
 def sabr_fit(f: float, k: Any, t: float, vol: Any, beta: float, normal: bool = False) -> SabrFit:
@@ -1140,7 +1167,8 @@ def sabr_fit(f: float, k: Any, t: float, vol: Any, beta: float, normal: bool = F
 
     Beta and rho both tilt the smile, so quotes of one expiry cannot tell them apart: choose beta first (1 lognormal,
     0 normal, 0.5 between). The fit is not constrained to be free of arbitrage: the density is checked beyond the
-    quoted strikes and what fails is reported in the result and logged.
+    quoted strikes and what fails is reported in the result and logged. Quotes close to the money say little about
+    ``rho`` and ``nu``: the search can then reach its step cap before it settles, which is reported the same way.
 
     Args:
         f: Futures price of the expiry.
@@ -1188,7 +1216,7 @@ def sabr_fit(f: float, k: Any, t: float, vol: Any, beta: float, normal: bool = F
         return _hagan_normal(f, ks, t, alpha, rho, nu) if normal else _hagan(f, ks, t, alpha, beta, rho, nu)
 
     near = float(vs[np.argmin(np.abs(ks - f))])  # the quote closest to the money sets the starting level
-    theta = _sabr_search(model, vs, np.log(near if normal else near * f ** (1.0 - beta)), t)
+    theta, settled = _sabr_search(model, vs, np.log(near if normal else near * f ** (1.0 - beta)), t)
     params = SabrParams(float(unpack(theta[None])[0][0]), float(beta), *(float(x[0]) for x in unpack(theta[None])[1:]))
     rmse = float(np.sqrt(np.mean((model(theta[None])[0] - vs) ** 2)))
     axis = ks if normal else np.log(ks)
@@ -1197,13 +1225,19 @@ def sabr_fit(f: float, k: Any, t: float, vol: Any, beta: float, normal: bool = F
     grid = grid if normal else np.exp(grid)
     g = np.asarray(sabr_density(params, f, grid, t, normal))
     min_g = float(g.min())
+    notes = (
+        [] if settled else [f"the search had not settled after {_SABR_ITER} iterations; the parameters are uncertain"]
+    )
     if min_g >= _SABR_G_TOL:
-        return SabrFit(params, rmse, min_g, True, count, True)
+        for note in notes:
+            logger.warning("sabr_fit: %s", note)
+        return SabrFit(params, rmse, min_g, True, count, True, (), "; ".join(notes))
     edges = np.diff(np.concatenate([[0], (g < _SABR_G_TOL).astype(int), [0]]))  # +1 opens a stretch, -1 closes it
     firsts, lasts = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1) - 1
     stretches = tuple((float(grid[i]), float(grid[j])) for i, j in zip(firsts, lasts, strict=True))
     where = " and ".join(f"{low:.6g} to {high:.6g}" for low, high in stretches)
-    note = f"butterfly arbitrage at strikes {where} (smallest density factor {min_g:.3g})"
+    notes.append(f"butterfly arbitrage at strikes {where} (smallest density factor {min_g:.3g})")
+    note = "; ".join(notes)
     logger.warning("sabr_fit: %s", note)
     return SabrFit(params, rmse, min_g, False, count, True, stretches, note)
 

@@ -56,3 +56,13 @@ Files: `cli.py`, `api.py`, `tests/test_cli.py`, `tests/test_option_models_api.py
 - [x] Notebook 14, section 6; its test.
 - [x] CHANGELOG, `llms-full.txt`, `llms.txt`, README, `sdk_quick_start.md`, `future_features.md`, `roadmap.md`,
   `architecture.md`.
+
+## Review of 2026-12-25: what changed
+
+- [x] Shortfall of `bjs_price` measured again on a grid that reaches 20 % from the money and holds the worst rates and
+  maturities. The first grid stopped at 10 % and gave numbers that were too small. The test now checks both sides.
+- [x] `norm_cdf2` for `rho < 0`: one start value, symmetric in the arguments, never a difference of numbers close to 1;
+  128 nodes; infinite arguments. The tests compare with `rtol=0`: the default hid an error of 2.5e-10.
+- [x] `sabr_fit` with strikes close to the money: every start and every step gets the level of the quotes. A higher
+  step cap alone left some smiles unsolved. A search that does not settle is reported.
+- [x] Which American formula is closer is stated by expiry.

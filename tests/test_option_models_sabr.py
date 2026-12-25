@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 import pytest
 
-from commodities_quant import ConfigError
+from commodities_quant import ConfigError, option_models
 from commodities_quant.option_models import (
     SabrParams,
     bachelier_implied_vol,
@@ -111,6 +113,50 @@ def test_fit_recovers_planted_parameters(beta, rho, nu) -> None:
         [fit.params.alpha, fit.params.rho, fit.params.nu], [alpha, rho, nu], rtol=1e-4, atol=1e-5
     )
     assert fit.rmse < 1e-9
+
+
+@pytest.mark.parametrize(("t", "rho", "nu"), [(1.0, 0.5, 0.6), (1.5, 0.6, 0.6), (1.76, 0.3, 0.81), (2.19, 0.08, 0.25)])
+def test_fit_recovers_planted_parameters_from_strikes_near_the_money(t, rho, nu, caplog) -> None:
+    strikes = np.linspace(95.0, 105.0, 11)
+    fit = sabr_fit(100.0, strikes, t, sabr_vol(100.0, strikes, t, 0.40, 1.0, rho, nu), 1.0)
+    np.testing.assert_allclose([fit.params.alpha, fit.params.rho, fit.params.nu], [0.40, rho, nu], rtol=1e-4)
+    assert fit.rmse < 1e-9
+    assert fit.note == ""
+    assert not caplog.records
+
+
+def test_fit_recovers_random_smiles_with_narrow_strikes() -> None:
+    rng = np.random.default_rng(12)
+    for i in range(60):
+        beta, width = (0.0, 0.5, 1.0)[i % 3], (0.03, 0.05, 0.1)[i // 3 % 3]
+        t, alpha = rng.uniform(0.1, 2.0), rng.uniform(0.15, 0.45) * F ** (1 - beta)
+        rho, nu = rng.uniform(-0.7, 0.7), rng.uniform(0.2, 1.2)
+        strikes = F * np.exp(np.linspace(-width, width, 11))
+        assert sabr_fit(F, strikes, t, sabr_vol(F, strikes, t, alpha, beta, rho, nu), beta).rmse < 1e-7, i
+        if beta == 0.0:
+            vol = sabr_normal_vol(F, strikes, t, alpha, rho, nu)
+            assert sabr_fit(F, strikes, t, vol, 0.0, normal=True).rmse < 1e-7 * F, i
+
+
+def test_a_noisy_fit_is_the_least_squares_minimum() -> None:
+    strikes = np.linspace(90.0, 110.0, 11)
+    vol = sabr_vol(100.0, strikes, 1.0, 0.4, 1.0, 0.3, 0.8) * (1 + np.random.default_rng(3).normal(0, 0.003, 11))
+    fit = sabr_fit(100.0, strikes, 1.0, vol, 1.0)
+    p = fit.params
+    around = np.array(list(itertools.product((-1e-4, 0.0, 1e-4), repeat=3)))  # no neighbour fits better
+    for da, dr, dn in around:
+        near = sabr_vol(100.0, strikes, 1.0, p.alpha * (1 + da), 1.0, p.rho + dr, p.nu * (1 + dn))
+        assert np.sqrt(np.mean((near - vol) ** 2)) >= fit.rmse * (1 - 1e-9)
+
+
+def test_a_search_cut_short_is_reported(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(option_models, "_SABR_ITER", 2)
+    strikes = np.linspace(40.0, 160.0, 13)
+    fit = sabr_fit(F, strikes, 5.0, sabr_vol(F, strikes, 5.0, 0.35, 1.0, -0.3, 1.1), 1.0)
+    assert fit.ok
+    assert "2 iterations" in fit.note
+    assert "butterfly" in fit.note  # both reports are kept
+    assert "2 iterations" in caplog.text
 
 
 def test_normal_fit_recovers_planted_parameters_around_zero() -> None:
