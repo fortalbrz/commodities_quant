@@ -60,6 +60,24 @@ otherwise; results agree between the two, and `device="cpu"` forces one. Errors 
 `ConfigError`; problems in the data (a missing price, a short history) give `NaN`, a note and a log line, never an
 exception.
 
+**Parameters.** Every default used below (windows, targets, costs, seeds, the cost limit of paid downloads) can be changed in
+`config.toml`, for the SDK, the commands and the API at once. An argument still wins:
+
+```toml
+[parameters.backtest]
+target = 0.15
+max_gross = 2.0
+
+[parameters.lookback]
+momentum = 126
+```
+
+```python
+print(settings.parameters["backtest"]["target"])  # the value in force
+```
+
+`commodities-quant parameters` lists them with their origin; `config.example.toml` has them all, commented.
+
 ## 2. Products, histories and curves
 
 **Context.** A *curve history* is one row per (base date, contract): its maturity and last price. Everything else is
